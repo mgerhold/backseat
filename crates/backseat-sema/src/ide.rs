@@ -772,6 +772,11 @@ const fn intrinsic_signature(intrinsic: Intrinsic) -> &'static str {
         Intrinsic::SameType => "function same_type(first: Type, second: Type) ~> I32",
         Intrinsic::Memoize => "function Memoize(factory) ~> Type",
         Intrinsic::OnClassComplete => "function on_class_complete(handler) ~> Unit",
+        // Not visible to programs (decision 0033-core-library-and-prelude, §4).
+        Intrinsic::AddI32 => "function add_i32(lhs: I32, rhs: I32) ~> I32",
+        Intrinsic::SubI32 => "function sub_i32(lhs: I32, rhs: I32) ~> I32",
+        Intrinsic::MulI32 => "function mul_i32(lhs: I32, rhs: I32) ~> I32",
+        Intrinsic::NegI32 => "function neg_i32(operand: I32) ~> I32",
     }
 }
 

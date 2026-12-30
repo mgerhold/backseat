@@ -23,7 +23,10 @@
 //! - the pointer size and pointer alignment in bytes,
 //! - the byte order ([`Endianness`]),
 //! - the C library ([`Libc`]), which also decides whether executables are
-//!   linked statically (musl) or dynamically (glibc).
+//!   linked statically (musl) or dynamically (glibc),
+//! - the trap signal, by which a process ends when it executes a trap
+//!   instruction (`llvm.trap`; decision 0033-core-library-and-prelude, §6,
+//!   §7).
 //!
 //! Which target a build uses when none is given is not a fact of the target
 //! model but a setting of the driver (`backseat_driver::DEFAULT_TARGET`).
@@ -59,6 +62,8 @@ use std::str::FromStr;
 const X86_64_UNKNOWN_LINUX_GNU: &str = "x86_64-unknown-linux-gnu";
 /// Canonical triple of the x86-64 Linux (musl) target.
 const X86_64_UNKNOWN_LINUX_MUSL: &str = "x86_64-unknown-linux-musl";
+/// `SIGILL` on Linux: the signal of the x86-64 trap instruction `ud2`.
+const LINUX_SIGILL: i32 = 4;
 
 /// Byte order of multi-byte values on a target.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -101,6 +106,8 @@ pub struct Target {
     endianness: Endianness,
     /// The C library of the target.
     libc: Libc,
+    /// The number of the signal that ends a process that traps.
+    trap_signal: i32,
 }
 
 impl Target {
@@ -109,7 +116,8 @@ impl Target {
         &[X86_64_UNKNOWN_LINUX_MUSL, X86_64_UNKNOWN_LINUX_GNU];
 
     /// The `x86_64-unknown-linux-musl` target: 8-byte pointers with 8-byte
-    /// alignment, little endian, linked statically against musl.
+    /// alignment, little endian, linked statically against musl; a trap ends
+    /// the process by `SIGILL`.
     #[must_use]
     pub const fn x86_64_unknown_linux_musl() -> Self {
         Self {
@@ -118,11 +126,13 @@ impl Target {
             pointer_alignment: 8,
             endianness: Endianness::Little,
             libc: Libc::Musl,
+            trap_signal: LINUX_SIGILL,
         }
     }
 
     /// The `x86_64-unknown-linux-gnu` target: 8-byte pointers with 8-byte
-    /// alignment, little endian, linked dynamically against glibc.
+    /// alignment, little endian, linked dynamically against glibc; a trap
+    /// ends the process by `SIGILL`.
     #[must_use]
     pub const fn x86_64_unknown_linux_gnu() -> Self {
         Self {
@@ -131,6 +141,7 @@ impl Target {
             pointer_alignment: 8,
             endianness: Endianness::Little,
             libc: Libc::Glibc,
+            trap_signal: LINUX_SIGILL,
         }
     }
 
@@ -183,6 +194,16 @@ impl Target {
     pub const fn libc(&self) -> Libc {
         self.libc
     }
+
+    /// The number of the signal that ends a process of the target when it
+    /// executes a trap instruction, as native code does for an arithmetic
+    /// overflow (decision 0033-core-library-and-prelude, §6): `llvm.trap` is
+    /// `ud2` on x86-64, so a Linux process ends by `SIGILL` (4). The fixture
+    /// harness expects it of a run with `trap = true` (decision 0033, §7).
+    #[must_use]
+    pub const fn trap_signal(&self) -> i32 {
+        self.trap_signal
+    }
 }
 
 /// Formats the target as its canonical triple.
@@ -232,6 +253,7 @@ mod tests {
         assert_eq!(target.pointer_alignment(), 8);
         assert_eq!(target.endianness(), Endianness::Little);
         assert_eq!(target.libc(), Libc::Glibc);
+        assert_eq!(target.trap_signal(), 4);
     }
 
     #[test]
@@ -242,6 +264,7 @@ mod tests {
         assert_eq!(target.pointer_alignment(), 8);
         assert_eq!(target.endianness(), Endianness::Little);
         assert_eq!(target.libc(), Libc::Musl);
+        assert_eq!(target.trap_signal(), 4);
         assert_ne!(target, Target::x86_64_unknown_linux_gnu());
     }
 

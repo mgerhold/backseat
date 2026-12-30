@@ -13,9 +13,9 @@ use std::time::Duration;
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_diagnostics::{Diagnostic, Diagnostics, Severity};
 use backseat_fixtures::{
-    CompileOutcome, DiscoveredFixture, ExpectationError, Expectations, Fixture, FixtureError,
-    ObservedInterpretation, ObservedLocation, ObservedOutcome, ObservedRun, Termination, compare,
-    discover, trials,
+    CompileOutcome, DiscoveredFixture, ExpectationError, Expectations, ExpectedEnd, Fixture,
+    FixtureError, ObservedInterpretation, ObservedLocation, ObservedOutcome, ObservedRun,
+    Termination, compare, discover, trials,
 };
 
 /// The self-test fixture directory `dir` (e.g. `failing`).
@@ -90,6 +90,10 @@ const FAILING: &[(&str, &[&str])] = &[
     (
         "exit-status",
         &["exit status: expected 42, observed exit status 1"],
+    ),
+    (
+        "exit-status-trap",
+        &["exit status: expected 0, observed trap"],
     ),
     (
         "interpretation-and-exit-status",
@@ -190,6 +194,55 @@ const FAILING: &[(&str, &[&str])] = &[
         &[r#"stdout: expected "hello\n", observed "goodbye\n""#],
     ),
     ("timeout", &["exit status: expected 0, observed timeout"]),
+    (
+        "trap-exit-status",
+        &[
+            "trap: expected the program to end by the trap signal of its target, observed exit status 0",
+        ],
+    ),
+    (
+        "trap-interpretation-internal",
+        &[
+            "interpretation: expected `main` to fail with a program error, interpreted `main` \
+             failed with an internal error: unknown block bb7, native run: trap",
+        ],
+    ),
+    (
+        "trap-interpretation-not-performed",
+        &[
+            "interpretation: expected `main` to fail with a program error, interpreted `main` \
+             was not performed, native run: trap",
+        ],
+    ),
+    (
+        "trap-interpretation-returned",
+        &[
+            "interpretation: expected `main` to fail with a program error, interpreted `main` \
+             returned 3 (exit status 3), native run: trap",
+        ],
+    ),
+    (
+        "trap-other-signal",
+        &[
+            "trap: expected the program to end by the trap signal of its target, observed \
+             abnormal termination (killed by signal 11)",
+        ],
+    ),
+    (
+        "trap-program-error-code",
+        &["program error: expected E0082, interpreted `main` failed with E0042"],
+    ),
+    (
+        "trap-program-error-unknown",
+        &[
+            "program error: expected E0082, interpreted `main` failed with an error without a \
+             known code",
+        ],
+    ),
+    (
+        "trap-timeout",
+        &["trap: expected the program to end by the trap signal of its target, observed timeout"],
+    ),
     (
         "unexpected-diagnostic",
         &[r#"unexpected diagnostic: warning "unused variable `x`" at 2:1"#],
@@ -309,9 +362,17 @@ fn interpretation_exposes_its_exit_status() {
         ObservedInterpretation::NotApplicable.to_string(),
         "stopped at a call of an extern function"
     );
+    let failed = ObservedInterpretation::Failed {
+        message: String::from("budget"),
+        code: Some(String::from("E0042")),
+    };
+    assert_eq!(failed.exit_status(), None);
+    assert_eq!(failed.to_string(), "failed with E0042: budget");
+    let internal = ObservedInterpretation::Internal(String::from("broken"));
+    assert_eq!(internal.exit_status(), None);
     assert_eq!(
-        ObservedInterpretation::Failed(String::from("budget")).exit_status(),
-        None
+        internal.to_string(),
+        "failed with an internal error: broken"
     );
 }
 
@@ -366,6 +427,11 @@ const MALFORMED: &[(&str, Names, &str)] = &[
         "entry 2 must not be empty",
     ),
     (
+        "exit-status-and-trap",
+        Names::Expectations,
+        "`exit-status` and `trap` exclude each other in `[run]`",
+    ),
+    (
         "failure-without-error",
         Names::Expectations,
         "requires at least one `[[diagnostics]]` entry with `severity = \"error\"`",
@@ -388,7 +454,7 @@ const MALFORMED: &[(&str, Names, &str)] = &[
     (
         "missing-exit-status",
         Names::Expectations,
-        "missing field `exit-status`",
+        "`[run]` requires either `exit-status` or `trap = true`",
     ),
     (
         "missing-expectations",
@@ -396,6 +462,16 @@ const MALFORMED: &[(&str, Names, &str)] = &[
         "missing-expectations.toml",
     ),
     ("missing-source", Names::Expectations, "has no matching `"),
+    (
+        "program-error-with-exit-status",
+        Names::Expectations,
+        "`program-error` is only allowed with `trap = true`",
+    ),
+    (
+        "program-error-without-trap",
+        Names::Expectations,
+        "`program-error` is only allowed with `trap = true`",
+    ),
     (
         "project-absolute-file",
         Names::Expectations,
@@ -435,6 +511,11 @@ const MALFORMED: &[(&str, Names, &str)] = &[
         "success-with-error",
         Names::Expectations,
         "`outcome = \"success\"` contradicts",
+    ),
+    (
+        "trap-false",
+        Names::Expectations,
+        "`trap = false` is not allowed",
     ),
     (
         "unknown-diagnostic-key",
@@ -732,7 +813,8 @@ fn expectations_expose_the_parsed_values() {
     assert_eq!(expectations.compile(), CompileOutcome::Success);
     assert_eq!(expectations.compile().to_string(), "success");
     let run = expectations.run().unwrap();
-    assert_eq!(run.exit_status(), 0);
+    assert_eq!(run.exit_status(), Some(0));
+    assert_eq!(run.end(), &ExpectedEnd::ExitStatus(0));
     assert_eq!(run.stdout(), Some("hello\nworld\n"));
     assert_eq!(run.timeout(), Duration::from_secs(1));
     assert_eq!(expectations.diagnostics(), []);
@@ -755,6 +837,110 @@ fn expectations_expose_the_parsed_values() {
     let run = defaults.run().unwrap();
     assert_eq!(run.timeout(), Duration::from_secs(10));
     assert_eq!(run.stdout(), None);
+}
+
+#[test]
+fn trapping_runs_are_parsed_with_their_program_error() {
+    let fixture = find("passing", "run/trap-program-error").load().unwrap();
+    let run = fixture.expectations().run().unwrap();
+    assert_eq!(
+        run.end(),
+        &ExpectedEnd::Trap {
+            program_error: Some(String::from("E0082"))
+        }
+    );
+    assert_eq!(run.exit_status(), None);
+    assert_eq!(run.stdout(), None);
+    assert_eq!(run.timeout(), Duration::from_secs(10));
+    let parsed =
+        Expectations::parse("[compile]\noutcome = \"success\"\n[run]\ntrap = true\n").unwrap();
+    assert_eq!(
+        parsed.run().unwrap().end(),
+        &ExpectedEnd::Trap {
+            program_error: None
+        }
+    );
+    // Exactly one of `exit-status` and `trap = true`, and `program-error` only with
+    // `trap = true` (decision 0033-core-library-and-prelude, §7).
+    let run_table = |keys: &str| {
+        Expectations::parse(&format!("[compile]\noutcome = \"success\"\n[run]\n{keys}"))
+    };
+    assert!(matches!(
+        run_table("trap = true\nexit-status = 0\n"),
+        Err(ExpectationError::ExitStatusAndTrap)
+    ));
+    assert!(matches!(
+        run_table("trap = false\nexit-status = 0\n"),
+        Err(ExpectationError::ExitStatusAndTrap)
+    ));
+    assert!(matches!(
+        run_table("trap = false\n"),
+        Err(ExpectationError::TrapFalse)
+    ));
+    assert!(matches!(
+        run_table("trap = false\nprogram-error = \"E0082\"\n"),
+        Err(ExpectationError::TrapFalse)
+    ));
+    assert!(matches!(
+        run_table("stdout = \"\"\n"),
+        Err(ExpectationError::MissingRunEnd)
+    ));
+    assert!(matches!(
+        run_table("program-error = \"E0082\"\n"),
+        Err(ExpectationError::ProgramErrorWithoutTrap)
+    ));
+    assert!(matches!(
+        run_table("exit-status = 1\nprogram-error = \"E0082\"\n"),
+        Err(ExpectationError::ProgramErrorWithoutTrap)
+    ));
+}
+
+#[test]
+fn a_trap_is_accepted_only_with_a_failed_interpretation() {
+    let fixture = find("passing", "run/trap").load().unwrap();
+    let observed = |termination: Termination, interpretation: ObservedInterpretation| {
+        let mut sources = SourceMap::new();
+        let file = sources.add("main.bs", fixture.source().unwrap()).unwrap();
+        ObservedOutcome::new(CompileOutcome::Success, sources, file, Diagnostics::new())
+            .with_run(ObservedRun::new(termination, ""))
+            .with_interpretation(interpretation)
+    };
+    let failed = || ObservedInterpretation::Failed {
+        message: String::from("overflow"),
+        code: None,
+    };
+    fixture
+        .check(&observed(Termination::Trapped, failed()))
+        .unwrap();
+    for termination in [
+        Termination::Exited(0),
+        Termination::Exited(132),
+        Termination::Abnormal(String::from("killed by signal 11")),
+        Termination::TimedOut,
+    ] {
+        let error = fixture
+            .check(&observed(termination.clone(), failed()))
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("observed {termination}")),
+            "{error}"
+        );
+    }
+    for interpretation in [
+        ObservedInterpretation::Returned(0),
+        ObservedInterpretation::NotPerformed,
+        ObservedInterpretation::Internal(String::from("unknown block bb7")),
+    ] {
+        assert!(
+            fixture
+                .check(&observed(Termination::Trapped, interpretation.clone()))
+                .is_err(),
+            "{interpretation}"
+        );
+    }
+    assert_eq!(Termination::Trapped.to_string(), "trap");
 }
 
 #[test]

@@ -7,8 +7,8 @@ use backseat_base::{LineCol, SourceMap};
 use backseat_diagnostics::{Diagnostic, Severity};
 
 use crate::{
-    CompileOutcome, Expectations, ExpectedDiagnostic, ObservedInterpretation, ObservedOutcome,
-    Termination,
+    CompileOutcome, Expectations, ExpectedDiagnostic, ExpectedEnd, ObservedInterpretation,
+    ObservedOutcome, Termination,
 };
 
 /// One difference between a fixture's expectations and the observed outcome.
@@ -37,6 +37,15 @@ pub enum Mismatch {
         /// How the program actually terminated.
         observed: Termination,
     },
+    /// The program was expected to end by the trap signal of its target (`trap = true`), but
+    /// it exited with a status, ended by another signal or timed out.
+    #[error(
+        "trap: expected the program to end by the trap signal of its target, observed {observed}"
+    )]
+    Trap {
+        /// How the program actually terminated.
+        observed: Termination,
+    },
     /// The fixture has a `[run]` table, but `main` was not interpreted.
     #[error(
         "interpretation: expected `main` to be interpreted, but no interpretation was observed"
@@ -59,6 +68,31 @@ pub enum Mismatch {
         interpreted: ObservedInterpretation,
         /// How the native program terminated, or `None` if it was not run.
         native: Option<Termination>,
+    },
+    /// The program was expected to trap, but the interpreted `main` did not fail with a program
+    /// error: it returned a value, was not performed or failed with an internal error
+    /// (differential execution, decision 0033-core-library-and-prelude, §7).
+    #[error(
+        "interpretation: expected `main` to fail with a program error, interpreted `main` \
+         {interpreted}, native run: {}",
+        native_status(.native.as_ref())
+    )]
+    InterpretationWithoutProgramError {
+        /// How the interpretation of `main` ended.
+        interpreted: ObservedInterpretation,
+        /// How the native program terminated, or `None` if it was not run.
+        native: Option<Termination>,
+    },
+    /// The interpreted `main` failed with a program error of another code than `program-error`.
+    #[error(
+        "program error: expected {expected}, interpreted `main` failed with {}",
+        .observed.as_deref().unwrap_or("an error without a known code")
+    )]
+    ProgramError {
+        /// The expected code.
+        expected: String,
+        /// The code of the observed program error, if known.
+        observed: Option<String>,
     },
     /// The program wrote different standard output.
     #[error("stdout: expected {expected:?}, observed {observed:?}")]
@@ -264,11 +298,21 @@ pub fn compare(expectations: &Expectations, observed: &ObservedOutcome) -> Vec<M
         (None, Some(_)) => mismatches.push(Mismatch::UnexpectedRun),
         (None, None) => {}
         (Some(expected), Some(run)) => {
-            if run.termination() != &Termination::Exited(expected.exit_status()) {
-                mismatches.push(Mismatch::ExitStatus {
-                    expected: expected.exit_status(),
-                    observed: run.termination().clone(),
-                });
+            match *expected.end() {
+                ExpectedEnd::ExitStatus(status)
+                    if run.termination() != &Termination::Exited(status) =>
+                {
+                    mismatches.push(Mismatch::ExitStatus {
+                        expected: status,
+                        observed: run.termination().clone(),
+                    });
+                }
+                ExpectedEnd::Trap { .. } if run.termination() != &Termination::Trapped => {
+                    mismatches.push(Mismatch::Trap {
+                        observed: run.termination().clone(),
+                    });
+                }
+                ExpectedEnd::ExitStatus(_) | ExpectedEnd::Trap { .. } => {}
             }
             if let Some(stdout) = expected.stdout()
                 && stdout != run.stdout()
@@ -286,12 +330,8 @@ pub fn compare(expectations: &Expectations, observed: &ObservedOutcome) -> Vec<M
         // The interpretation stopped at an extern call: the comparison is not applicable.
         (None, None) | (Some(_), Some(ObservedInterpretation::NotApplicable)) => {}
         (Some(expected), Some(interpreted)) => {
-            if interpreted.exit_status() != Some(expected.exit_status()) {
-                mismatches.push(Mismatch::Interpretation {
-                    expected: expected.exit_status(),
-                    interpreted: interpreted.clone(),
-                    native: observed.run().map(|run| run.termination().clone()),
-                });
+            if let Some(mismatch) = compare_interpretation(expected.end(), interpreted, observed) {
+                mismatches.push(mismatch);
             }
         }
     }
@@ -303,7 +343,52 @@ pub fn compare(expectations: &Expectations, observed: &ObservedOutcome) -> Vec<M
     mismatches
 }
 
-/// How the native program terminated, for the message of [`Mismatch::Interpretation`].
+/// The mismatch of the interpretation `interpreted` of `main` against the expected end `end` of
+/// the run, if any: for an exit status, the low 8 bits of the result must equal it; for a trap,
+/// the interpretation must have failed with a program error, with the code `program-error` if
+/// it is given (decision 0033-core-library-and-prelude, §7).
+fn compare_interpretation(
+    end: &ExpectedEnd,
+    interpreted: &ObservedInterpretation,
+    observed: &ObservedOutcome,
+) -> Option<Mismatch> {
+    let native = || observed.run().map(|run| run.termination().clone());
+    match (end, interpreted) {
+        (ExpectedEnd::ExitStatus(status), _) if interpreted.exit_status() != Some(*status) => {
+            Some(Mismatch::Interpretation {
+                expected: *status,
+                interpreted: interpreted.clone(),
+                native: native(),
+            })
+        }
+        (
+            ExpectedEnd::Trap {
+                program_error: Some(expected),
+            },
+            ObservedInterpretation::Failed { code, .. },
+        ) if code.as_ref() != Some(expected) => Some(Mismatch::ProgramError {
+            expected: expected.clone(),
+            observed: code.clone(),
+        }),
+        (
+            ExpectedEnd::Trap { .. },
+            ObservedInterpretation::Returned(_)
+            | ObservedInterpretation::NotPerformed
+            | ObservedInterpretation::Internal(_),
+        ) => Some(Mismatch::InterpretationWithoutProgramError {
+            interpreted: interpreted.clone(),
+            native: native(),
+        }),
+        (ExpectedEnd::ExitStatus(_), _)
+        | (
+            ExpectedEnd::Trap { .. },
+            ObservedInterpretation::Failed { .. } | ObservedInterpretation::NotApplicable,
+        ) => None,
+    }
+}
+
+/// How the native program terminated, for the messages of [`Mismatch::Interpretation`] and
+/// [`Mismatch::InterpretationWithoutProgramError`].
 fn native_status(native: Option<&Termination>) -> String {
     native.map_or_else(|| String::from("not run"), ToString::to_string)
 }

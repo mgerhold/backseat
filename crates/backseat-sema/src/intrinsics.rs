@@ -56,6 +56,9 @@ pub(crate) const INJECT_OUTSIDE_BLOCK_MESSAGE: &str =
 /// Code of the diagnostic for a value that cannot be spliced into a token
 /// sequence.
 pub(crate) const CANNOT_BE_SPLICED: &str = "E0057";
+/// Code of the diagnostic for an arithmetic intrinsic whose result does not
+/// fit in `I32` (decision 0033-core-library-and-prelude, §6).
+pub(crate) const ARITHMETIC_OVERFLOW: &str = "E0082";
 
 /// Why the host rejected a request of an intrinsic with
 /// [`Refusal::Rejected`]: the record from which the failed evaluation's
@@ -470,6 +473,30 @@ fn with_stack_labels(
         Some(site) => diagnostic.with_secondary_label(site, "evaluated at compile time here"),
         None => diagnostic,
     }
+}
+
+/// The diagnostic `E0082` (arithmetic overflow) of the evaluation or block
+/// run at `site` that failed with `error`, an
+/// [`ArithmeticOverflow`](backseat_interpreter::EvaluationErrorKind::ArithmeticOverflow)
+/// of an arithmetic intrinsic (decision 0033-core-library-and-prelude, §6), a
+/// program error (decision 0010-interpreter-and-host-interface, §8): the
+/// interpreter's message, which names the operation with its operands; the
+/// primary label "overflows here" on the intrinsic call, the innermost entry
+/// of the error's stack; the call-stack labels "in `f`, called here"; and
+/// the site, "evaluated at compile time here". If the call has no span, the
+/// site is the primary label.
+pub(crate) fn overflow_diagnostic(
+    db: &Database,
+    site: Option<Span>,
+    error: &EvaluationError,
+) -> Diagnostic {
+    refused_diagnostic(
+        db,
+        site,
+        error,
+        Diagnostic::error(error.kind.to_string()).with_code(ARITHMETIC_OVERFLOW),
+        "overflows here",
+    )
 }
 
 /// The span of the intrinsic call that failed with `error`: the innermost

@@ -1874,6 +1874,68 @@ mod tests {
         assert_eq!(program.validate(), Ok(()));
     }
 
+    /// `fn0` `(a: I32, b: I32) ~> I32` whose `bb0` ends with `terminator`
+    /// and whose `bb1` returns.
+    fn arithmetic_program(terminator: Terminator) -> Program {
+        let mut function = Function::new("f", [Type::I32, Type::I32], Type::I32).unwrap();
+        function
+            .add_block(BasicBlock::with_terminator(Vec::new(), terminator))
+            .unwrap();
+        function
+            .add_block(BasicBlock::with_terminator(
+                Vec::new(),
+                Terminator::return_(),
+            ))
+            .unwrap();
+        let mut program = Program::new();
+        program.add_function(function).unwrap();
+        program
+    }
+
+    #[test]
+    fn arithmetic_intrinsic_calls_are_accepted_with_their_signatures() {
+        let lhs = Operand::Copy(LocalId::new(1).into());
+        let rhs = Operand::Copy(LocalId::new(2).into());
+        let call = |intrinsic, args| {
+            Terminator::intrinsic(
+                intrinsic,
+                args,
+                LocalId::RETURN_PLACE.into(),
+                BlockId::new(1),
+            )
+        };
+        for intrinsic in [Intrinsic::AddI32, Intrinsic::SubI32, Intrinsic::MulI32] {
+            let program = arithmetic_program(call(intrinsic, vec![lhs, Constant::I32(3).into()]));
+            assert_eq!(program.validate(), Ok(()), "{intrinsic}");
+            let program = arithmetic_program(call(intrinsic, vec![lhs, rhs]));
+            assert_eq!(program.validate(), Ok(()), "{intrinsic}");
+            assert_eq!(
+                errors(&arithmetic_program(call(intrinsic, vec![lhs]))),
+                [ValidationError::IntrinsicArgumentCountMismatch {
+                    location: INTRINSIC,
+                    intrinsic,
+                    expected: 2,
+                    found: 1,
+                }]
+            );
+        }
+        let program = arithmetic_program(call(Intrinsic::NegI32, vec![lhs]));
+        assert_eq!(program.validate(), Ok(()));
+        assert_eq!(
+            errors(&arithmetic_program(call(
+                Intrinsic::NegI32,
+                vec![Constant::Unit.into()]
+            ))),
+            [ValidationError::IntrinsicArgumentTypeMismatch {
+                location: INTRINSIC,
+                intrinsic: Intrinsic::NegI32,
+                index: 0,
+                expected: Type::I32,
+                found: Type::Unit,
+            }]
+        );
+    }
+
     #[test]
     fn intrinsic_calls_are_checked_against_the_signature_of_the_intrinsic() {
         let errors_of = |terminator| errors(&intrinsic_program(terminator));

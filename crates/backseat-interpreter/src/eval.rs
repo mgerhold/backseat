@@ -418,8 +418,9 @@ impl Evaluator<'_> {
 
     /// Executes the call of the intrinsic `intrinsic` with `args` by the
     /// intrinsic terminator with `span` (decision 0015 §2): requests the
-    /// intrinsic's operation from the host and returns its result. It pushes
-    /// no frame.
+    /// intrinsic's operation from the host and returns its result, or
+    /// computes it without the host for `same_type` and the arithmetic
+    /// intrinsics (decision 0033 §5). It pushes no frame.
     ///
     /// If the call fails, its innermost stack entry has no function and the
     /// span of the terminator.
@@ -526,6 +527,16 @@ impl Evaluator<'_> {
                     .on_class_complete(handler, span)
                     .map(|()| Value::Unit)
                     .map_err(|error| at_call(halt(error)))
+            }
+            // Checked two's-complement arithmetic, computed without the
+            // host (decision 0033 §5); an overflow is a program error
+            // (decision 0033 §6).
+            Intrinsic::AddI32 | Intrinsic::SubI32 | Intrinsic::MulI32 | Intrinsic::NegI32 => {
+                match arithmetic(intrinsic, &args) {
+                    Some(Ok(value)) => Ok(Value::I32(value)),
+                    Some(Err(kind)) => Err(at_call(Halt::Failed(kind))),
+                    None => Err(mismatch()),
+                }
             }
         }
     }
@@ -765,6 +776,33 @@ fn check_arguments(function: &Function, args: &[Value]) -> Result<(), Evaluation
         }
     }
     Ok(())
+}
+
+/// The result of the call of the arithmetic intrinsic `intrinsic` with
+/// `args` (decision 0033 §5): checked two's-complement `I32` arithmetic.
+/// Returns the result, or [`EvaluationErrorKind::ArithmeticOverflow`] with
+/// the operands if it does not fit in `I32` (decision 0033 §6); `None` if
+/// `intrinsic` is not arithmetic or `args` do not match its parameters.
+fn arithmetic(intrinsic: Intrinsic, args: &[Value]) -> Option<Result<i32, EvaluationErrorKind>> {
+    let (result, first, second) = match (intrinsic, args) {
+        (Intrinsic::AddI32, &[Value::I32(lhs), Value::I32(rhs)]) => {
+            (lhs.checked_add(rhs), lhs, Some(rhs))
+        }
+        (Intrinsic::SubI32, &[Value::I32(lhs), Value::I32(rhs)]) => {
+            (lhs.checked_sub(rhs), lhs, Some(rhs))
+        }
+        (Intrinsic::MulI32, &[Value::I32(lhs), Value::I32(rhs)]) => {
+            (lhs.checked_mul(rhs), lhs, Some(rhs))
+        }
+        (Intrinsic::NegI32, &[Value::I32(operand)]) => (operand.checked_neg(), operand, None),
+        _ => return None,
+    };
+    Some(
+        result.ok_or_else(|| EvaluationErrorKind::ArithmeticOverflow {
+            intrinsic,
+            operands: iter::once(first).chain(second).collect(),
+        }),
+    )
 }
 
 /// How the evaluation stops when the host does not serve a request with

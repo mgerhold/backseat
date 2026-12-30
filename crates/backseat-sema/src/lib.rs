@@ -566,7 +566,27 @@
 //! initialization or a module-level block (see [Hooks](#hooks)), and
 //! anywhere else it is `E0073`. Any other name is unresolved
 //! (`E0005`): there is no fallback that asks the host for an intrinsic it
-//! does not know (decision 0015, §5).
+//! does not know (decision 0015, §5). The four arithmetic intrinsics
+//! `add_i32`, `sub_i32`, `mul_i32` and `neg_i32` are not in the scope:
+//! `core` declares them without `export` (decision
+//! 0033-core-library-and-prelude, §4), so a program cannot name them, and
+//! `add_i32(1, 2)` is `E0005` unless the program declares such a name
+//! itself.
+//!
+//! # Arithmetic overflow
+//!
+//! The arithmetic intrinsics are not compile-time-only (decision
+//! 0033-core-library-and-prelude, §5): a call of one reachable at runtime is
+//! no `E0048`, and the interpreter computes them itself. An overflow fails
+//! the evaluation or block run with the program error `E0082` (arithmetic
+//! overflow, decision 0033, §6): the interpreter's message, e.g.
+//! ``arithmetic overflow: `2147483647 + 1` does not fit in `I32` `` or
+//! ``arithmetic overflow: the negation of `-2147483648` does not fit in
+//! `I32` ``, the primary label "overflows here" on the intrinsic call, the
+//! call-stack labels "in `f`, called here" and the site ("evaluated at
+//! compile time here"), like every program error (decision
+//! 0010-interpreter-and-host-interface, §8). [`Database::interpret`] reports
+//! such a run as [`InterpretError::Failed`].
 //!
 //! # Types
 //!
@@ -1382,7 +1402,7 @@
 //! | `E0048` | A call of a compile-time-only function reachable at runtime | `` `make` can only be called at compile time`` (notes: ``runtime call chain: main → emit``, `` `make` returns a `TokenSequence`, which exists only at compile time`` and, for its first `TokenSequence` parameter, `` `make` has the parameter `t` of type `TokenSequence`, which exists only at compile time``; help: ``call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let tokens = make();` ``, with `value` for a function that does not return a token sequence and `make(…)` for a function with parameters, and the call as written for a static function of a created type (`Box()::make()`); for a function whose signature involves `Type` but not `TokenSequence`: ``call it in a type position, e.g. `x: Make()`, or inside `comptime` `` if it returns `Type`, otherwise ``call it inside `comptime` ``) | the call: "called at runtime here" | each call of the runtime chain, innermost first, at most 8: "`emit` is called at runtime here" |
 //! | `E0048` | A type used as a value reachable at runtime (see [Type values](#type-values)) | `a type can only be used as a value at compile time` (note: the runtime call chain; help: ``a type can be used in a type position or inside `comptime` ``) | the name: "used as a value at runtime here" | as above |
 //! | `E0048` | A token-sequence literal reachable at runtime | `a token sequence can only be created at compile time` (note: the runtime call chain; help: `create it in a function that only compile-time code calls`) | the literal: "created at runtime here" | as above |
-//! | `E0048` | A call of an intrinsic reachable at runtime | `` `read_env` can only be called at compile time`` (note: the runtime call chain; help: ``call it from a compile-time block or a `comptime` expression, e.g. `comptime port()` ``, naming the containing function if it is a declared function other than `main`, has no parameters and returns `I32`, otherwise the call itself if the intrinsic returns `I32`; otherwise the help of a function call of its return type: ``call it in a type position, e.g. `x: FieldType(P, 0)`, or inside `comptime` ``, ``call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let tokens = field_name(P, 0);` ``) | the call: "called at runtime here" | as above |
+//! | `E0048` | A call of a compile-time-only intrinsic (every intrinsic but the arithmetic ones) reachable at runtime | `` `read_env` can only be called at compile time`` (note: the runtime call chain; help: ``call it from a compile-time block or a `comptime` expression, e.g. `comptime port()` ``, naming the containing function if it is a declared function other than `main`, has no parameters and returns `I32`, otherwise the call itself if the intrinsic returns `I32`; otherwise the help of a function call of its return type: ``call it in a type position, e.g. `x: FieldType(P, 0)`, or inside `comptime` ``, ``call it from a compile-time block or a `comptime let` initializer, e.g. `comptime let tokens = field_name(P, 0);` ``) | the call: "called at runtime here" | as above |
 //! | `E0048` | A call of `Memoize` or of a memoized factory reachable at runtime, one operation for `Memoize(Box)(I32)` | `` `Memoize` can only be called at compile time`` (note: the runtime call chain; help: ``call it in a type position, e.g. `x: Memoize(Box)(I32)`, or inside `comptime` ``) | the call: "called at runtime here" | as above |
 //! | `E0048` | A call of `inject` reachable at runtime | `` `inject` can only be called at compile time`` (note: the runtime call chain; help: ``call it from a `comptime { … }` block``) | the call: "called at runtime here" | as above |
 //! | `E0048` | An anonymous class expression reachable at runtime (see [Anonymous classes and factories](#anonymous-classes-and-factories)) | `a class can only be created at compile time` (note: the runtime call chain; help: ``create it in a type position, inside `comptime`, or in a function that returns `Type` ``) | the `class` keyword: "created at runtime here" | the calls of the chain |
@@ -1413,6 +1433,7 @@
 //! | `E0057` | An evaluation or a block's run spliced a negative `I32` (decision 0021-reflection, §6; see [Splices](#splices)) | ``a negative value cannot be spliced: `-3` `` (help: `the language has no unary minus yet`) | the splice from `$(` to its `)`: "cannot be spliced" | the evaluation, or the block's `comptime`: "evaluated at compile time here"; the call stack |
 //! | `E0060` | A memoized call re-enters the running miss of its own key (decision 0022-factories-and-identity, §8), reported once per cycle | ``the call of `Memoize(Again)` with `(I32)` depends on its own result`` (note for a cycle through several entries: ``cycle: Memoize(B)(I32) → Memoize(A)(I32) → Memoize(B)(I32)``) | the cycle's call first in source order: "called again with the same key" | the other calls of the cycle, ``calls `Memoize(A)` with `(I32)` ``; the call-stack labels; ``first called with `(I32)` here`` |
 //! | `E0050` | An evaluation or a block's run called an extern function (see [Extern functions](#extern-functions)) | `` `putchar` can't be called at compile time `` (note: `extern functions run only in the native program; the compile-time interpreter cannot call C functions`; help: `call it only from code that runs at runtime`) | the extern call: "called at compile time here" | the call stack of the frames that contain the call; the evaluation, or the block's `comptime`: "evaluated at compile time here" |
+//! | `E0082` | An evaluation or a block's run in which an arithmetic intrinsic overflowed (see [Arithmetic overflow](#arithmetic-overflow)) | ``arithmetic overflow: `2147483647 + 1` does not fit in `I32` ``; ``arithmetic overflow: the negation of `-2147483648` does not fit in `I32` `` | the intrinsic call: "overflows here" | the call stack of the frames that contain the call; the evaluation, or the block's `comptime`: "evaluated at compile time here" |
 //!
 //! The capability gate reports (see [Capability gate](#capability-gate)); the
 //! primary label is the intrinsic call, the evaluation or the block's
@@ -1806,13 +1827,18 @@
 //!   stack entry is then the intrinsic call, without a function), or called
 //!   an extern function ([`Refusal::Extern`]; the innermost stack entry is
 //!   then the extern function and its call, see
-//!   [Extern functions](#extern-functions)), with the
+//!   [Extern functions](#extern-functions)), or an arithmetic intrinsic
+//!   overflowed ([`EvaluationErrorKind::ArithmeticOverflow`]; the innermost
+//!   stack entry is then the intrinsic call), with the
 //!   interpreter's
 //!   [`EvaluationError`] and its frame stack, innermost first; the entry
 //!   frame is last. Sema re-exports the types of its fields
 //!   ([`EvaluationErrorKind`], [`Refusal`], [`FrameInfo`]), so that a caller
 //!   can format the failure itself without depending on
 //!   `backseat-interpreter`.
+//!   [`InterpretError::program_error_code`] names the code that
+//!   compile-time evaluation reports for the failure where it follows from
+//!   the error alone, such as `E0082` (arithmetic overflow).
 //! - [`InterpretError::Internal`]: a violated invariant
 //!   ([`EvaluationInternalError::FunctionBuild`] if the function's BIR is an
 //!   internal error, [`EvaluationInternalError::FunctionInterpretation`] if

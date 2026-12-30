@@ -214,6 +214,11 @@ impl ObservedRun {
 pub enum Termination {
     /// The program exited with the given status.
     Exited(i32),
+    /// The program ended by the trap signal of its target, e.g. `SIGILL` on
+    /// x86-64 Linux (`backseat_base::Target::trap_signal`; decision
+    /// 0033-core-library-and-prelude, §7). The outcome function reports any
+    /// other signal as [`Abnormal`](Self::Abnormal).
+    Trapped,
     /// The program exceeded the fixture's timeout and was stopped.
     TimedOut,
     /// The program terminated in another way, e.g. by a signal; the string
@@ -225,6 +230,7 @@ impl fmt::Display for Termination {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Exited(status) => write!(formatter, "exit status {status}"),
+            Self::Trapped => formatter.write_str("trap"),
             Self::TimedOut => formatter.write_str("timeout"),
             Self::Abnormal(description) => {
                 write!(formatter, "abnormal termination ({description})")
@@ -242,9 +248,17 @@ pub enum ObservedInterpretation {
     /// `main` was not interpreted because it or a function it calls has errors, or because the
     /// program has no `main`.
     NotPerformed,
-    /// The interpretation failed, e.g. because it exhausted its step budget; the string
-    /// describes the error and its call stack.
-    Failed(String),
+    /// The interpretation failed with a program error, e.g. because it exhausted its step
+    /// budget or an arithmetic intrinsic overflowed.
+    Failed {
+        /// The error and its call stack.
+        message: String,
+        /// The code of the diagnostic that compile-time evaluation reports for the error, if
+        /// the outcome function knows it, e.g. `E0082` (arithmetic overflow).
+        code: Option<String>,
+    },
+    /// The interpretation failed with an internal compiler error; the string describes it.
+    Internal(String),
     /// The interpretation stopped at a call of an extern function, which the interpreter
     /// cannot call (decision record 0017-first-output-slice, §8): the differential comparison is
     /// not applicable and passes, and only the native result is checked.
@@ -259,7 +273,9 @@ impl ObservedInterpretation {
     pub const fn exit_status(&self) -> Option<i32> {
         match self {
             Self::Returned(value) => Some(*value & 0xFF),
-            Self::NotPerformed | Self::Failed(_) | Self::NotApplicable => None,
+            Self::NotPerformed | Self::Failed { .. } | Self::Internal(_) | Self::NotApplicable => {
+                None
+            }
         }
     }
 }
@@ -275,7 +291,17 @@ impl fmt::Display for ObservedInterpretation {
                 )
             }
             Self::NotPerformed => formatter.write_str("was not performed"),
-            Self::Failed(message) => write!(formatter, "failed: {message}"),
+            Self::Failed {
+                message,
+                code: Some(code),
+            } => write!(formatter, "failed with {code}: {message}"),
+            Self::Failed {
+                message,
+                code: None,
+            } => write!(formatter, "failed: {message}"),
+            Self::Internal(message) => {
+                write!(formatter, "failed with an internal error: {message}")
+            }
             Self::NotApplicable => formatter.write_str("stopped at a call of an extern function"),
         }
     }

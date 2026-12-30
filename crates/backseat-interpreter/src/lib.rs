@@ -47,7 +47,13 @@
 //! call. `same_type`
 //! needs no host: two handles denote the same type exactly when they are
 //! equal (decision 0020 §6), so the evaluator compares them and returns `1`
-//! or `0`. These three host methods have default implementations that
+//! or `0`. Neither do the arithmetic intrinsics `add_i32`, `sub_i32`,
+//! `mul_i32` and `neg_i32` (decision 0033, `docs/decisions/0033-core-library-and-prelude.md`,
+//! §5): the evaluator computes them as two's-complement `I32` arithmetic with
+//! an overflow check, and an overflow fails the evaluation with the program
+//! error [`EvaluationErrorKind::ArithmeticOverflow`], which names the
+//! intrinsic and its operand values and whose innermost stack entry is the
+//! intrinsic call (decision 0033 §6). These three host methods have default implementations that
 //! refuse with [`Refusal::Internal`], the answer of a host without
 //! reflection (decision 0015 §5). Every
 //! external operation goes through such a host method, which checks the

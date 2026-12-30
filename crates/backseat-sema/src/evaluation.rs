@@ -369,7 +369,8 @@ fn description(error: &EvaluationError) -> String {
         | EvaluationErrorKind::CallDepthExceeded { .. }
         | EvaluationErrorKind::Mismatch { .. }
         | EvaluationErrorKind::PathCallArgumentCount { .. }
-        | EvaluationErrorKind::PathCallArgumentType { .. } => error.to_string(),
+        | EvaluationErrorKind::PathCallArgumentType { .. }
+        | EvaluationErrorKind::ArithmeticOverflow { .. } => error.to_string(),
     }
 }
 
@@ -398,6 +399,41 @@ pub enum InterpretError {
     /// the driver, uses the [`EvaluationInternalError`] instead.
     #[error("internal compiler error: {0}")]
     Internal(EvaluationInternalError),
+}
+
+impl InterpretError {
+    /// The code of the diagnostic that compile-time evaluation reports for
+    /// the program error of a [`Failed`](Self::Failed) run, where it
+    /// follows from the error alone: `E0042` (an exhausted step budget),
+    /// `E0043` (an exceeded call-depth limit), `E0045` (a request that needs
+    /// a capability that is not granted), `E0050` (an extern function called
+    /// at compile time) and `E0082` (an arithmetic overflow, decision
+    /// 0033-core-library-and-prelude, §6). `None` for any other run: the code
+    /// of a rejected request or a failed check depends on what the host
+    /// recorded for it, which a run of a function does not keep.
+    #[must_use]
+    pub const fn program_error_code(&self) -> Option<&'static str> {
+        let Self::Failed(error) = self else {
+            return None;
+        };
+        match &error.kind {
+            EvaluationErrorKind::StepBudgetExhausted { .. } => Some(STEP_BUDGET_EXHAUSTED),
+            EvaluationErrorKind::CallDepthExceeded { .. } => Some(CALL_DEPTH_EXCEEDED),
+            EvaluationErrorKind::Host(Refusal::Denied(_)) => Some(intrinsics::CAPABILITY_DENIED),
+            EvaluationErrorKind::Host(Refusal::Extern(_)) => Some(EXTERN_CALL),
+            EvaluationErrorKind::ArithmeticOverflow { .. } => Some(intrinsics::ARITHMETIC_OVERFLOW),
+            EvaluationErrorKind::Host(
+                Refusal::HasErrors
+                | Refusal::Cycle { .. }
+                | Refusal::Rejected
+                | Refusal::Internal(_),
+            )
+            | EvaluationErrorKind::Internal(_)
+            | EvaluationErrorKind::Mismatch { .. }
+            | EvaluationErrorKind::PathCallArgumentCount { .. }
+            | EvaluationErrorKind::PathCallArgumentType { .. } => None,
+        }
+    }
 }
 
 /// The evaluation sites of all function bodies, headers and field types of
@@ -2643,16 +2679,25 @@ fn interpret_once(
         Err(Stopped::Canceled { .. }) => return Err(Stop::Canceled),
         Err(Stopped::Abandoned { stack }) => abandoned_without_reason(stack),
     };
-    Ok(Err(match error.kind {
+    Ok(Err(interpret_failure(function, error)))
+}
+
+/// Why interpreting `function` produced no value, given the interpreter's
+/// `error`: not performed for a callee with errors, a failure for an error
+/// of the program, an internal error otherwise.
+fn interpret_failure(function: FunctionId, error: EvaluationError) -> InterpretError {
+    match error.kind {
         EvaluationErrorKind::Host(Refusal::HasErrors) => InterpretError::NotPerformed,
         // A failed check or path call is an error of the program (decision
-        // 0029-parameter-dependent-paths, §8).
+        // 0029-parameter-dependent-paths, §8), and so is an overflow
+        // (decision 0033-core-library-and-prelude, §6).
         EvaluationErrorKind::StepBudgetExhausted { .. }
         | EvaluationErrorKind::CallDepthExceeded { .. }
         | EvaluationErrorKind::Host(Refusal::Denied(_) | Refusal::Rejected | Refusal::Extern(_))
         | EvaluationErrorKind::Mismatch { .. }
         | EvaluationErrorKind::PathCallArgumentCount { .. }
-        | EvaluationErrorKind::PathCallArgumentType { .. } => InterpretError::Failed(error),
+        | EvaluationErrorKind::PathCallArgumentType { .. }
+        | EvaluationErrorKind::ArithmeticOverflow { .. } => InterpretError::Failed(error),
         // The run is not on the active stack, so a request of the host closes
         // no cycle, and a function on a cycle has no BIR: a cycle error
         // here is a compiler bug.
@@ -2663,7 +2708,7 @@ fn interpret_once(
                 error,
             })
         }
-    }))
+    }
 }
 
 /// Runs the interpreter on `entry` for `host` with `policy`, on a new stack
@@ -2904,6 +2949,9 @@ pub(crate) fn run_unit_of(
                 EvaluationErrorKind::Host(Refusal::Extern(function)) => BlockRunResult::Failed(
                     vec![extern_call_diagnostic(db, span, &error, *function)],
                 ),
+                EvaluationErrorKind::ArithmeticOverflow { .. } => {
+                    BlockRunResult::Failed(vec![intrinsics::overflow_diagnostic(db, span, &error)])
+                }
                 // A failed check or path call is reported with the
                 // diagnostic that the host recorded for it (decision
                 // 0029-parameter-dependent-paths, §9).
@@ -3082,6 +3130,11 @@ fn failure(
         }
         EvaluationErrorKind::Host(Refusal::Extern(function)) => {
             let diagnostic = extern_call_diagnostic(db, site_span(db, site), &error, *function);
+            report(db, diagnostic);
+            EvaluationFailure::Failed
+        }
+        EvaluationErrorKind::ArithmeticOverflow { .. } => {
+            let diagnostic = intrinsics::overflow_diagnostic(db, site_span(db, site), &error);
             report(db, diagnostic);
             EvaluationFailure::Failed
         }
@@ -4415,6 +4468,9 @@ fn failed_miss(
         EvaluationErrorKind::Host(Refusal::Extern(function)) => {
             vec![extern_call_diagnostic(db, None, &error, *function)]
         }
+        EvaluationErrorKind::ArithmeticOverflow { .. } => {
+            vec![intrinsics::overflow_diagnostic(db, None, &error)]
+        }
         // A failed check or path call is cached like any failure (decision
         // 0029-parameter-dependent-paths, §10).
         EvaluationErrorKind::Host(Refusal::Rejected)
@@ -5170,5 +5226,192 @@ mod tests {
                 .invalidations_where(|key| matches!(key, Key::Context(_))),
             1
         );
+    }
+
+    /// The text of the overflow tests: `main` evaluates `f()` at compile time, and `f` calls
+    /// `g`, whose call stands for an overflowing operation.
+    const OVERFLOW_TEXT: &str = "function g(x: I32) ~> I32 { x }\n\
+                                 function f() ~> I32 { g(65536) }\n\
+                                 function main() ~> I32 { comptime f() }\n";
+
+    /// The span of the first occurrence of `needle` in `text`, in `file`.
+    fn span_of(file: backseat_base::FileId, text: &str, needle: &str) -> Span {
+        let start = u32::try_from(text.find(needle).unwrap()).unwrap();
+        let end = start + u32::try_from(needle.len()).unwrap();
+        Span::new(
+            file,
+            backseat_base::TextRange::new(TextSize::new(start), TextSize::new(end)),
+        )
+    }
+
+    /// The span of the call `f()` in `main` of [`OVERFLOW_TEXT`].
+    fn call_of_f(file: backseat_base::FileId) -> Span {
+        let site = span_of(file, OVERFLOW_TEXT, "comptime f()");
+        let start = site.range().end() - TextSize::new(3);
+        Span::new(
+            file,
+            backseat_base::TextRange::new(start, site.range().end()),
+        )
+    }
+
+    /// The overflow of `intrinsic` with `operands` in `f`, called by `main`'s evaluation: the
+    /// intrinsic call is `g(65536)`, and `f` is called at `f()`.
+    fn overflow(
+        db: &Database,
+        file: backseat_base::FileId,
+        intrinsic: backseat_ir::Intrinsic,
+        operands: Vec<i32>,
+    ) -> EvaluationError {
+        EvaluationError {
+            kind: EvaluationErrorKind::ArithmeticOverflow {
+                intrinsic,
+                operands: operands.into(),
+            },
+            stack: vec![
+                FrameInfo {
+                    function: None,
+                    call_span: Some(span_of(file, OVERFLOW_TEXT, "g(65536)")),
+                },
+                FrameInfo {
+                    function: func_id(db, function(db, "f")),
+                    call_span: Some(call_of_f(file)),
+                },
+                FrameInfo {
+                    function: None,
+                    call_span: None,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn an_overflow_is_e0082_with_the_operation_the_frames_and_the_site() {
+        use backseat_ir::Intrinsic;
+        let mut sources = SourceMap::new();
+        let file = sources.add("test.bs", OVERFLOW_TEXT).unwrap();
+        let parse = backseat_syntax::parse(file, OVERFLOW_TEXT).unwrap();
+        let db = Database::new(
+            OVERFLOW_TEXT,
+            lower(&parse).unwrap(),
+            parse.diagnostics().clone(),
+        );
+        assert_eq!(db.diagnostics().unwrap(), []);
+        let site = Some(span_of(file, OVERFLOW_TEXT, "comptime f()"));
+        let cases = [
+            (
+                Intrinsic::AddI32,
+                vec![2_147_483_647, 1],
+                "arithmetic overflow: `2147483647 + 1` does not fit in `I32`",
+            ),
+            (
+                Intrinsic::SubI32,
+                vec![-2_147_483_647, 2],
+                "arithmetic overflow: `-2147483647 - 2` does not fit in `I32`",
+            ),
+            (
+                Intrinsic::MulI32,
+                vec![65536, 65536],
+                "arithmetic overflow: `65536 * 65536` does not fit in `I32`",
+            ),
+            (
+                Intrinsic::NegI32,
+                vec![i32::MIN],
+                "arithmetic overflow: the negation of `-2147483648` does not fit in `I32`",
+            ),
+        ];
+        let mut rendered = Vec::new();
+        for (intrinsic, operands, message) in cases {
+            let error = overflow(&db, file, intrinsic, operands);
+            let diagnostic = intrinsics::overflow_diagnostic(&db, site, &error);
+            assert_eq!(diagnostic.code().map(DiagnosticCode::as_str), Some("E0082"));
+            assert_eq!(diagnostic.message(), message);
+            let primary = diagnostic.primary_label().unwrap();
+            assert_eq!(primary.span(), span_of(file, OVERFLOW_TEXT, "g(65536)"));
+            assert_eq!(primary.message(), Some("overflows here"));
+            let secondary: Vec<(&str, &str)> = diagnostic
+                .secondary_labels()
+                .iter()
+                .map(|label| (sources.resolve(label.span()).unwrap(), label.message()))
+                .collect();
+            assert_eq!(
+                secondary,
+                [
+                    ("f()", "in `f`, called here"),
+                    ("comptime f()", "evaluated at compile time here"),
+                ]
+            );
+            rendered.push(diagnostic);
+        }
+        let mut output = Vec::new();
+        backseat_diagnostics::Renderer::new(&sources, backseat_diagnostics::ColorMode::Disabled)
+            .render_all(&rendered[..1], &mut output)
+            .unwrap();
+        insta::assert_snapshot!(String::from_utf8(output).unwrap());
+        // Without a span of the call, the site is the primary label.
+        let mut error = overflow(&db, file, Intrinsic::AddI32, vec![2_147_483_647, 1]);
+        error.stack[0].call_span = None;
+        let diagnostic = intrinsics::overflow_diagnostic(&db, site, &error);
+        let primary = diagnostic.primary_label().unwrap();
+        assert_eq!(Some(primary.span()), site);
+        assert_eq!(primary.message(), Some("evaluated at compile time here"));
+    }
+
+    #[test]
+    fn an_overflow_of_an_interpreted_function_is_a_failure_with_e0082() {
+        use backseat_ir::Intrinsic;
+        let mut sources = SourceMap::new();
+        let file = sources.add("test.bs", OVERFLOW_TEXT).unwrap();
+        let db = database(OVERFLOW_TEXT);
+        let main = function(&db, "main");
+        let error = overflow(&db, file, Intrinsic::NegI32, vec![i32::MIN]);
+        let failure = interpret_failure(main, error.clone());
+        assert_eq!(failure, InterpretError::Failed(error));
+        assert_eq!(failure.program_error_code(), Some("E0082"));
+        assert_eq!(
+            failure.to_string(),
+            "arithmetic overflow: the negation of `-2147483648` does not fit in `I32`"
+        );
+    }
+
+    #[test]
+    fn program_error_codes_follow_from_the_error_where_it_names_them() {
+        let failed = |kind| {
+            InterpretError::Failed(EvaluationError {
+                kind,
+                stack: Vec::new(),
+            })
+        };
+        let cases = [
+            (
+                EvaluationErrorKind::StepBudgetExhausted { budget: 1 },
+                Some("E0042"),
+            ),
+            (
+                EvaluationErrorKind::CallDepthExceeded { limit: 1 },
+                Some("E0043"),
+            ),
+            (
+                EvaluationErrorKind::Host(Refusal::Denied(
+                    backseat_interpreter::Capability::ReadEnv("PORT".to_owned()),
+                )),
+                Some("E0045"),
+            ),
+            (
+                EvaluationErrorKind::Host(Refusal::Extern(FuncId::new(0))),
+                Some("E0050"),
+            ),
+            (EvaluationErrorKind::Host(Refusal::Rejected), None),
+            (
+                EvaluationErrorKind::PathCallArgumentCount {
+                    expected: 1,
+                    found: 0,
+                },
+                None,
+            ),
+        ];
+        for (kind, code) in cases {
+            assert_eq!(failed(kind.clone()).program_error_code(), code, "{kind:?}");
+        }
+        assert_eq!(InterpretError::NotPerformed.program_error_code(), None);
     }
 }

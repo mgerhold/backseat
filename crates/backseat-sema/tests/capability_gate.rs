@@ -790,6 +790,37 @@ fn an_unsupported_intrinsic_is_an_unresolved_name() {
 }
 
 #[test]
+fn the_arithmetic_intrinsics_are_not_visible_to_programs() {
+    // `core` declares them without `export` (decision 0033-core-library-and-prelude, §4).
+    for name in ["add_i32", "sub_i32", "mul_i32", "neg_i32"] {
+        let text = format!("function main() ~> I32 {{\n    {name}(1, 2)\n}}\n");
+        let analyzed = Analyzed::new(&text);
+        let diagnostic = analyzed.single_diagnostic();
+        assert_eq!(diagnostic.code().unwrap().as_str(), "E0005", "{name}");
+        assert_eq!(
+            diagnostic.message(),
+            format!("cannot find `{name}` in this file")
+        );
+        assert_eq!(analyzed.db.lookup(name).unwrap(), None, "{name}");
+        // A program can declare such a name itself.
+        let text = format!(
+            "function {name}(a: I32, b: I32) ~> I32 {{ b }}\n\
+             function main() ~> I32 {{ {name}(1, 2) }}\n"
+        );
+        let analyzed = Analyzed::new(&text);
+        assert_eq!(analyzed.codes(), Vec::<&str>::new(), "{name}");
+        assert!(matches!(
+            analyzed.db.lookup(name).unwrap(),
+            Some(Definition::Function(_))
+        ));
+        let Some(Definition::Function(main)) = analyzed.db.lookup("main").unwrap() else {
+            panic!("`main` is a function");
+        };
+        assert_eq!(analyzed.db.interpret(main), Ok(Ok(Value::I32(2))), "{name}");
+    }
+}
+
+#[test]
 fn an_intrinsic_used_as_a_value_reports_e0008() {
     let text = "\
 function main() ~> I32 {

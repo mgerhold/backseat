@@ -61,7 +61,9 @@
 //! # If present, the program is built and executed, and its `main` function
 //! # is also interpreted (differential check).
 //! [run]
-//! exit-status = 42             # required within [run]
+//! exit-status = 42             # either this or `trap = true`
+//! # trap = true                # the program ends by the target's trap signal
+//! # program-error = "E0082"    # optional; only with `trap = true`
 //! stdout = "hello\n"           # optional; exact match
 //! timeout-seconds = 10         # optional; positive; default 10
 //!
@@ -83,7 +85,10 @@
 //! The harness rejects, naming the `.toml` file: invalid TOML, unknown keys,
 //! missing required keys, values of the wrong type, `line`, `column` or
 //! `timeout-seconds` of zero, unknown severities, an empty `message`, a
-//! `[run]` table with `outcome = "failure"`, `outcome = "failure"` without an
+//! `[run]` table with neither `exit-status` nor `trap = true`, with both,
+//! with `trap = false` or with `program-error` but without `trap = true`
+//! (decision 0033-core-library-and-prelude, §7), a `[run]` table with
+//! `outcome = "failure"`, `outcome = "failure"` without an
 //! expected `error` diagnostic, an expected `error` diagnostic with
 //! `outcome = "success"`, a `file` key in a single-file fixture, and in a
 //! multi-file fixture a missing `file` key, an absolute path and a path that
@@ -93,16 +98,28 @@
 //! ## Matching rules
 //!
 //! - The compile outcome must be equal.
-//! - With `[run]`, the program must have exited with `exit-status` (a
-//!   timeout or abnormal termination is a mismatch) and, if given, written
-//!   exactly `stdout`. Without `[run]`, the program must not have been run.
-//! - With `[run]`, `main` must also have been interpreted, and the low 8
-//!   bits of its `I32` result (`result & 0xFF`) must equal `exit-status`
+//! - With `[run]` and `exit-status`, the program must have exited with
+//!   `exit-status` (a timeout, a trap or another abnormal termination is a
+//!   mismatch) and, if given, written exactly `stdout`. Without `[run]`, the
+//!   program must not have been run.
+//! - With `[run]`, `main` must also have been interpreted; with
+//!   `exit-status`, the low 8 bits of its `I32` result (`result & 0xFF`)
+//!   must equal `exit-status`
 //!   (differential execution, decision record
 //!   0010-interpreter-and-host-interface, §9). An interpretation that was
 //!   not performed or failed is a mismatch. The message names the
 //!   interpreted value, the expected exit status and the native
 //!   termination. Without `[run]`, `main` must not have been interpreted.
+//! - With `trap = true` (decision record 0033-core-library-and-prelude,
+//!   §7), the program must have ended by the trap signal of its target
+//!   ([`Termination::Trapped`]; `SIGILL` on x86-64 Linux, taken from the
+//!   target configuration by the outcome function); an exit with a status,
+//!   another signal and a timeout are mismatches. `stdout` and
+//!   `timeout-seconds` keep their meaning. The interpretation of `main`
+//!   must have failed with a program error
+//!   ([`ObservedInterpretation::Failed`]), with the code `program-error` if
+//!   that key is given; a returned value, an interpretation that was not
+//!   performed and an internal error are mismatches.
 //! - If the interpretation stopped at a call of an extern function, which
 //!   the interpreter cannot call
 //!   ([`ObservedInterpretation::NotApplicable`]), the differential check is
@@ -235,7 +252,7 @@ use libtest_mimic::{Arguments, Trial};
 pub use compare::{Mismatch, ObservedDiagnostic, ObservedLocation, compare, observed_diagnostics};
 pub use discovery::{DiscoveredFixture, DiscoveryError, discover};
 pub use expectations::{
-    CompileOutcome, ExpectationError, Expectations, ExpectedDiagnostic, RunExpectation,
+    CompileOutcome, ExpectationError, Expectations, ExpectedDiagnostic, ExpectedEnd, RunExpectation,
 };
 pub use fixture::{Fixture, FixtureError};
 pub use observed::{ObservedInterpretation, ObservedOutcome, ObservedRun, Termination};

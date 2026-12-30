@@ -10,3 +10,7 @@ function field_name(type: Type, index: I32) ~> TokenSequence
 function same_type(first: Type, second: Type) ~> I32
 function Memoize(factory) ~> Type
 function on_class_complete(handler) ~> Unit
+function add_i32(lhs: I32, rhs: I32) ~> I32
+function sub_i32(lhs: I32, rhs: I32) ~> I32
+function mul_i32(lhs: I32, rhs: I32) ~> I32
+function neg_i32(operand: I32) ~> I32

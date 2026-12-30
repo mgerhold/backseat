@@ -1,0 +1,2 @@
+trap
+interpret internal unknown block bb7

@@ -110,6 +110,23 @@ pub enum EvaluationErrorKind {
         /// Number of passed arguments.
         found: usize,
     },
+    /// A call of an arithmetic intrinsic overflowed: its result does not
+    /// fit in `I32` (decision 0033-core-library-and-prelude, §6). An error
+    /// of the program, reported as `E0082` (arithmetic overflow). The
+    /// innermost stack entry is the intrinsic call, which has no function.
+    /// The message names the operation with its operand values, e.g.
+    /// ``arithmetic overflow: `2147483647 + 1` does not fit in `I32` ``, or
+    /// ``arithmetic overflow: the negation of `-2147483648` does not fit in
+    /// `I32` `` for `neg_i32`.
+    #[error("{}", overflow_message(*.intrinsic, .operands))]
+    ArithmeticOverflow {
+        /// The arithmetic intrinsic that overflowed.
+        intrinsic: Intrinsic,
+        /// The values of its operands, in order: two for `add_i32`,
+        /// `sub_i32` and `mul_i32`, one for `neg_i32`. Boxed, so that the
+        /// kind stays as small as its other variants.
+        operands: Box<[i32]>,
+    },
     /// An argument of a path call does not have the type of the callee's
     /// parameter (decision 0029 §8): an error of the program, reported as
     /// `E0012` (a type mismatch). The innermost stack entry is the callee
@@ -150,6 +167,42 @@ fn host_message(refusal: &Refusal) -> String {
         | Refusal::Denied(_)
         | Refusal::Rejected
         | Refusal::Extern(_) => refusal.to_string(),
+    }
+}
+
+/// The message of [`EvaluationErrorKind::ArithmeticOverflow`] for the
+/// overflow of `intrinsic` with `operands` (decision
+/// 0033-core-library-and-prelude, §6): the operation as an expression of
+/// its operand values, or the negation of its operand for `neg_i32`.
+fn overflow_message(intrinsic: Intrinsic, operands: &[i32]) -> String {
+    let operator = match intrinsic {
+        Intrinsic::AddI32 => "+",
+        Intrinsic::SubI32 => "-",
+        Intrinsic::MulI32 => "*",
+        Intrinsic::NegI32 => {
+            if let [operand] = operands {
+                return format!(
+                    "arithmetic overflow: the negation of `{operand}` does not fit in `I32`"
+                );
+            }
+            ""
+        }
+        Intrinsic::ReadEnv
+        | Intrinsic::Inject
+        | Intrinsic::FieldCount
+        | Intrinsic::FieldType
+        | Intrinsic::FieldName
+        | Intrinsic::SameType
+        | Intrinsic::Memoize
+        | Intrinsic::OnClassComplete => "",
+    };
+    match operands {
+        [lhs, rhs] if !operator.is_empty() => {
+            format!("arithmetic overflow: `{lhs} {operator} {rhs}` does not fit in `I32`")
+        }
+        // The interpreter records the operands of each arithmetic intrinsic,
+        // so this names a malformed record as well as it can.
+        _ => format!("arithmetic overflow in `{intrinsic}`"),
     }
 }
 
@@ -301,6 +354,59 @@ mod tests {
                 stack: Vec::new(),
             };
             assert_eq!(error.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn overflows_display_the_operation_with_its_operands() {
+        let cases = [
+            (
+                EvaluationErrorKind::ArithmeticOverflow {
+                    intrinsic: Intrinsic::AddI32,
+                    operands: Box::new([2_147_483_647, 1]),
+                },
+                "arithmetic overflow: `2147483647 + 1` does not fit in `I32`",
+            ),
+            (
+                EvaluationErrorKind::ArithmeticOverflow {
+                    intrinsic: Intrinsic::SubI32,
+                    operands: Box::new([-2_147_483_647, 2]),
+                },
+                "arithmetic overflow: `-2147483647 - 2` does not fit in `I32`",
+            ),
+            (
+                EvaluationErrorKind::ArithmeticOverflow {
+                    intrinsic: Intrinsic::MulI32,
+                    operands: Box::new([65536, 65536]),
+                },
+                "arithmetic overflow: `65536 * 65536` does not fit in `I32`",
+            ),
+            (
+                EvaluationErrorKind::ArithmeticOverflow {
+                    intrinsic: Intrinsic::NegI32,
+                    operands: Box::new([i32::MIN]),
+                },
+                "arithmetic overflow: the negation of `-2147483648` does not fit in `I32`",
+            ),
+            // A record whose operands do not fit its intrinsic still names
+            // the intrinsic.
+            (
+                EvaluationErrorKind::ArithmeticOverflow {
+                    intrinsic: Intrinsic::NegI32,
+                    operands: Box::new([1, 2]),
+                },
+                "arithmetic overflow in `neg_i32`",
+            ),
+            (
+                EvaluationErrorKind::ArithmeticOverflow {
+                    intrinsic: Intrinsic::ReadEnv,
+                    operands: Box::new([1, 2]),
+                },
+                "arithmetic overflow in `read_env`",
+            ),
+        ];
+        for (kind, text) in cases {
+            assert_eq!(kind.to_string(), text);
         }
     }
 
