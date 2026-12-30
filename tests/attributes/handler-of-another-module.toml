@@ -1,0 +1,10 @@
+# The example "The reference program's attribute" of decision 0036 without the arithmetic in the
+# block (§10, §11): when `Point` is complete, after its block, the attribute runs
+# `derive::add_fields` of another module as the unit `shapes::Point::attribute@1:3`. The handler's
+# signature is a request into `derive`. `fields` sees the two fields, and `main` returns it.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 2

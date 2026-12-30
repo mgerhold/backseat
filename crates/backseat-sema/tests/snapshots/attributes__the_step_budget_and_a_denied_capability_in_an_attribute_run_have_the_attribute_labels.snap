@@ -1,0 +1,23 @@
+---
+source: crates/backseat-sema/tests/attributes.rs
+assertion_line: 502
+expression: analyzed.rendered()
+---
+[E0045] Error: reading the environment variable `PORT` at compile time is not permitted
+   ╭─[ attributes.bs:2:7 ]
+   │
+ 1 │ [[add_port]]
+   │ ──────┬─────  
+   │       ╰─────── written here
+ 2 │ class Server {
+   │       ───┬──  
+   │          ╰──── this class is complete here; the attribute `add_port` runs for it
+   │ 
+ 7 │     inject(`{ function port() ~> I32 { $(read_env(`{ PORT }`)) } }`);
+   │                                          ──────────┬─────────  
+   │                                                    ╰─────────── needs the capability `ReadEnv(PORT)`
+   │ 
+   │ Help: grant `Capability::ReadEnv("PORT")` to read `PORT`
+   │ 
+   │ Note: capabilities are granted through the execution policy of the driver API; the command line grants none
+───╯

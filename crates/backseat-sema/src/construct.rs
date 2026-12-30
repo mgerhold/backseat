@@ -760,7 +760,7 @@ pub(crate) fn begin_run(db: &Database, run: Origin) -> Result<(), AstError> {
     let module = run_module(db.program_now(), run);
     let node: NodeId = match run {
         Origin::Block(block) => block.into(),
-        Origin::Hook { class, .. } => class.into(),
+        Origin::Hook { class, .. } | Origin::Attribute { class, .. } => class.into(),
     };
     db.construction().with_store(db, |ast| {
         module.map_or_else(
@@ -1135,7 +1135,8 @@ fn block_has_own_syntax_errors(db: &Database, block: ComptimeBlockId) -> bool {
 
 /// The name of the run `run`: `comptime@L:C` of a block, `Point::hook@L:C`
 /// of a hook run (decision 0026-initialization-hooks-and-edit-ownership,
-/// §9), qualified by the module path in a project.
+/// §9), `Point::attribute@L:C` of an attribute run (decision
+/// 0036-attributes, §11), qualified by the module path in a project.
 pub(crate) fn run_name(db: &Database, run: Origin) -> String {
     match run {
         Origin::Block(block) => block_name(db, block),
@@ -1143,16 +1144,21 @@ pub(crate) fn run_name(db: &Database, run: Origin) -> String {
             registration,
             class,
         } => crate::hooks::hook_name(db, registration, class),
+        Origin::Attribute { attribute, class } => {
+            crate::attributes::unit_name(db, attribute, class)
+        }
     }
 }
 
-/// The module of the run `run` in `ast`: the block's, or for a hook run the
-/// module of its class, which registered the hook and owns its edits
-/// (decision 0026-initialization-hooks-and-edit-ownership, §12).
+/// The module of the run `run` in `ast`: the block's, or for a hook or
+/// attribute run the module of its class, which registered the hook or
+/// holds the attribute and owns its edits (decision
+/// 0026-initialization-hooks-and-edit-ownership, §12; decision
+/// 0036-attributes, §12).
 pub(crate) fn run_module(ast: &Ast, run: Origin) -> Option<ModuleId> {
     match run {
         Origin::Block(block) => ast.module_of(block),
-        Origin::Hook { class, .. } => ast.module_of(class),
+        Origin::Hook { class, .. } | Origin::Attribute { class, .. } => ast.module_of(class),
     }
 }
 

@@ -2850,6 +2850,22 @@ fn stopped_block(
     }
 }
 
+/// The owner of the creations of the run `run` in the creation log
+/// (decision 0022-factories-and-identity, §7): the block, the hook run or
+/// the attribute run (decision 0036-attributes, §12).
+const fn run_owner(run: Origin) -> crate::created::Owner {
+    match run {
+        Origin::Block(block) => crate::created::Owner::Block(block),
+        Origin::Hook {
+            registration,
+            class,
+        } => crate::created::Owner::Hook(registration, class),
+        Origin::Attribute { attribute, class } => {
+            crate::created::Owner::Attribute(attribute, class)
+        }
+    }
+}
+
 /// Runs the built unit `built`, named `unit`, of the run `run` of a
 /// compile-time block (see [`run_block`]) or a hook (decision
 /// 0026-initialization-hooks-and-edit-ownership, §7), with its diagnostics
@@ -2879,13 +2895,7 @@ pub(crate) fn run_unit_of(
     }
     let mut host = SemaHost::new(db, Some(limit.saturating_sub(below)));
     host.run = Some(run);
-    host.creation = crate::created::Run::new(Some(match run {
-        Origin::Block(block) => crate::created::Owner::Block(block),
-        Origin::Hook {
-            registration,
-            class,
-        } => crate::created::Owner::Hook(registration, class),
-    }));
+    host.creation = crate::created::Run::new(Some(run_owner(run)));
     let result = evaluate_on_stack(&host, built, policy);
     host.finish_creations();
     if let Err(Stopped::Failed(error)) = &result {

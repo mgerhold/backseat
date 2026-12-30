@@ -1,0 +1,24 @@
+---
+source: crates/backseat-sema/tests/attributes.rs
+assertion_line: 532
+expression: analyzed.rendered()
+---
+[E0005] Error: cannot find `later` in this file
+    ╭─[ attributes.bs:7:5 ]
+    │
+  1 │ [[h]]
+    │   ┬  
+    │   ╰── needed when this attribute runs for `Point`
+    │ 
+  7 │     later();
+    │     ──┬──  
+    │       ╰──── not declared
+    │ 
+ 10 │ comptime {
+    │ ────┬───  
+    │     ╰───── injected by this later compile-time block
+    │ 
+    │ Help: move that block before `Point`
+    │ 
+    │ Note: injected only by a later compile-time block; blocks run in source order
+────╯

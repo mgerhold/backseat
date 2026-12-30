@@ -1,0 +1,22 @@
+---
+source: crates/backseat-sema/tests/attributes.rs
+assertion_line: 911
+expression: projected.rendered()
+---
+[E0005] Error: cannot find `helper` in this file
+   ╭─[ src/derive.bs:2:39 ]
+   │
+ 2 │     inject(`{ function one() ~> I32 { helper() } }`);
+   │     ────────────────────────┬────────────┬──────────  
+   │                             ╰───────────────────────── injected here
+   │                                          │            
+   │                                          ╰──────────── not declared
+   │
+   ├─[ src/shapes.bs:1:3 ]
+   │
+ 1 │ [[derive::add_one]]
+   │   ───────┬───────  
+   │          ╰───────── injected by this attribute into `Point`
+   │ 
+   │ Note: these tokens come from module `derive`; injected code is resolved in module `shapes`, where it is inserted
+───╯

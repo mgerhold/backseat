@@ -1115,8 +1115,10 @@ impl Database {
 
     /// The outcomes of the hook runs of the construction (decision
     /// 0026-initialization-hooks-and-edit-ownership, §6), in the order they
-    /// ran: one per event and registration of the hook table at the event,
-    /// committed, rolled back or not performed. A canceled run has none.
+    /// ran: one per event and handler attribute of the class (decision
+    /// 0036-attributes, §10), then one per event and registration of the
+    /// hook table at the event, committed, rolled back or not performed. A
+    /// canceled run has none.
     ///
     /// # Errors
     ///

@@ -47,10 +47,22 @@
 //! the start. Hook runs are never memoized. A class is **incomplete** until
 //! its event's runs have finished ([`is_complete`]).
 //!
+//! # Attribute runs
+//!
+//! Before the hook table, the class's attributes that name handlers run in
+//! written order (decision 0036-attributes, §10): each is a run as above
+//! with the unit `<class>::attribute@L:C` at the position of the
+//! attribute's path, whose handler [`crate::attributes`] resolves at the
+//! event; a path that does not resolve or names no function makes the run
+//! not performed, with the path's diagnostic as the run's. A failed run
+//! reports the attribute labels: "written here" on the attribute in place
+//! of "registered here", and the attribute named in the primary label.
+//!
 //! # Checks of the constructed program
 //!
 //! After construction, the handler of every registration statement whose
-//! argument passed its checks has its signature checked (`E0074`,
+//! argument passed its checks, and of every attribute whose path resolved
+//! to a function, has its signature checked (`E0074`,
 //! [`signature_diagnostics`]); an `E0059` for a static function that a hook
 //! registered too late would have injected gets a note, a label and a help
 //! ([`late_registration`], §13); and a name in injected code that is not
@@ -62,8 +74,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use backseat_ast::{
-    Ast, ClassId, ComptimeBlockId, DeclId, Expr, ExprId, FunctionId, MemberId, ModuleId, NodeId,
-    Origin, Param, Provenance, Stmt,
+    Ast, AttributeId, ClassId, ComptimeBlockId, DeclId, Expr, ExprId, FunctionId, MemberId,
+    ModuleId, NodeId, Origin, Param, Provenance, Stmt,
 };
 use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, PrimaryLabel};
@@ -74,6 +86,7 @@ use backseat_ir::{Function, Intrinsic};
 use crate::construct::{self, BlockFailure, run_module};
 use crate::database::{Database, type_name};
 use crate::evaluation::{self, BlockRunResult, Canceled, EvaluationInternalError};
+use crate::hygiene::Target;
 use crate::initialization::{
     self, HANDLER_SIGNATURE, NOT_A_HANDLER, Registrant, Registration, RegistrationId,
 };
@@ -99,12 +112,17 @@ const NO_STATIC_FUNCTION: &str = "E0059";
 /// The outcome of one hook run (decision
 /// 0026-initialization-hooks-and-edit-ownership, §7; see
 /// [`Database::hook_outcomes`]).
+///
+/// A hook run is the run of a registration of the module's hook table, or
+/// an **attribute run**, the hook run of the handler that an attribute of
+/// the class names (decision 0036-attributes, §10).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct HookOutcome {
-    /// The registration that ran.
-    registration: RegistrationId,
-    /// The call of `on_class_complete` of the registration.
-    call: ExprId,
+    /// What ran: the registration or the attribute.
+    source: Source,
+    /// The handler that ran, if it was found: the registration's, or the
+    /// function that the attribute's path resolved to.
+    handler: Option<FunctionId>,
     /// The class the hook ran for.
     class: ClassId,
     /// Whether the run was committed, rolled back or not performed.
@@ -120,18 +138,65 @@ pub struct HookOutcome {
     point: usize,
 }
 
+/// What a run of the event "class complete" runs.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Source {
+    /// A registration of the module's hook table, with the call of
+    /// `on_class_complete` that registered it.
+    Registration {
+        /// The registration.
+        id: RegistrationId,
+        /// Its call of `on_class_complete`.
+        call: ExprId,
+    },
+    /// An attribute of the class (decision 0036-attributes, §10).
+    Attribute {
+        /// The attribute.
+        attribute: AttributeId,
+        /// What each segment of its path named when it was resolved at the
+        /// class's event, for the IDE services; `None` for a segment that
+        /// named nothing.
+        targets: Vec<Option<Target>>,
+    },
+}
+
 impl HookOutcome {
-    /// The registration that ran.
+    /// The registration that ran, or `None` for an attribute run.
     #[must_use]
-    pub const fn registration(&self) -> RegistrationId {
-        self.registration
+    pub const fn registration(&self) -> Option<RegistrationId> {
+        match self.source {
+            Source::Registration { id, .. } => Some(id),
+            Source::Attribute { .. } => None,
+        }
     }
 
     /// The call of `on_class_complete` of the registration, which names the
-    /// run's unit `<class>::hook@L:C`.
+    /// run's unit `<class>::hook@L:C`; `None` for an attribute run.
     #[must_use]
-    pub const fn call(&self) -> ExprId {
-        self.call
+    pub const fn call(&self) -> Option<ExprId> {
+        match self.source {
+            Source::Registration { call, .. } => Some(call),
+            Source::Attribute { .. } => None,
+        }
+    }
+
+    /// The attribute of an attribute run, whose path names the run's unit
+    /// `<class>::attribute@L:C` (decision 0036-attributes, §11); `None` for
+    /// the run of a registration.
+    #[must_use]
+    pub const fn attribute(&self) -> Option<AttributeId> {
+        match self.source {
+            Source::Registration { .. } => None,
+            Source::Attribute { attribute, .. } => Some(attribute),
+        }
+    }
+
+    /// The handler that ran or was to run: the registration's, or the
+    /// function that the attribute's path resolved to at the class's event;
+    /// `None` for an attribute whose path does not name a function.
+    #[must_use]
+    pub const fn handler(&self) -> Option<FunctionId> {
+        self.handler
     }
 
     /// The class the hook ran for.
@@ -147,10 +212,12 @@ impl HookOutcome {
     }
 
     /// The diagnostics that the outcome reports, part of
-    /// [`Database::diagnostics`]: the failure of the run with the hook
-    /// labels, and the diagnostics about the members that the run injected
-    /// and its rollback detached. A run that fails because a function it
-    /// needs has errors or is on a cycle, and a run that is not performed,
+    /// [`Database::diagnostics`]: the failure of the run with the hook or
+    /// attribute labels, the diagnostics about the members that the run
+    /// injected and its rollback detached, and for an attribute run whose
+    /// path did not resolve to a handler, the problems of its path. A run
+    /// that fails because a function it needs has errors or is on a cycle,
+    /// and a run that is not performed because of its handler's signature,
     /// report nothing here.
     #[must_use]
     pub fn diagnostics(&self) -> &[Diagnostic] {
@@ -159,14 +226,16 @@ impl HookOutcome {
 
     /// The error diagnostics of the code that a failed or not performed run
     /// requested, reported after construction with the label ``needed when
-    /// this hook runs for `Point` `` unless the analysis of the constructed
-    /// program reports them.
+    /// this hook runs for `Point` `` (``needed when this attribute runs for
+    /// `Point` `` for an attribute run) unless the analysis of the
+    /// constructed program reports them.
     #[must_use]
     pub fn kept_diagnostics(&self) -> &[Diagnostic] {
         &self.kept
     }
 
-    /// The evaluation unit `<class>::hook@L:C`, if it was built.
+    /// The evaluation unit `<class>::hook@L:C` or `<class>::attribute@L:C`,
+    /// if it was built.
     #[must_use]
     pub const fn unit(&self) -> Option<&Rc<Function>> {
         self.unit.as_ref()
@@ -180,9 +249,25 @@ impl HookOutcome {
 
     /// The run, as the origin of the code it injected.
     pub(crate) const fn run(&self) -> Origin {
-        Origin::Hook {
-            registration: self.call,
-            class: self.class,
+        match self.source {
+            Source::Registration { call, .. } => Origin::Hook {
+                registration: call,
+                class: self.class,
+            },
+            Source::Attribute { attribute, .. } => Origin::Attribute {
+                attribute,
+                class: self.class,
+            },
+        }
+    }
+
+    /// What the segment with the index `segment` of the path of an
+    /// attribute run's attribute named at the class's event; `None` for a
+    /// segment that named nothing and for the run of a registration.
+    pub(crate) fn target(&self, segment: usize) -> Option<&Target> {
+        match &self.source {
+            Source::Registration { .. } => None,
+            Source::Attribute { targets, .. } => targets.get(segment)?.as_ref(),
         }
     }
 }
@@ -292,13 +377,14 @@ pub(crate) fn injected_classes(db: &Database, block: ComptimeBlockId) -> Vec<Cla
 }
 
 /// Raises the event "class complete" of the class `class`, unless it is
-/// complete: runs each registration of its module's hook table at the
+/// complete: runs each attribute of the class that names a handler, in
+/// written order, then each registration of its module's hook table at the
 /// event, in order, that has not run for it, and marks the class complete
-/// (see the [module documentation](self)).
+/// (see the [module documentation](self); decision 0036-attributes, §10).
 ///
 /// # Errors
 ///
-/// Returns [`Canceled`] if a hook run is canceled; the runs before it keep
+/// Returns [`Canceled`] if a run is canceled; the runs before it keep
 /// their outcomes.
 pub(crate) fn complete(db: &Database, class: ClassId) -> Result<(), Canceled> {
     let construction = db.construction();
@@ -309,6 +395,23 @@ pub(crate) fn complete(db: &Database, class: ClassId) -> Result<(), Canceled> {
     let Some(module) = db.program_now().module_of(class) else {
         return Ok(());
     };
+    // The attributes first, in written order (decision 0036-attributes,
+    // §10).
+    for attribute in crate::attributes::handler_attributes(db.program_now(), class) {
+        let ran = record
+            .outcomes
+            .borrow()
+            .iter()
+            .any(|outcome| outcome.attribute() == Some(attribute) && outcome.class == class);
+        if ran {
+            continue;
+        }
+        let outcome = db
+            .tracker()
+            .unit(|| run_unit_of_attribute(db, attribute, class))?;
+        record.outcomes.borrow_mut().push(outcome);
+        db.advance_internal_revision();
+    }
     let table = construction.table(module);
     let length = *record
         .events
@@ -320,7 +423,7 @@ pub(crate) fn complete(db: &Database, class: ClassId) -> Result<(), Canceled> {
             .outcomes
             .borrow()
             .iter()
-            .any(|outcome| outcome.call == registration.call && outcome.class == class);
+            .any(|outcome| outcome.call() == Some(registration.call) && outcome.class == class);
         if ran {
             continue;
         }
@@ -350,44 +453,87 @@ fn run_hook(
 ) -> Result<HookOutcome, Canceled> {
     // The check and the run are one unit, like those of a block (decision
     // 0027-dependency-tracking-and-invalidation, §6, §9).
-    db.tracker()
-        .unit(|| run_unit_of_hook(db, registration, class))
+    db.tracker().unit(|| {
+        if db.execution_policy().cancellation.is_canceled() {
+            return Err(Canceled);
+        }
+        let outcome = HookOutcome {
+            source: Source::Registration {
+                id: registration.id,
+                call: registration.call,
+            },
+            handler: Some(registration.handler),
+            class,
+            result: HookResult::NotPerformed,
+            diagnostics: Vec::new(),
+            kept: Vec::new(),
+            unit: None,
+            point: db.construction().point(),
+        };
+        run_unit(db, outcome, registration.handler)
+    })
 }
 
-/// Checks the handler of `registration` and runs the hook for the class
-/// `class` as a unit of its own (see [`run_hook`]).
+/// Resolves the path of the attribute `attribute` of the class `class` at
+/// the class's event and runs its handler for the class as a hook run of its
+/// own, the attribute run (decision 0036-attributes, §9, §10): a path that
+/// does not resolve to a function that can be a handler is reported in the
+/// outcome, which is not performed.
 ///
 /// # Errors
 ///
 /// Returns [`Canceled`] if the flag is set before the run starts or while
 /// it runs; its transaction is then rolled back.
-fn run_unit_of_hook(
+fn run_unit_of_attribute(
     db: &Database,
-    registration: &Registration,
+    attribute: AttributeId,
     class: ClassId,
 ) -> Result<HookOutcome, Canceled> {
-    let construction = db.construction();
     if db.execution_policy().cancellation.is_canceled() {
         return Err(Canceled);
     }
-    #[cfg(test)]
-    construction.trace_hook_run(class);
-    let run = Origin::Hook {
-        registration: registration.call,
-        class,
-    };
+    let resolution = crate::attributes::resolve(db, attribute, class);
     let mut outcome = HookOutcome {
-        registration: registration.id,
-        call: registration.call,
+        source: Source::Attribute {
+            attribute,
+            targets: resolution.targets,
+        },
+        handler: resolution.handler.as_ref().ok().copied(),
         class,
         result: HookResult::NotPerformed,
         diagnostics: Vec::new(),
         kept: Vec::new(),
         unit: None,
-        point: construction.point(),
+        point: db.construction().point(),
     };
-    let name = hook_name(db, registration.call, class);
-    let handler = registration.handler;
+    match resolution.handler {
+        Ok(handler) => run_unit(db, outcome, handler),
+        Err(problems) => {
+            outcome.diagnostics = problems;
+            Ok(outcome)
+        }
+    }
+}
+
+/// Checks the handler `handler` of the run of `outcome`, the not performed
+/// outcome of a run that has not started, and runs it for the outcome's
+/// class in its own transaction (see the [module documentation](self)).
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if the flag is set while the run runs; its
+/// transaction is then rolled back.
+fn run_unit(
+    db: &Database,
+    mut outcome: HookOutcome,
+    handler: FunctionId,
+) -> Result<HookOutcome, Canceled> {
+    let construction = db.construction();
+    let class = outcome.class;
+    #[cfg(test)]
+    construction.trace_hook_run(class);
+    let run = outcome.run();
+    let name = construct::run_name(db, run);
     // The handler's signature, a request into its module (§4, §7).
     evaluation::check_hook(db, run, handler)?;
     let scheduler = construction.scheduler();
@@ -451,7 +597,7 @@ fn run_unit_of_hook(
         (BlockRunResult::Failed(diagnostics), Ok(())) => {
             outcome.diagnostics = diagnostics
                 .iter()
-                .map(|diagnostic| hook_labels(db, diagnostic, registration, class))
+                .map(|diagnostic| run_labels(db, diagnostic, &outcome))
                 .collect();
             outcome.diagnostics.extend(end.detached);
             HookResult::RolledBack {
@@ -471,32 +617,46 @@ fn has_handler_signature(db: &Database, handler: FunctionId) -> bool {
     })
 }
 
-/// `diagnostic`, the failure of the run of the hook `registration` for
-/// `class` at the class's name, with the hook labels (decision
+/// `diagnostic`, the failure of the run of `outcome` at the class's name,
+/// with the hook labels (decision
 /// 0026-initialization-hooks-and-edit-ownership, §9; owner R5.Q1): the
 /// primary label on the class's name, ``this class is complete here; the
 /// hook `add_tag` runs for it``, the label "registered here" on the
 /// registration's argument, and the labels that the failure has in a
 /// block's run, its primary label among them, as secondary labels; the
-/// site label "evaluated at compile time here" is dropped.
-fn hook_labels(
-    db: &Database,
-    diagnostic: &Diagnostic,
-    registration: &Registration,
-    class: ClassId,
-) -> Diagnostic {
+/// site label "evaluated at compile time here" is dropped. An attribute run
+/// has the attribute labels instead (decision 0036-attributes, §11): ``this
+/// class is complete here; the attribute `derive::add_fields` runs for
+/// it`` and "written here" on the attribute.
+fn run_labels(db: &Database, diagnostic: &Diagnostic, outcome: &HookOutcome) -> Diagnostic {
+    let class = outcome.class;
     let site = class_name_span(db, class);
     let mut rebuilt = Diagnostic::new(diagnostic.severity(), diagnostic.message());
     if let Some(code) = diagnostic.code() {
         rebuilt = rebuilt.with_code(code.clone());
     }
-    let message = format!(
-        "this class is complete here; the hook `{}` runs for it",
-        handler_name(db, registration.handler, class)
-    );
+    let (message, written) = match outcome.source {
+        Source::Registration { call, .. } => (
+            format!(
+                "this class is complete here; the hook `{}` runs for it",
+                outcome.handler.map_or_else(
+                    || "?".to_owned(),
+                    |handler| handler_name(db, handler, class)
+                )
+            ),
+            argument_span(db, call).map(|span| (span, "registered here")),
+        ),
+        Source::Attribute { attribute, .. } => (
+            format!(
+                "this class is complete here; the attribute `{}` runs for it",
+                crate::attributes::path_text(db, attribute)
+            ),
+            crate::attributes::attribute_span(db, attribute).map(|span| (span, "written here")),
+        ),
+    };
     rebuilt = with_primary(rebuilt, site, &message);
-    if let Some(argument) = registration.argument_span {
-        rebuilt = rebuilt.with_secondary_label(argument, "registered here");
+    if let Some((span, label)) = written {
+        rebuilt = rebuilt.with_secondary_label(span, label);
     }
     if let Some(primary) = diagnostic.primary_label()
         && Some(primary.span()) != site
@@ -846,16 +1006,47 @@ pub(crate) fn signature_diagnostics(db: &Database) -> Vec<Diagnostic> {
         }
     }
     let mut seen = HashSet::new();
-    statements
+    let mut diagnostics: Vec<Diagnostic> = statements
         .into_iter()
         .filter(|&(argument, _)| seen.insert(argument))
-        .filter_map(|(argument, handler)| mismatch(db, argument, handler))
-        .collect()
+        .filter_map(|(argument, handler)| {
+            mismatch(
+                db,
+                node_span(db, argument.into()),
+                handler,
+                "a hook handler",
+            )
+        })
+        .collect();
+    // The attributes whose path resolved to a function at their class's
+    // event, once each (decision 0036-attributes, §9).
+    let mut attributes = HashSet::new();
+    for outcome in db.construction().hook_record.outcomes() {
+        if let (Some(attribute), Some(handler)) = (outcome.attribute(), outcome.handler())
+            && attributes.insert(attribute)
+            && let Some(diagnostic) = mismatch(
+                db,
+                crate::attributes::path_span(db, attribute),
+                handler,
+                "an attribute handler",
+            )
+        {
+            diagnostics.push(diagnostic);
+        }
+    }
+    diagnostics
 }
 
-/// The diagnostic `E0074` for the handler `handler`, named by the argument
-/// `argument`, if its signature is not `(T: Type) ~> Unit`.
-fn mismatch(db: &Database, argument: ExprId, handler: FunctionId) -> Option<Diagnostic> {
+/// The diagnostic `E0074` for the handler `handler`, named at `span` by the
+/// argument of a registration or the path of an attribute, if its signature
+/// is not `(T: Type) ~> Unit`; `what` names the role, `a hook handler` or
+/// `an attribute handler`.
+fn mismatch(
+    db: &Database,
+    span: Option<Span>,
+    handler: FunctionId,
+    what: &str,
+) -> Option<Diagnostic> {
     let signature = db.function_signature_now(handler)?;
     if signature.return_type().is_error() || signature.params().iter().any(Type::is_error) {
         return None;
@@ -887,11 +1078,11 @@ fn mismatch(db: &Database, argument: ExprId, handler: FunctionId) -> Option<Diag
     );
     let mut diagnostic = with_primary(
         Diagnostic::error(format!(
-            "{} cannot be a hook handler: its signature is `{written}`, not `(T: Type) ~> Unit`",
+            "{} cannot be {what}: its signature is `{written}`, not `(T: Type) ~> Unit`",
             describe(db, &Type::Function(handler))
         ))
         .with_code(NOT_A_HANDLER),
-        node_span(db, argument.into()),
+        span,
         HANDLER_SIGNATURE,
     );
     if let Some(span) = node.name().and_then(|name| name.provenance().span()) {
@@ -1067,7 +1258,7 @@ fn injected_static_function(
         .outcomes()
         .iter()
         .filter(|outcome| {
-            outcome.call == registration.call
+            outcome.call() == Some(registration.call)
                 && outcome.class != class
                 && outcome.result == HookResult::Committed
         })
@@ -1323,5 +1514,129 @@ function main() ~> I32 { 0 }
             ]
         );
         assert_eq!(db.creations().count(), 2);
+    }
+
+    #[test]
+    fn a_canceled_attribute_run_runs_again_from_the_start() {
+        // Decision 0036, §10: a canceled attribute run rolls back, records no outcome and runs
+        // again from the start; the runs before it keep their outcomes.
+        let db = database(
+            "function stop() ~> I32 { 0 }
+
+function first(T: Type) ~> Unit {
+    inject(`{ a: I32; }`);
+}
+
+function second(T: Type) ~> Unit {
+    inject(`{ b: I32; }`);
+    stop();
+}
+
+[[first]]
+[[second]]
+class P { }
+
+function main() ~> I32 { 0 }
+",
+        );
+        db.cancel_at(evaluation::CancelPoint::Host(function(&db, "stop")));
+        assert_eq!(db.diagnostics(), Err(Canceled));
+        assert_eq!(results(&db), [HookResult::Committed]);
+
+        db.execution_policy().cancellation.reset();
+        assert_eq!(db.diagnostics().unwrap(), []);
+        assert_eq!(results(&db), [HookResult::Committed, HookResult::Committed]);
+        let Some(crate::Definition::Class(class)) = db.lookup_now("P") else {
+            panic!("`P` is not a class");
+        };
+        assert_eq!(db.fields_now(class).len(), 2);
+    }
+
+    #[test]
+    fn attribute_runs_own_their_creations_in_the_fixed_order() {
+        // Decision 0036, §12: an attribute run owns its creations, keyed by (attribute, class),
+        // and its unit is ordered at the class's closing `}` before the hook units, in written
+        // order; for a class that a block injected, at the block's closing `}`, by injection
+        // order. The canceled run of the first attribute of `A` reuses its creation.
+        let db = database(
+            "init {
+    on_class_complete(make);
+}
+
+function Box(T: Type) ~> Type {
+    class { value: T; }
+}
+
+function stop() ~> I32 { 0 }
+
+function make(T: Type) ~> Unit {
+    field_count(Box(T));
+}
+
+function make_and_stop(T: Type) ~> Unit {
+    field_count(Box(T));
+    stop();
+}
+
+comptime {
+    inject(`{ [[make]] class G { } }`);
+}
+
+[[make_and_stop]]
+[[make]]
+class A { }
+
+function main() ~> I32 { 0 }
+",
+        );
+        let ast = db.ast();
+        let module = ast.modules().next().unwrap();
+        let registration = {
+            let (init, _) = ast.inits(module).next().unwrap();
+            let body = ast.block(ast.init(init).unwrap().body()).unwrap();
+            match ast.stmt(body.statements()[0]) {
+                Some(Stmt::Expr { expr }) => *expr,
+                other => panic!("a registration statement expected: {other:?}"),
+            }
+        };
+        let class = |name: &str| match db.lookup_now(name) {
+            Some(crate::Definition::Class(class)) => class,
+            other => panic!("`{name}` is not a class: {other:?}"),
+        };
+        db.cancel_at(evaluation::CancelPoint::Host(function(&db, "stop")));
+        assert_eq!(db.diagnostics(), Err(Canceled));
+        db.execution_policy().cancellation.reset();
+        assert_eq!(db.diagnostics().unwrap(), []);
+        let (g, a) = (class("G"), class("A"));
+        let attributes =
+            |class: ClassId| db.program_now().class(class).unwrap().attributes().to_vec();
+        let (g_attributes, a_attributes) = (attributes(g), attributes(a));
+        let mut named: Vec<(Owner, String)> = db
+            .creations()
+            .entries()
+            .into_iter()
+            .map(|((owner, _), _, handle)| (owner, db.creations().name(&db, handle).unwrap()))
+            .collect();
+        named.sort_by_key(|(_, name)| name.clone());
+        assert_eq!(
+            named,
+            [
+                (
+                    Owner::Attribute(g_attributes[0], g),
+                    "class@6:5#1".to_owned()
+                ),
+                (Owner::Hook(registration, g), "class@6:5#2".to_owned()),
+                (
+                    Owner::Attribute(a_attributes[0], a),
+                    "class@6:5#3".to_owned()
+                ),
+                (
+                    Owner::Attribute(a_attributes[1], a),
+                    "class@6:5#4".to_owned()
+                ),
+                (Owner::Hook(registration, a), "class@6:5#5".to_owned()),
+            ]
+        );
+        assert_eq!(db.creations().count(), 5);
     }
 }

@@ -1,0 +1,60 @@
+---
+source: crates/backseat-ide/tests/navigation.rs
+assertion_line: 280
+expression: session.at_cursors()
+---
+## src/shapes.bs:3:3
+hover on `add_tag`:
+```backseat
+export function add_tag(T: Type) ~> Unit
+```
+in module `derive`, [src/derive.bs:1:17](file:///ROOT/src/derive.bs#L1,17)
+definition: file:///ROOT/src/derive.bs:1:17 `add_tag`
+
+## src/shapes.bs:4:3
+hover on `derive`:
+```backseat
+module derive
+```
+[src/derive.bs](file:///ROOT/src/derive.bs)
+definition: file:///ROOT/src/derive.bs:1:1 ``
+
+## src/shapes.bs:4:11
+hover on `add_size`:
+```backseat
+export function add_size(T: Type) ~> Unit
+```
+in module `derive`, [src/derive.bs:5:17](file:///ROOT/src/derive.bs#L5,17)
+definition: file:///ROOT/src/derive.bs:5:17 `add_size`
+
+## src/shapes.bs:5:3
+hover: null
+definition: null
+
+## src/shapes.bs:6:3
+hover: null
+definition: null
+
+## src/shapes.bs:6:14
+hover: null
+definition: null
+
+## src/shapes.bs:7:14
+hover on `Point`:
+```backseat
+export class Point
+```
+in module `shapes`, [src/shapes.bs:7:14](file:///ROOT/src/shapes.bs#L7,14)
+
+- `x: I32`, written
+- `function tag() ~> I32`, injected by `shapes::Point::attribute@3:3` (`derive::add_tag`)
+- `function size() ~> I32`, injected by `shapes::Point::attribute@4:3` (`derive::add_size`)
+definition: file:///ROOT/src/shapes.bs:7:14 `Point`
+
+## src/main.bs:4:12
+hover on `tag`:
+```backseat
+function tag() ~> I32
+```
+static function of `shapes::Point`, injected by `shapes::Point::attribute@3:3` (`derive::add_tag`) at [src/derive.bs:2:5](file:///ROOT/src/derive.bs#L2,5)
+definition: file:///ROOT/src/derive.bs:2:24 `tag`

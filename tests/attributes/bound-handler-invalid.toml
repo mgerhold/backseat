@@ -1,0 +1,15 @@
+# A bound attribute path whose referent is no valid handler (decision 0035 §6; decision 0036 §9):
+# `[[#helper]]` binds `derive::helper`, whose signature is `() ~> I32`: `E0074` (a handler that is
+# not `(T: Type) ~> Unit`) on the path in the literal, with "declared here" on `helper`. The
+# attribute run is not performed.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0074"
+message = "function `helper` cannot be an attribute handler: its signature is `() ~> I32`, not `(T: Type) ~> Unit`"
+file = "src/derive.bs"
+line = 7
+column = 11

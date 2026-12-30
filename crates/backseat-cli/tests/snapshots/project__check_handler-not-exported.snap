@@ -1,0 +1,21 @@
+---
+source: crates/backseat-cli/tests/project.rs
+assertion_line: 673
+expression: error
+---
+[E0067] Error: function `add_fields` of module `derive` is not exported
+   ╭─[ handler-not-exported/src/shapes.bs:1:11 ]
+   │
+ 1 │ [[derive::add_fields]]
+   │           ─────┬────  
+   │                ╰────── not exported
+   │
+   ├─[ handler-not-exported/src/derive.bs:1:10 ]
+   │
+ 1 │ function add_fields(T: Type) ~> Unit {
+   │          ─────┬────  
+   │               ╰────── declared here without `export`
+   │ 
+   │ Help: add `export` to its declaration
+───╯
+Error: could not compile `handler_not_exported` due to 1 error

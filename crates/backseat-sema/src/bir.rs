@@ -891,7 +891,7 @@ pub(crate) fn program(db: &Database) -> Result<Result<Program, BirBuildError>, C
         }
     }
     for outcome in db.hook_outcomes()? {
-        let name = || crate::hooks::hook_name(db, outcome.call(), outcome.class());
+        let name = || crate::construct::run_name(db, outcome.run());
         match outcome.result() {
             HookResult::RolledBack {
                 failure: BlockFailure::Internal(error),

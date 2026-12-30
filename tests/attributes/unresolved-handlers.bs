@@ -1,0 +1,13 @@
+[[nothing]]
+class A { }
+
+[[later]]
+class B { }
+
+comptime {
+    inject(`{ function later(T: Type) ~> Unit { } }`);
+}
+
+function main() ~> I32 {
+    0
+}

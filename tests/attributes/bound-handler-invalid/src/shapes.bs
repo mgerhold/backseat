@@ -1,0 +1,5 @@
+import derive::generated;
+
+comptime {
+    inject(generated());
+}

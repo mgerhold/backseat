@@ -1,0 +1,9 @@
+# An attribute names a handler (decision 0036 §9, §10): when `Point` is complete, the attribute run
+# `Point::attribute@1:3` calls `add_count` with `Point` as `T`, and its injected static function
+# `count` returns the number of fields, which `main` calls.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 2

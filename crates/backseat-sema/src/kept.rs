@@ -202,15 +202,20 @@ fn hook_diagnostics(db: &Database) -> Vec<(Diagnostic, Origin, bool)> {
         for diagnostic in outcome.diagnostics() {
             found.push((diagnostic.clone(), origin.clone(), false));
         }
-        let needed = crate::hooks::argument_span(db, outcome.call()).map(|span| {
-            (
-                span,
-                format!(
-                    "needed when this hook runs for `{}`",
-                    crate::hooks::class_name(db, outcome.class())
-                ),
-            )
-        });
+        let class = crate::hooks::class_name(db, outcome.class());
+        // On the registration's argument, or on an attribute's path
+        // (decision 0036-attributes, §11).
+        let needed = match (outcome.call(), outcome.attribute()) {
+            (Some(call), _) => crate::hooks::argument_span(db, call)
+                .map(|span| (span, format!("needed when this hook runs for `{class}`"))),
+            (None, Some(attribute)) => crate::attributes::path_span(db, attribute).map(|span| {
+                (
+                    span,
+                    format!("needed when this attribute runs for `{class}`"),
+                )
+            }),
+            (None, None) => None,
+        };
         let kept = Origin { needed, ..origin };
         for diagnostic in outcome.kept_diagnostics() {
             found.push((diagnostic.clone(), kept.clone(), true));
@@ -289,7 +294,9 @@ pub(crate) fn render_per_call(db: &Database, diagnostic: Diagnostic) -> Diagnost
     };
     let needer = match looked_in.unit {
         Some(Unit::Run(RunOrigin::Block(block))) => Needer::Block(block),
-        Some(Unit::Run(RunOrigin::Hook { class, .. })) => Needer::Hook(class),
+        Some(Unit::Run(RunOrigin::Hook { class, .. } | RunOrigin::Attribute { class, .. })) => {
+            Needer::Hook(class)
+        }
         Some(Unit::Field(field)) => match db.program_now().parent(field) {
             Some(NodeId::Class(class)) => Needer::Field(class, field),
             _ => return diagnostic,

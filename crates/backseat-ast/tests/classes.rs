@@ -1155,6 +1155,51 @@ fn members_injected_by_a_hook_name_the_hook_unit() {
     );
 }
 
+#[test]
+fn members_injected_by_an_attribute_name_the_attribute_unit() {
+    // Decision 0036, §11, §12: the origin of an attribute-injected member is the attribute run,
+    // named `Point::attribute@L:C` after its class and the position of the attribute's path.
+    let text = "[[add_size]]\nclass Point { }\n\
+                comptime {\n    inject(`{ function seen() ~> I32 { 1 } }`);\n}\n";
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", text).unwrap();
+    let mut ast = lower(&parse(file, text).unwrap()).unwrap();
+    let (start, tokens) = literal_tokens(&ast);
+    let members = parse_members(
+        file,
+        start,
+        tokens.iter().map(|(kind, text)| (*kind, text.as_str())),
+    )
+    .unwrap();
+    let (point, class) = ast.classes(file_module(&ast)).next().unwrap();
+    let attribute = class.attributes()[0];
+    let call = Span::new(file, TextRange::new(TextSize::new(44), TextSize::new(88)));
+    let origin = backseat_ast::Origin::Attribute {
+        attribute,
+        class: point,
+    };
+    let lowered = lower_members(&members, &mut ast, origin, call, &[]).unwrap();
+    let lines = LineIndex::new(text).unwrap();
+    assert_eq!(
+        ast.attribute_unit_name(attribute, point, Some(&lines)),
+        "Point::attribute@1:3"
+    );
+    assert_eq!(
+        ast.attribute_unit_name(attribute, point, None),
+        "Point::attribute@?:?"
+    );
+    assert_eq!(
+        ast.injection_origin(lowered[0], &lines).as_deref(),
+        Some("Point::attribute@1:3 at 4:5")
+    );
+    assert_eq!(
+        ast.injection_note_in(lowered[0], |_| Some(&lines), |_| None)
+            .as_deref(),
+        Some("injected by Point::attribute@1:3 at 4:5")
+    );
+    assert_eq!(ast.provenance(lowered[0]).unwrap().injecting_block(), None);
+}
+
 // Building methods and edits.
 
 #[test]

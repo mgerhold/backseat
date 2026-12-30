@@ -34,7 +34,7 @@ use backseat_diagnostics::Diagnostic;
 use crate::database::{Database, Definition};
 use crate::imports::{
     RELATIVE, Step, decl_kind, definition, is_exported, missing_decl, no_module, not_exported,
-    relative_path, segment,
+    relative_path, segment as segment_step,
 };
 use crate::project::module_file_name;
 use crate::resolve::{node_span, with_primary};
@@ -108,8 +108,7 @@ pub(crate) fn resolve(
     own: Option<ModuleId>,
     candidate: &dyn Fn(&str, NodeId) -> Option<Candidate>,
 ) -> Option<Vec<(ExprId, Qualified)>> {
-    let tree = db.tree();
-    if tree.is_single_file() {
+    if db.tree().is_single_file() {
         return None;
     }
     let ast = db.program_now();
@@ -117,17 +116,50 @@ pub(crate) fn resolve(
     let first_span = ast
         .provenance(first_node)
         .and_then(backseat_ast::Provenance::span);
+    let rest: Vec<Option<(&str, Option<Span>)>> = chain
+        .iter()
+        .map(|&path| match ast.expr(path) {
+            Some(Expr::Path {
+                name: Some(name), ..
+            }) => Some((name.text(), name.provenance().span())),
+            _ => None,
+        })
+        .collect();
     let found = candidate(first, first_node);
+    let resolved = resolve_segments(db, (first, first_span), &rest, own, found)?;
+    Some(chain.into_iter().zip(resolved).collect())
+}
+
+/// Resolves the module-qualified path whose first segment is `first`, the
+/// name and its span, and whose further segments are `rest`: what each
+/// path of its module part, up to and including each segment of `rest`,
+/// denotes, from the innermost path out, or `None` if the path is not
+/// module-qualified. A segment of `rest` that is `None` has no name, an
+/// error-recovery artifact. The result is shorter than `rest` if the module
+/// part ends at a declaration before the last segment.
+///
+/// `found` is what the first segment names among the names of the file;
+/// `own` is the module of the path.
+pub(crate) fn resolve_segments(
+    db: &Database,
+    (first, first_span): (&str, Option<Span>),
+    rest: &[Option<(&str, Option<Span>)>],
+    own: Option<ModuleId>,
+    found: Option<Candidate>,
+) -> Option<Vec<Qualified>> {
+    let tree = db.tree();
+    if tree.is_single_file() {
+        return None;
+    }
     let is_module = tree.has_child(&ModulePath::empty(), first);
     let mut resolved = Vec::new();
-    let poison = |resolved: &mut Vec<(ExprId, Qualified)>, from: usize, error: Diagnostic| {
-        for (index, &path) in chain.iter().enumerate().skip(from) {
-            let qualified = if index == from {
+    let poison = |resolved: &mut Vec<Qualified>, from: usize, error: Diagnostic| {
+        for index in from..rest.len() {
+            resolved.push(if index == from {
                 Qualified::Error(error.clone())
             } else {
                 Qualified::Poisoned
-            };
-            resolved.push((path, qualified));
+            });
         }
     };
     match (found, is_module) {
@@ -148,32 +180,25 @@ pub(crate) fn resolve(
     }
     let own_path = own.and_then(|module| db.ast().module_path(module).cloned());
     let mut at = ModulePath::new([first]);
-    let outermost = chain.len().saturating_sub(1);
-    for (index, &path) in chain.iter().enumerate() {
-        let Some(Expr::Path {
-            name: Some(name), ..
-        }) = ast.expr(path)
-        else {
+    let outermost = rest.len().saturating_sub(1);
+    for (index, segment) in rest.iter().enumerate() {
+        let Some((text, span)) = *segment else {
             // A path without a name after `::` is an error-recovery
             // artifact, which the parser has reported.
-            for &path in chain.iter().skip(index) {
-                resolved.push((path, Qualified::Poisoned));
-            }
+            resolved.extend(std::iter::repeat_n(Qualified::Poisoned, rest.len() - index));
             return Some(resolved);
         };
-        let text = name.text();
-        let span = name.provenance().span();
         let step = if Some(&at) == own_path.as_ref() && !tree.has_child(&at, text) {
             // One's own module: every declaration, injected and private
             // ones included (owner R9.11).
             own.and_then(|module| db.declaration_now(module, text))
                 .map_or(Step::Missing, Step::Decl)
         } else {
-            segment(tree, db.ast(), &at, text)
+            segment_step(tree, db.ast(), &at, text)
         };
         match step {
             Step::Module(path_to) => {
-                resolved.push((path, Qualified::Module(path_to.clone())));
+                resolved.push(Qualified::Module(path_to.clone()));
                 at = path_to;
             }
             Step::Decl(decl) => {
@@ -186,7 +211,7 @@ pub(crate) fn resolve(
                     );
                     return Some(resolved);
                 };
-                resolved.push((path, Qualified::Decl(definition)));
+                resolved.push(Qualified::Decl(definition));
                 return Some(resolved);
             }
             Step::Missing => {

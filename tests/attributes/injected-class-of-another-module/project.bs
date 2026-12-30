@@ -1,0 +1,1 @@
+project injected_class_of_another_module;

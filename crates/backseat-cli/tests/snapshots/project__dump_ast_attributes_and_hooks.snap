@@ -1,0 +1,149 @@
+---
+source: crates/backseat-cli/tests/project.rs
+assertion_line: 641
+expression: ast
+---
+// module derive (src/derive.bs)
+file @ file #1 0..189
+  function: fn0 export @ 0..73
+    name: "add_tag" @ 16..23
+    params: params0 @ 23..32
+      param: param0 @ 24..31
+        name: "T" @ 24..25
+        type: type0 name "Type" @ 27..31
+    return type: type1 name "Unit" @ 36..40
+    body: block0 @ 41..73
+      statement: stmt0 expression @ 47..71
+        expression: expr2 call @ 47..70
+          callee: expr0 name "inject" @ 47..53
+          arguments: list @ 53..70
+            argument: expr1 tokens @ 54..69
+              token: Whitespace " " @ 56..57
+              token: Ident "tag" @ 57..60
+              token: Punct ":" @ 60..61
+              token: Whitespace " " @ 61..62
+              token: Ident "I32" @ 62..65
+              token: Semicolon ";" @ 65..66
+              token: Whitespace " " @ 66..67
+  function: fn1 export @ 75..188
+    name: "add_fields" @ 91..101
+    params: params1 @ 101..110
+      param: param1 @ 102..109
+        name: "T" @ 102..103
+        type: type2 name "Type" @ 105..109
+    return type: type3 name "Unit" @ 114..118
+    body: block1 @ 119..188
+      statement: stmt1 expression @ 125..186
+        expression: expr8 call @ 125..185
+          callee: expr3 name "inject" @ 125..131
+          arguments: list @ 131..185
+            argument: expr7 tokens @ 132..184
+              token: Whitespace " " @ 134..135
+              token: FunctionKw "function" @ 135..143
+              token: Whitespace " " @ 143..144
+              token: Ident "fields" @ 144..150
+              token: LParen "(" @ 150..151
+              token: RParen ")" @ 151..152
+              token: Whitespace " " @ 152..153
+              token: Arrow "~>" @ 153..155
+              token: Whitespace " " @ 155..156
+              token: Ident "I32" @ 156..159
+              token: Whitespace " " @ 159..160
+              token: LBrace "{" @ 160..161
+              token: Whitespace " " @ 161..162
+              token: SpliceOpen "$(" @ 162..164
+              token: Ident "field_count" @ 164..175
+              token: LParen "(" @ 175..176
+              token: Ident "T" @ 176..177
+              token: RParen ")" @ 177..178
+              token: RParen ")" @ 178..179
+              token: Whitespace " " @ 179..180
+              token: RBrace "}" @ 180..181
+              token: Whitespace " " @ 181..182
+              splice @ 162..179
+                expression: expr6 call @ 164..178
+                  callee: expr4 name "field_count" @ 164..175
+                  arguments: list @ 175..178
+                    argument: expr5 name "T" @ 176..177
+
+// module main (src/main.bs)
+file @ file #2 0..70
+  import: import0 shapes::Point @ 0..21
+  function: fn2 @ 23..69
+    name: "main" @ 32..36
+    params: params2 @ 36..38
+    return type: type4 name "I32" @ 42..45
+    body: block2 @ 46..69
+      tail: expr10 call @ 52..67
+        callee: expr9 path @ 52..65
+          left: type5 name "Point" @ 52..57
+          name: "fields" @ 59..65
+        arguments: list @ 65..67
+
+// module shapes (src/shapes.bs)
+file @ file #3 0..212
+  init: init0 shapes::init @ 0..48 registers derive::add_tag (2:5)
+    body: block3 @ 5..48
+      statement: stmt2 expression @ 11..46
+        expression: expr13 call @ 11..45
+          callee: expr11 name "on_class_complete" @ 11..28
+          arguments: list @ 28..45
+            argument: expr12 path @ 29..44
+              left: type6 name "derive" @ 29..35
+              name: "add_tag" @ 37..44
+  class: class0 "Point" export @ 50..211
+    attribute: attr0 derive::add_fields @ 50..72
+    field: field0 "x" @ 98..105
+      type: type7 name "I32" @ 101..104
+    field: field1 "y" @ 110..117
+      type: type8 name "I32" @ 113..116
+    comptime block: comptime0 shapes::comptime@10:5 @ 123..209 committed
+      body: block4 @ 132..209
+        statement: stmt3 expression @ 142..203
+          expression: expr19 call @ 142..202
+            callee: expr14 name "inject" @ 142..148
+            arguments: list @ 148..202
+              argument: expr18 tokens @ 149..201
+                token: Whitespace " " @ 151..152
+                token: FunctionKw "function" @ 152..160
+                token: Whitespace " " @ 160..161
+                token: Ident "sum" @ 161..164
+                token: LParen "(" @ 164..165
+                token: RParen ")" @ 165..166
+                token: Whitespace " " @ 166..167
+                token: Arrow "~>" @ 167..169
+                token: Whitespace " " @ 169..170
+                token: Ident "I32" @ 170..173
+                token: Whitespace " " @ 173..174
+                token: LBrace "{" @ 174..175
+                token: Whitespace " " @ 175..176
+                token: SpliceOpen "$(" @ 176..178
+                token: Ident "field_count" @ 178..189
+                token: LParen "(" @ 189..190
+                token: Ident "Self" @ 190..194
+                token: RParen ")" @ 194..195
+                token: RParen ")" @ 195..196
+                token: Whitespace " " @ 196..197
+                token: RBrace "}" @ 197..198
+                token: Whitespace " " @ 198..199
+                splice @ 176..196
+                  expression: expr17 call @ 178..195
+                    callee: expr15 name "field_count" @ 178..189
+                    arguments: list @ 189..195
+                      argument: expr16 name "Self" @ 190..194
+    function: fn3 @ 152..198 injected by shapes::comptime@10:5 at 11:9
+      name: "sum" @ 161..164
+      params: params3 @ 164..166
+      return type: type9 name "I32" @ 170..173
+      body: block5 @ 174..198
+        tail: expr20 int 2 @ 176..196
+    function: fn4 @ file #1 135..181 injected by shapes::Point::attribute@5:3 at src/derive.bs:6:5
+      name: "fields" @ file #1 144..150
+      params: params4 @ file #1 150..152
+      return type: type10 name "I32" @ file #1 156..159
+      body: block6 @ file #1 160..181
+        tail: expr21 int 2 @ file #1 162..179
+    field: field2 "tag" @ file #1 57..66 injected by shapes::Point::hook@2:5 at src/derive.bs:2:5
+      type: type11 name "I32" @ file #1 62..65
+    attribute: shapes::Point::attribute@5:3 derive::add_fields committed
+    hook: shapes::Point::hook@2:5 derive::add_tag committed

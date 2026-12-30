@@ -414,3 +414,51 @@ function main() ~> I32 {
     );
     assert_eq!(ast.matches("hook:").count(), 3, "{ast}");
 }
+
+#[test]
+fn every_attribute_run_ends_its_class_before_the_hook_runs() {
+    // Decision 0036 §16 (#498): one `attribute:` line per attribute run at the end of its class,
+    // before the `hook:` lines, with the unit, the handler and the outcome; an attribute whose
+    // path names no handler shows its path as written. Injected members name the attribute run.
+    let (_dir, compilation) = load(
+        "attributes.bs",
+        "init {
+    on_class_complete(add_tag);
+}
+
+[[add_tag]]
+[[nothing]]
+[[wrong]]
+class Point {
+    x: I32;
+}
+
+function wrong(T: Type) ~> I32 {
+    0
+}
+
+function add_tag(T: Type) ~> Unit {
+    inject(`{ function tag() ~> I32 { 7 } }`);
+}
+
+function main() ~> I32 {
+    Point::tag()
+}
+",
+    );
+    let ast = dump(&compilation, DumpStage::Ast);
+    let (_, point) = ast.split_once("class: class0 \"Point\"").unwrap();
+    assert!(
+        point.contains("injected by Point::attribute@5:3 at 17:5\n"),
+        "{ast}"
+    );
+    assert!(
+        point.contains(
+            "    attribute: Point::attribute@5:3 add_tag committed\n    \
+             attribute: Point::attribute@6:3 nothing not performed\n    \
+             attribute: Point::attribute@7:3 wrong not performed\n    \
+             hook: Point::hook@2:5 add_tag rolled back\n  function:"
+        ),
+        "{ast}"
+    );
+}
