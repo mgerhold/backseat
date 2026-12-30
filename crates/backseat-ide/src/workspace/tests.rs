@@ -600,6 +600,27 @@ fn a_file_outside_every_project_is_a_single_file_with_its_own_worker() {
 }
 
 #[test]
+fn the_operator_set_builder_diagnostics_are_published_with_the_module() {
+    let tree = demo();
+    let mut harness = Harness::new();
+    let main = tree.path("demo/src/main.bs");
+    harness.open(
+        &main,
+        "import digits::operator <>;\n\nfunction main() ~> I32 {\n    0\n}\n",
+        1,
+    );
+    let outputs = harness.settle();
+    let files = by_file(&tree, &outputs);
+    let diagnostics = &files["demo/src/main.bs*"].diagnostics;
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.starts_with("E0066 no module `digits` in this project")),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
 fn an_untitled_document_is_a_single_file_named_by_its_identifier() {
     let mut harness = Harness::new();
     let id = DocumentId::new("untitled:Untitled-1");
