@@ -111,6 +111,9 @@ fn calls_in_unsafe_contexts_are_valid() {
         "id(unsafe { putchar(72) })",
         // A transfer in an unsafe block, which does not call the extern function.
         "unsafe { putchar(comptime id(72)) }",
+        // A call of an unsafe block in an unsafe block (decision 0017, §5, amended by #510).
+        "unsafe { unsafe { putchar(72); putchar }(10) }",
+        "unsafe { (putchar)(72) }",
     ] {
         let text = format!(
             "{PUTCHAR}\nfunction id(x: I32) ~> I32 {{ x }}\nfunction main() ~> I32 {{ {body} }}"
@@ -119,6 +122,32 @@ fn calls_in_unsafe_contexts_are_valid() {
     }
     // A function containing an unsafe block is not unsafe itself.
     Analyzed::new(HELPER).assert_builds();
+}
+
+#[test]
+fn calls_of_unsafe_blocks_and_groups_need_an_unsafe_context() {
+    // Decision 0017, §5, amended by #510: a call of an unsafe block calls its value outside the
+    // block, so the call itself needs an unsafe context. A group calls its contents (decision
+    // 0032, §11); regression test: `(putchar)(72)` was accepted outside an unsafe block.
+    for body in [
+        "unsafe { putchar }(72)",
+        "unsafe { putchar(65); (putchar) }(72)",
+        "(putchar)(72)",
+        "((putchar))(72)",
+    ] {
+        let text = format!("{PUTCHAR}\nfunction main() ~> I32 {{ {body} }}");
+        let analyzed = Analyzed::new(&text);
+        let diagnostic = analyzed.single();
+        assert_eq!(diagnostic.code().unwrap().as_str(), "E0051", "{body}");
+        assert_eq!(
+            diagnostic.message(),
+            "call of the unsafe function `putchar` requires an `unsafe` block",
+            "{body}"
+        );
+        let label = diagnostic.primary_label().unwrap();
+        assert_eq!(analyzed.text(label.span()), body, "{body}");
+        assert_eq!(analyzed.positions(), [("E0051", (2, 26))], "{body}");
+    }
 }
 
 #[test]

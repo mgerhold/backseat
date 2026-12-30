@@ -1,0 +1,13 @@
+# A call of an unsafe block whose value is an extern function (decision 0017 §4, §5, amended by
+# #510): the call stands outside the block, so it is `E0051` (a call of an extern function outside
+# an unsafe context), labeled on the whole call.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0051"
+message = "call of the unsafe function `putchar` requires an `unsafe` block"
+line = 4
+column = 5

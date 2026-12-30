@@ -524,7 +524,11 @@
 //!   (arguments, `comptime` expressions, nested unsafe blocks). A function
 //!   that contains an unsafe block is not unsafe, and a compile-time block
 //!   is no unsafe context. Only calls are unsafe: naming an extern function
-//!   without calling it is valid.
+//!   without calling it is valid. A call of a group or of an unsafe block
+//!   calls the function that is its value (decision 0032-operator-syntax,
+//!   §11 and Grammar; §5, amended by #510), so `(putchar)(72)` and
+//!   `unsafe { putchar }(72)` are `E0051` outside an unsafe context: the
+//!   call itself stands outside the block.
 //! - **Unsafe blocks** (§5) are expressions: their statements and tail are
 //!   resolved and type-checked like those of a body, in the context and with
 //!   the names in scope of the block's position (the rules of compile-time
@@ -668,7 +672,9 @@
 //!   which the parser reports (decision 0009, §5). It is transparent: it has
 //!   its operand's type, is no transfer and adds no diagnostic.
 //! - A **call through a binding** of a function type (`comptime let f =
-//!   answer; comptime f()`) is not supported yet and is reported; the call
+//!   answer; comptime f()`, also through a group or an unsafe block around
+//!   the binding, `comptime unsafe { f }()`) is not supported yet and is
+//!   reported; the call
 //!   has the function's return type, like a call with the wrong argument
 //!   count. A call of a binding of type `I32` is not callable, and neither
 //!   are the unit value (`unit()`) and a token sequence.
@@ -1690,7 +1696,10 @@
 //!   tail are built in place, like those of a body, into the destination of
 //!   the block, which is assigned `const unit` if the block has no tail
 //!   (decision 0017-first-output-slice, §5). As an argument, an unsafe block
-//!   is evaluated into a fresh local like a call.
+//!   is evaluated into a fresh local like a call. As a callee (§5, amended
+//!   by #510), its statements are built in place and the call calls the
+//!   function that its tail names, through any groups and nested unsafe
+//!   blocks; the tail itself, a function, is not evaluated.
 //! - **Integer literals** become `I32` constants. Type checking has
 //!   checked their range; a literal out of range is an internal error.
 //! - **The unit literal** becomes the constant `const unit`.

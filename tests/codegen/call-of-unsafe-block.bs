@@ -1,0 +1,27 @@
+unsafe extern function putchar(c: I32) ~> I32;
+
+function answer() ~> I32 {
+    42
+}
+
+function id(x: I32) ~> I32 {
+    x
+}
+
+function main() ~> I32 {
+    unsafe {
+        unsafe {
+            putchar(65);
+            putchar
+        }(66);
+        putchar(10);
+    };
+    unsafe {
+        putchar(67);
+        id
+    }(unsafe {
+        putchar(68);
+        putchar(10);
+        (answer)
+    }())
+}

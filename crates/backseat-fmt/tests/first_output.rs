@@ -190,6 +190,18 @@ cases! {
         "function main() ~> I32 { f(unsafe { g(); 1 }, 2) }"
         => "function main() ~> I32 {\n    f(unsafe {\n        g();\n        1\n    }, 2)\n}\n";
 
+    /// A call of an unsafe block (decision 0032, Grammar; decision 0017, §5, amended by #510)
+    /// follows `}` directly, like a call of any other primary; so does a chain of calls.
+    call_of_unsafe_block:
+        "function main() ~> I32 { unsafe { f }  ( 1 ,2 ); unsafe {}(); g(unsafe { f }()) ; unsafe { f }(1)(2) }"
+        => "function main() ~> I32 {\n    unsafe {\n        f\n    }(1, 2);\n    unsafe { }();\n    g(unsafe {\n        f\n    }());\n    unsafe {\n        f\n    }(1)(2)\n}\n";
+
+    /// Without a `;`, a parenthesized expression on the line after an unsafe block statement is
+    /// its call (decision 0017, §5, "As a statement").
+    unsafe_block_statement_without_semicolon_is_a_call:
+        "function main() ~> I32 { unsafe { f(); }\n(x) }"
+        => "function main() ~> I32 {\n    unsafe {\n        f();\n    }(x)\n}\n";
+
     /// After `comptime`, the block stays in place.
     unsafe_block_after_comptime:
         "function main() ~> I32 { comptime unsafe { 1 } }"

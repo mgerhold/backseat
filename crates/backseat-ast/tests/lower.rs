@@ -1265,7 +1265,8 @@ fn erroneous_milestone_3a1_syntax() {
         // Extern declarations with a body, with missing parts, or with a missing type name.
         "unsafe extern function p(x: I32) ~> I32 { 0 }\nunsafe extern function q",
         "unsafe extern function r() ~> ;\nunsafe extern function s ~> I32;",
-        // Unsafe blocks without `{`, with a call suffix, nested and unclosed.
+        // Unsafe blocks without `{`, with a call suffix (a valid call since #510, which made unsafe
+        // blocks primaries), nested and unclosed.
         "function main() ~> I32 { unsafe 0 }\nfunction t() ~> I32 { unsafe { f }() }",
         "function u() ~> I32 { unsafe { unsafe { 0 } } }\nfunction v() ~> I32 { unsafe { 1",
     ]));

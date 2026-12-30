@@ -21,8 +21,8 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use backseat_ast::{
-    ArgumentList, Block, ClassId, ComptimeBlockId, DeclId, Expr, ExprId, ExternFunction, Function,
-    FunctionId, IntValue, NodeId, Param, Splice, Stmt, TypeExpr, TypeExprId,
+    ArgumentList, Ast, Block, ClassId, ComptimeBlockId, DeclId, Expr, ExprId, ExternFunction,
+    Function, FunctionId, IntValue, NodeId, Param, Splice, Stmt, TypeExpr, TypeExprId,
 };
 use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
@@ -226,6 +226,22 @@ fn name_type(db: &Database, id: ExprId) -> Type {
             Type::Error
         }
     }
+}
+
+/// The expression whose value a call with the callee `callee` calls:
+/// `callee` without the groups around it (decision 0032-operator-syntax,
+/// §11) and without the unsafe blocks around it, whose value is that of
+/// their tail (decision 0032-operator-syntax, Grammar; decision
+/// 0017-first-output-slice, §5, amended by #510). An unsafe block without a
+/// tail, whose value is `unit`, is the expression itself.
+pub(crate) fn called_expr(ast: &Ast, callee: ExprId) -> ExprId {
+    let mut expr = ast.ungrouped(callee);
+    while let Some(Expr::Unsafe { body }) = ast.expr(expr)
+        && let Some(tail) = ast.block(*body).and_then(Block::tail)
+    {
+        expr = ast.ungrouped(tail);
+    }
+    expr
 }
 
 /// The intrinsic that the callee `callee` of a call names, if it is a name
@@ -876,11 +892,13 @@ fn check_transfer(db: &Database, id: ExprId, operand: ExprId) -> Option<Diagnost
 
 /// The diagnostic for a call of `callee` if it calls a function through a
 /// compile-time-only binding, which is not supported yet (decision
-/// 0009-compile-time-expressions, §8).
+/// 0009-compile-time-expressions, §8), also through the groups and unsafe
+/// blocks around the binding ([`called_expr`]).
 ///
 /// A binding used at runtime has the error type and is reported as such; a
 /// binding of type `I32` is not callable (see [`check_callable`]).
 fn check_call_through_binding(db: &Database, callee: ExprId) -> Option<Diagnostic> {
+    let callee = called_expr(db.program_now(), callee);
     let Some(Expr::Name(name)) = db.program_now().expr(callee) else {
         return None;
     };
@@ -956,7 +974,12 @@ fn check_callable(db: &Database, callee: ExprId) -> Option<Diagnostic> {
 ///
 /// Only a call is unsafe: naming an extern function without calling it is
 /// not reported. A call through a binding is reported as such (`E0040`).
+/// The groups and unsafe blocks around the callee are looked through
+/// ([`called_expr`]).
 fn check_unsafe_call(db: &Database, call: ExprId, callee: ExprId) -> Option<Diagnostic> {
+    // The call itself must be in an unsafe context, not only the callee:
+    // `unsafe { putchar }(72)` calls outside the block.
+    let callee = called_expr(db.program_now(), callee);
     let Some(Definition::ExternFunction(function)) = db.resolve_name_now(callee) else {
         return None;
     };

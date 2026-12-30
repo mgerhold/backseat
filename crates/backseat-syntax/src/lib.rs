@@ -634,10 +634,11 @@
 //! expression     = comptime_expr | operator_expr ;
 //! comptime_expr  = "comptime" , expression ;
 //! operator_expr  = operand , { INFIX_OP , operand } ;  (* grouped by the environment *)
-//! operand        = PREFIX_OP , operand | unsafe_block | postfix_expr ;
-//! unsafe_block   = "unsafe" , "{" , unsafe_contents , "}" ;
+//! operand        = PREFIX_OP , operand | postfix_expr ;
 //! postfix_expr   = primary , { call_suffix | path_suffix } ;  (* no path after paren_expr *)
-//! primary        = INT | IDENT | BOUND_NAME | "unit" | token_sequence | class_expr | paren_expr ;
+//! primary        = INT | IDENT | BOUND_NAME | "unit" | token_sequence | class_expr
+//!                | unsafe_block | paren_expr ;
+//! unsafe_block   = "unsafe" , "{" , unsafe_contents , "}" ;
 //! paren_expr     = "(" , expression , ")" ;
 //! token_sequence = "`{" , { token | splice | marked_path | token_sequence } , "}`" ;
 //!                                                  (* tokens unparsed *)
@@ -681,9 +682,12 @@
 //! rules of the structural parser, and the bodies of its members as any
 //! other bodies, each in a context of its own. A `::` follows a name, a
 //! call or another path; `comptime` applies to the whole path to its right,
-//! as to a call. An unsafe block is an operand but not a primary, so it takes
-//! no call suffix (decision 0017, §5), and like any expression it needs a
-//! `;` as a statement. Parentheses take a call suffix but no path:
+//! as to a call. An unsafe block is a primary (decision 0032, Grammar;
+//! decision 0017, §5, amended by #510), so it takes a call suffix:
+//! `unsafe { f }()` is a call, and so is an unsafe block statement followed
+//! by `(x)` without a `;`, since like any expression it needs a `;` as a
+//! statement. Like an anonymous class, it takes no path (``unexpected `::` ``,
+//! decision 0020, §8). Parentheses take a call suffix but no path:
 //! `(f)(x)` calls `f`, while `(Point)::seen()` is ``unexpected `::` ``.
 //!
 //! **Operators** (decision 0032, §3, §8, §9, §14): an infix operator is a

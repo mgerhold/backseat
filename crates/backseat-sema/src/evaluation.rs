@@ -1983,9 +1983,11 @@ fn ensure_root(db: &Database, root: ExprId, seen: &mut Vec<Callable>) -> Result<
                 }
                 path_callable(db, *callee)
             }
+            // A group calls its contents (decision 0032-operator-syntax,
+            // §11), an unsafe block its value.
             _ => db
                 .body_scopes()
-                .name(*callee)
+                .name(crate::typeck::called_expr(ast, *callee))
                 .and_then(crate::database::Definition::callable),
         };
         if let Some(callable) = callable

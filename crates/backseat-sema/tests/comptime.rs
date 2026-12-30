@@ -359,10 +359,15 @@ fn calls_through_bindings_are_reported() {
         Some("a binding of function `answer`")
     );
 
-    // Also in an initializer, and through a binding of a binding.
+    // Also in an initializer, through a binding of a binding, and through a group (decision
+    // 0032, §11; regression test: this was an internal compiler error) or an unsafe block
+    // (decision 0017, §5, amended by #510) around the binding.
     for body in [
         "comptime let f = answer;\n    comptime let x = f();\n    comptime x",
         "comptime let f = answer;\n    comptime let g = f;\n    comptime g()",
+        "comptime let f = answer;\n    comptime (f)()",
+        "comptime let f = answer;\n    comptime unsafe { f }()",
+        "comptime let f = answer;\n    comptime unsafe { answer(); (f) }()",
     ] {
         Analyzed::main_body(body).assert_no_diagnostics_except("E0040");
     }
