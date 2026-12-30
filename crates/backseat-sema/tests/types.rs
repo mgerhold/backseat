@@ -191,6 +191,32 @@ fn calling_a_type_is_not_callable() {
 // --- Compile-time-only ---------------------------------------------------------------------
 
 #[test]
+fn calls_of_unsafe_blocks_are_followed_at_runtime() {
+    // Decision 0017, §5, amended by #510: a call of an unsafe block calls its value, so the call of
+    // `helper` is an edge of the runtime call chain, and the call of `Make` is `E0048`.
+    let analyzed = Analyzed::parse(
+        "types.bs",
+        "function Make() ~> Type { I32 }\n\
+         function helper() ~> I32 {\n    unsafe { 0; (Make) }();\n    0\n}\n\
+         function main() ~> I32 { unsafe { helper }() }\n",
+    );
+    let diagnostic = analyzed.single();
+    assert_eq!(analyzed.codes(), ["E0048"]);
+    assert_eq!(
+        diagnostic.message(),
+        "`Make` can only be called at compile time"
+    );
+    assert_eq!(
+        analyzed.labels(diagnostic),
+        (
+            (3, 5),
+            vec![((6, 26), "`helper` is called at runtime here".to_owned())]
+        )
+    );
+    assert_eq!(diagnostic.notes()[0], "runtime call chain: main → helper");
+}
+
+#[test]
 fn type_values_and_calls_of_type_functions_reachable_at_runtime_are_e0048() {
     let analyzed = Analyzed::parse(
         "types.bs",

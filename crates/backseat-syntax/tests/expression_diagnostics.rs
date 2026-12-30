@@ -458,7 +458,7 @@ fn diagnostics_have_the_code_of_their_cause() {
             "E0023",
         ),
         (diagnostics(&body("unsafe putchar(1)")), "E0021"),
-        (diagnostics(&body("unsafe { f }()")), "E0021"),
+        (diagnostics(&body("unsafe { T }::f()")), "E0021"),
         // An operator that is not in the operator environment.
         (diagnostics(&body("1 + 2")), "E0024"),
         (diagnostics(&body("-1")), "E0024"),
@@ -1013,20 +1013,30 @@ fn unsafe_block_as_a_statement_needs_a_semicolon() {
 }
 
 #[test]
-fn unsafe_block_takes_no_call_suffix() {
-    // Decision 0017, §5: an unsafe block is not a primary.
-    assert_single("unsafe { f }()", "expected `;` or `}`, found `(`", 12, "(");
-    assert_single(
+fn unsafe_block_takes_a_call_suffix() {
+    // Decision 0032, Grammar (decision 0017, §5, amended by #510): an unsafe
+    // block is a primary, so a call may follow it.
+    for contents in [
+        "unsafe { f }()",
+        "unsafe { f }(1)(2)",
         "g(unsafe { f }())",
-        "expected `,` or `)`, found `(`",
-        14,
-        "(",
-    );
-    assert_single(
         "comptime unsafe { f }()",
-        "expected `;` or `}`, found `(`",
-        21,
-        "(",
+        "unsafe { T }()::f()",
+        // Decision 0017, §5 "As a statement": without a `;`, the
+        // parenthesized expression on the next line is the call's argument.
+        "unsafe { f(); }\n(x)",
+    ] {
+        assert_eq!(diagnostics(&body(contents)), [], "{contents:?}");
+    }
+}
+
+#[test]
+fn unsafe_block_takes_no_path_suffix() {
+    // Decision 0020, §8: the left side of `::` is no unsafe block.
+    assert_single("unsafe { T }::f()", "unexpected `::`", 12, "::");
+    assert_eq!(
+        diagnostics(&body("unsafe { T }::f()"))[0].help(),
+        ["the left side of `::` is a type name or a call that returns a type"]
     );
 }
 

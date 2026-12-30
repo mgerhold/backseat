@@ -1,0 +1,13 @@
+# Calls of unsafe blocks (decision 0032 Grammar; decision 0017 §5, amended by #510): an unsafe
+# block is a primary, and a call of it evaluates the block, then calls the function that is its
+# value. The block before the arguments is evaluated first, so the program writes "AB\nCD\n" and
+# exits with `answer()`. The call of the inner block's `putchar` stands in the outer block, so it
+# is in an unsafe context; a group in the tail is looked through. Interpreting `main` stops at the
+# first call of `putchar`, so only the native result is checked (decision 0017 §8).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42
+stdout = "AB\nCD\n"

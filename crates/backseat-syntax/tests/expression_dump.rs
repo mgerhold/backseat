@@ -542,6 +542,7 @@ fn unsafe_blocks_in_every_expression_position() {
 
 #[test]
 fn erroneous_unsafe_blocks() {
+    // `a` is valid since #510: an unsafe block is a primary, so `unsafe { f }()` is a call.
     insta::assert_snapshot!(render(
         "function a() ~> I32 { unsafe { f }() }\nfunction b() ~> I32 { unsafe putchar(72) }\n\
          function c() ~> I32 { unsafe { comptime let x = 1; x } 0 }\n\

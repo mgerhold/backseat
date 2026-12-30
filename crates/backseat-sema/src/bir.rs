@@ -74,8 +74,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use backseat_ast::{
-    ArgumentList, BindingId, ClassId, ComptimeBlockId, DeclId, Expr, ExprId, ExternFunctionId,
-    FunctionId, MemberId, NodeId, ParamId, Stmt, TypeExpr, TypeExprId,
+    ArgumentList, BindingId, Block, ClassId, ComptimeBlockId, DeclId, Expr, ExprId,
+    ExternFunctionId, FunctionId, MemberId, NodeId, ParamId, Stmt, TypeExpr, TypeExprId,
 };
 use backseat_base::Span;
 use backseat_ir::{
@@ -1332,6 +1332,42 @@ impl<'db> Builder<'db> {
         }
     }
 
+    /// Builds the statements of the unsafe block `block` into `body`, in
+    /// place (decision 0017-first-output-slice, §5).
+    fn unsafe_statements(&self, body: &mut Body, block: &Block) -> Result<(), BuildFailure> {
+        for &statement in block.statements() {
+            match self.db.program_now().stmt(statement) {
+                Some(Stmt::Expr { expr }) => self.statement(body, *expr)?,
+                // The parser rejects bindings in unsafe blocks.
+                Some(Stmt::ComptimeLet { .. }) => {
+                    return Err(artifact(statement).into());
+                }
+                None => return Err(missing_node(statement).into()),
+            }
+        }
+        Ok(())
+    }
+
+    /// Builds the statements of the unsafe blocks around the callee `callee`
+    /// of a call, outermost first, and returns the expression whose value
+    /// the call calls ([`called_expr`](crate::typeck::called_expr)): a call of an unsafe block evaluates
+    /// the block and calls its value (decision 0032-operator-syntax,
+    /// Grammar; decision 0017-first-output-slice, §5, amended by #510). The
+    /// value itself, a function, is not evaluated, since its type names it.
+    fn called(&self, body: &mut Body, callee: ExprId) -> Result<ExprId, BuildFailure> {
+        let ast = self.db.program_now();
+        let mut expr = ast.ungrouped(callee);
+        while let Some(Expr::Unsafe { body: block }) = ast.expr(expr) {
+            let block = ast.block(*block).ok_or_else(|| missing_node(*block))?;
+            let Some(tail) = block.tail() else {
+                break;
+            };
+            self.unsafe_statements(body, block)?;
+            expr = ast.ungrouped(tail);
+        }
+        Ok(expr)
+    }
+
     /// Builds the call `expr`, whose callee and arguments are `call`, into
     /// `destination`: a call of a function or an intrinsic, the memoized
     /// factory `Memoize(F)` as a constant, or a call of a memoized factory
@@ -1346,6 +1382,7 @@ impl<'db> Builder<'db> {
         if args.is_malformed() {
             return Err(artifact(expr).into());
         }
+        let callee = self.called(body, callee)?;
         // `Memoize(F)` is the memoized factory itself; its argument
         // is not evaluated (decision 0022-factories-and-identity,
         // §8).
@@ -1579,16 +1616,7 @@ impl<'db> Builder<'db> {
                     .program_now()
                     .block(*block)
                     .ok_or_else(|| missing_node(*block))?;
-                for &statement in block.statements() {
-                    match self.db.program_now().stmt(statement) {
-                        Some(Stmt::Expr { expr }) => self.statement(body, *expr)?,
-                        // The parser rejects bindings in unsafe blocks.
-                        Some(Stmt::ComptimeLet { .. }) => {
-                            return Err(artifact(statement).into());
-                        }
-                        None => return Err(missing_node(statement).into()),
-                    }
-                }
+                self.unsafe_statements(body, block)?;
                 match block.tail() {
                     Some(tail) => self.expr(body, tail, destination)?,
                     // Without a tail, the value is `unit`.

@@ -1,0 +1,9 @@
+# Calls of unsafe blocks without extern functions (decision 0032 Grammar; decision 0017 §5,
+# amended by #510): at runtime, at compile time, through nested blocks and a group. The
+# interpreter runs `main` as well and agrees with the native result.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

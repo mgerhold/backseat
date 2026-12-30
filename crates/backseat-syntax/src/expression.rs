@@ -645,10 +645,15 @@ impl GroupParser<'_> {
         if kind == Some(SyntaxKind::UnsafeKw) {
             self.add_trivia();
             let start = self.builder.checkpoint();
-            // Not a primary: no call or path applies.
-            return self
-                .unsafe_block()
-                .map(|height| Ok(Step::Operand { start, height }));
+            // A primary (decision 0032, Grammar): calls may follow it, but
+            // no path (decision 0020, §8).
+            return self.unsafe_block().map(|height| {
+                Ok(Step::Postfix {
+                    start,
+                    height,
+                    path: false,
+                })
+            });
         }
         if kind == Some(SyntaxKind::ClassKw) {
             self.add_trivia();
@@ -1972,11 +1977,8 @@ impl GroupParser<'_> {
                     ),
                 "not after a type name or a call".to_owned(),
             )
-        } else if expected == "`;` or `}`" && starts_expression(kind) && kind != SyntaxKind::LParen
-        {
-            // A second expression (or statement) without `;` before it. A `(` after a complete
-            // expression is an attempted call of an unsafe block (decision 0017, §5), not
-            // parentheses.
+        } else if expected == "`;` or `}`" && starts_expression(kind) {
+            // A second expression (or statement) without `;` before it.
             let (diagnostic, label) = unexpected_token(token, expected);
             (
                 diagnostic.with_help("end the statement before it with `;`"),
