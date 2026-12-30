@@ -1,0 +1,10 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "report(\"42\\nclass P {\\n    42\\n}\\n\")"
+---
+[E0021] expected a declaration, found `42` @ 1:1 "42"
+  label: expected a declaration
+  help: a declaration starts with `function`, `unsafe extern function`, `class`, `comptime` or an attribute `[[…]]`
+[E0021] expected a member, found `42` @ 3:5 "42"
+  label: expected a member
+  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block, optionally after attributes `[[…]]`

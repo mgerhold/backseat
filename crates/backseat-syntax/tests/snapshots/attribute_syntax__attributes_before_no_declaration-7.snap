@@ -1,0 +1,47 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "render(\"class P {\\n    [[a]] comptime { }\\n    [[b]]\\n}\\n\")"
+---
+SourceFile@0..45
+  Class@0..44
+    ClassKw@0..5 "class"
+    Whitespace@5..6 " "
+    Ident@6..7 "P"
+    Whitespace@7..8 " "
+    ClassBody@8..44
+      LBrace@8..9 "{"
+      Whitespace@9..14 "\n    "
+      ErrorNode@14..19
+        Attribute@14..19
+          Punct@14..15 "["
+          Punct@15..16 "["
+          Ident@16..17 "a"
+          Punct@17..18 "]"
+          Punct@18..19 "]"
+      Whitespace@19..20 " "
+      ComptimeBlock@20..32
+        ComptimeKw@20..28 "comptime"
+        Whitespace@28..29 " "
+        Block@29..32
+          LBrace@29..30 "{"
+          TokenGroup@30..31
+            Whitespace@30..31 " "
+          RBrace@31..32 "}"
+      Whitespace@32..37 "\n    "
+      ErrorNode@37..42
+        Attribute@37..42
+          Punct@37..38 "["
+          Punct@38..39 "["
+          Ident@39..40 "b"
+          Punct@40..41 "]"
+          Punct@41..42 "]"
+      Whitespace@42..43 "\n"
+      RBrace@43..44 "}"
+  Whitespace@44..45 "\n"
+--- diagnostics ---
+[E0021] expected a declaration after attributes, found `comptime` @ 2:11 "comptime"
+  label: expected a declaration
+  help: attributes stand before a function, a class, an operator or precedence declaration, a field or a static function
+[E0021] expected a declaration after attributes, found `}` @ 3:10 ""
+  label: expected a declaration
+  help: attributes stand before a function, a class, an operator or precedence declaration, a field or a static function

@@ -1,0 +1,36 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "render(\"class P {\\n    [[a b\\n}\\nclass Q { }\\n\")"
+---
+SourceFile@0..34
+  Class@0..21
+    ClassKw@0..5 "class"
+    Whitespace@5..6 " "
+    Ident@6..7 "P"
+    Whitespace@7..8 " "
+    ClassBody@8..21
+      LBrace@8..9 "{"
+      Whitespace@9..14 "\n    "
+      ErrorNode@14..19
+        ErrorNode@14..19
+          Punct@14..15 "["
+          Punct@15..16 "["
+          Ident@16..17 "a"
+          Whitespace@17..18 " "
+          Ident@18..19 "b"
+      Whitespace@19..20 "\n"
+      RBrace@20..21 "}"
+  Whitespace@21..22 "\n"
+  Class@22..33
+    ClassKw@22..27 "class"
+    Whitespace@27..28 " "
+    Ident@28..29 "Q"
+    Whitespace@29..30 " "
+    ClassBody@30..33
+      LBrace@30..31 "{"
+      Whitespace@31..32 " "
+      RBrace@32..33 "}"
+  Whitespace@33..34 "\n"
+--- diagnostics ---
+[E0021] expected `]`, found `b` @ 2:9 "b"
+  label: expected `]`

@@ -2849,6 +2849,8 @@ impl Database {
             for decl in naming_decls(self.program_now()) {
                 diagnostics.extend(naming::check_decl(self, decl));
             }
+            // The attributes that have no meaning yet (decision 0036, §18).
+            diagnostics.extend(crate::attributes::interim_diagnostics(self));
             // The diagnostics about a `main` function are part of its check;
             // the others belong to no declaration.
             if !matches!(self.entry_definition_now(), Some(Definition::Function(_))) {

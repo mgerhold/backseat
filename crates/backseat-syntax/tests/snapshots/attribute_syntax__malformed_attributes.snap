@@ -1,0 +1,33 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "render(\"[[derive::add_tag, derive::add_fields]]\\nclass B { }\\n\")"
+---
+SourceFile@0..52
+  Class@0..51
+    ErrorNode@0..39
+      Punct@0..1 "["
+      Punct@1..2 "["
+      Ident@2..8 "derive"
+      ColonColon@8..10 "::"
+      Ident@10..17 "add_tag"
+      Comma@17..18 ","
+      Whitespace@18..19 " "
+      Ident@19..25 "derive"
+      ColonColon@25..27 "::"
+      Ident@27..37 "add_fields"
+      Punct@37..38 "]"
+      Punct@38..39 "]"
+    Whitespace@39..40 "\n"
+    ClassKw@40..45 "class"
+    Whitespace@45..46 " "
+    Ident@46..47 "B"
+    Whitespace@47..48 " "
+    ClassBody@48..51
+      LBrace@48..49 "{"
+      Whitespace@49..50 " "
+      RBrace@50..51 "}"
+  Whitespace@51..52 "\n"
+--- diagnostics ---
+[E0021] expected `]`, found `,` @ 1:18 ","
+  label: expected `]`
+  help: write each attribute in its own brackets: `[[derive::add_tag]]` and `[[derive::add_fields]]`

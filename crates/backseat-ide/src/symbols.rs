@@ -1,11 +1,11 @@
 //! Document symbols: the named declarations of a document, with the
 //! members of classes as children.
 
-use backseat_base::{FileId, Span};
-use backseat_syntax::Parse;
+use backseat_base::{FileId, Span, TextRange};
 use backseat_syntax::cst::{
     AstNode as _, Class, ExternDecl, Function, Member, SyntaxNode, SyntaxToken,
 };
+use backseat_syntax::{Parse, SyntaxKind};
 
 /// The kind of a [`DocumentSymbol`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -56,7 +56,9 @@ impl DocumentSymbol {
     }
 
     /// The range of the whole declaration: the range of its CST node, which
-    /// excludes comments and whitespace before and after it.
+    /// excludes comments and whitespace before and after it, without the
+    /// attributes before it (decision 0036, §17): it starts at `export`, an
+    /// access keyword or the declaration's keyword, as without attributes.
     #[must_use]
     pub const fn full_span(&self) -> Span {
         self.full_span
@@ -132,10 +134,26 @@ fn member_symbol(file: FileId, member: &Member) -> Option<DocumentSymbol> {
 /// A symbol of `kind` without children, named by the token `name`, for the
 /// declaration `node`.
 fn symbol(file: FileId, kind: SymbolKind, name: &SyntaxToken, node: &SyntaxNode) -> DocumentSymbol {
+    // The attributes, and the malformed ones in error nodes, are left out
+    // (decision 0036, §17).
+    let start = node
+        .children_with_tokens()
+        .find(|element| {
+            !element.kind().is_trivia()
+                && !matches!(
+                    element.kind(),
+                    SyntaxKind::Attribute | SyntaxKind::ErrorNode
+                )
+        })
+        .map_or_else(
+            || node.text_range().start(),
+            |element| element.text_range().start(),
+        );
+    let range = TextRange::new(start, node.text_range().end().max(start));
     DocumentSymbol {
         name: name.text().to_owned(),
         kind,
-        full_span: Span::new(file, node.text_range()),
+        full_span: Span::new(file, range),
         name_span: Span::new(file, name.text_range()),
         children: Vec::new(),
     }

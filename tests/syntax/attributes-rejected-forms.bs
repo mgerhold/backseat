@@ -1,0 +1,19 @@
+export [[derive::add_tag]] class A { }
+[[derive::add_tag, derive::add_fields]]
+class B { }
+[[log::trace]]
+function f() ~> I32 { 1 }
+[[derive::tag(1)]]
+class C { }
+[[derive::add_tag]]
+comptime { }
+class D {
+    [[serde::skip]]
+    x: I32;
+}
+[[main]]
+class E { }
+
+function main() ~> I32 {
+    0
+}

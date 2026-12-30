@@ -1,0 +1,10 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "report(\"export [[derive::add_tag]] class A { }\\n\")"
+---
+[E0021] attributes must come before `export` @ 1:8 "[[derive::add_tag]]"
+  label: after `export`
+  help: move `[[derive::add_tag]]` before `export`
+  suggestion: move `[[derive::add_tag]]` before `export`
+    replace "" at 0..0 with "[[derive::add_tag]] "
+    replace "[[derive::add_tag]] " at 7..27 with ""

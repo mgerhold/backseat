@@ -3,7 +3,7 @@
 
 use backseat_base::{FileId, Span, TextRange, TextSize};
 use backseat_diagnostics::{Diagnostic, Diagnostics};
-use rowan::{GreenNode, GreenNodeBuilder, Language as _};
+use rowan::{Checkpoint, GreenNode, GreenNodeBuilder, Language as _};
 
 use crate::codes;
 use crate::cst::{self, AstNode as _, BackseatLanguage, ClassBody, SourceFile, SyntaxNode};
@@ -12,6 +12,8 @@ use crate::expression::{MAX_EXPRESSION_DEPTH, parse_expressions};
 use crate::lexer::{Lexed, TextTooLargeError, Token, lex};
 use crate::origin::{Origins, SpanMap, TokenOrigin};
 use crate::{OperatorEnvironment, SyntaxKind};
+
+mod attribute;
 
 /// The result of parsing a source text: the lossless CST and the lexical and
 /// syntax diagnostics.
@@ -915,6 +917,11 @@ struct Parser<'lexed, 'src> {
     /// The `init` keyword of the first initialization of the file, after
     /// which another one is reported (decision 0026, §1).
     first_init: Option<Token>,
+    /// The start of the attribute list (and the modifiers) that the parser
+    /// has added to the tree before the declaration or member that they
+    /// belong to: the next node that [`Parser::start_node`] starts begins
+    /// there, so that it holds them (decision 0036, §7).
+    checkpoint: Option<Checkpoint>,
 }
 
 /// Whether the tokens that the structural parser parses are written in the
@@ -1012,6 +1019,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             tokens,
             section: Section::Imports,
             first_init: None,
+            checkpoint: None,
         }
     }
 
@@ -1168,7 +1176,11 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
         self.builder.start_node(raw(SyntaxKind::SourceFile));
         while let Some(token) = self.peek() {
             let kind = token.kind();
-            if kind == SyntaxKind::ExportKw {
+            if self.starts_attribute(token)
+                || (kind == SyntaxKind::ExportKw && self.attribute_follows())
+            {
+                self.attributed_declaration();
+            } else if kind == SyntaxKind::ExportKw {
                 self.exported(token);
             } else if kind == SyntaxKind::ImportKw {
                 self.import_decl();
@@ -1227,18 +1239,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             self.stray_export(export, None);
             return;
         };
-        let message = if self.tokens == Tokens::Injected {
-            Some("injected declarations cannot be exported")
-        } else if kind == SyntaxKind::ComptimeKw {
-            Some("exporting compile-time blocks is not supported yet")
-        } else if kind == SyntaxKind::InitKw {
-            // Decision 0026, §1.
-            Some("initializations cannot be exported")
-        } else if kind == SyntaxKind::ImportKw {
-            Some("re-exports are not supported yet")
-        } else {
-            None
-        };
+        let message = self.export_message(kind);
         let starts = kind == SyntaxKind::ImportKw
             || matches!(
                 kind,
@@ -1261,6 +1262,24 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             self.import_decl();
         } else {
             self.declaration(kind, after);
+        }
+    }
+
+    /// The message of the `E0023` for an `export` before an item whose first
+    /// token has the kind `kind`, or `None` if the item can be exported
+    /// (decision 0025, §8; decision 0026, §1).
+    fn export_message(&self, kind: SyntaxKind) -> Option<&'static str> {
+        if self.tokens == Tokens::Injected {
+            Some("injected declarations cannot be exported")
+        } else if kind == SyntaxKind::ComptimeKw {
+            Some("exporting compile-time blocks is not supported yet")
+        } else if kind == SyntaxKind::InitKw {
+            // Decision 0026, §1.
+            Some("initializations cannot be exported")
+        } else if kind == SyntaxKind::ImportKw {
+            Some("re-exports are not supported yet")
+        } else {
+            None
         }
     }
 
@@ -1302,7 +1321,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             return;
         }
         let range = match found {
-            Some(token) if !self.ends_before(token.kind()) => token.range(),
+            Some(token) if !self.ends_before(token) => token.range(),
             Some(_) | None => TextRange::empty(export.range().end()),
         };
         let diagnostic = if found.is_some_and(|token| token.kind() == SyntaxKind::SpliceOpen) {
@@ -1405,7 +1424,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             self.start_node(SyntaxKind::ErrorNode);
             let mut depth = 0_usize;
             while let Some(kind) = self.peek_kind()
-                && !self.is_sync(kind)
+                && !self.at_sync()
             {
                 if kind == SyntaxKind::LBrace {
                     depth += 1;
@@ -1439,12 +1458,12 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
     /// `;` or declaration go into an error node, each literal as one unit,
     /// and a `;` after them ends the import.
     fn skip_import_rest(&mut self) {
-        let rest = |parser: &Self, kind: SyntaxKind| {
-            kind != SyntaxKind::Semicolon && !parser.is_sync(kind)
+        let rest = |parser: &Self, token: Token| {
+            token.kind() != SyntaxKind::Semicolon && !parser.is_sync(token)
         };
-        if self.peek_kind().is_some_and(|kind| rest(self, kind)) {
+        if self.peek().is_some_and(|token| rest(self, token)) {
             self.start_node(SyntaxKind::ErrorNode);
-            while self.peek_kind().is_some_and(|kind| rest(self, kind)) {
+            while self.peek().is_some_and(|token| rest(self, token)) {
                 self.bump_unit();
             }
             self.finish_node();
@@ -1532,10 +1551,12 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
                 // Decision 0020, §2.
                 "access modifiers apply to class members"
             } else if self.blocks() {
-                "a declaration starts with `function`, `unsafe extern function`, `class` or \
-                 `comptime`"
+                // Decision 0036, §6.
+                "a declaration starts with `function`, `unsafe extern function`, `class`, \
+                 `comptime` or an attribute `[[…]]`"
             } else {
-                "a declaration starts with `function`, `unsafe extern function` or `class`"
+                "a declaration starts with `function`, `unsafe extern function`, `class` or an \
+                 attribute `[[…]]`"
             };
             Diagnostic::error(format!(
                 "expected a declaration, found {}",
@@ -1559,7 +1580,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
     /// Adds the tokens up to the start of the next declaration or the end of
     /// the file to the open node, each literal as one unit.
     fn skip_to_declaration(&mut self) {
-        while self.peek_kind().is_some_and(|kind| !self.is_sync(kind)) {
+        while self.peek().is_some_and(|token| !self.is_sync(token)) {
             self.bump_unit();
         }
     }
@@ -1608,7 +1629,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             return;
         }
         let range = match next {
-            Some(token) if !self.ends_before(token.kind()) => token.range(),
+            Some(token) if !self.ends_before(token) => token.range(),
             // The label lies within the error node, right after `comptime`.
             Some(_) | None => TextRange::empty(keyword_end),
         };
@@ -1711,7 +1732,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             return;
         }
         let range = match next {
-            Some(token) if !self.ends_before(token.kind()) => token.range(),
+            Some(token) if !self.ends_before(token) => token.range(),
             // The label lies within the error node, right after `init`.
             Some(_) | None => TextRange::empty(keyword_end),
         };
@@ -1886,7 +1907,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
         self.bump();
         while let Some(token) = self.peek() {
             let kind = token.kind();
-            if self.is_sync(kind)
+            if self.is_sync(token)
                 || matches!(
                     kind,
                     SyntaxKind::LBrace | SyntaxKind::RBrace | SyntaxKind::Semicolon
@@ -2028,6 +2049,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             tokens: self.tokens,
             section: Section::Imports,
             first_init: None,
+            checkpoint: None,
         };
         members.start_node(SyntaxKind::ClassBody);
         Err(members.unclosed_members())
@@ -2053,10 +2075,11 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
     /// by one, which ends an unclosed class (decision 0020, §2; owner,
     /// #386).
     fn at_class_keyword(&self) -> bool {
-        match self.peek_kind() {
+        let mut tokens = self.non_trivia_after_attributes();
+        match tokens.next().map(Token::kind) {
             Some(SyntaxKind::ClassKw) => true,
             Some(SyntaxKind::ExportKw) => {
-                self.peek_second().map(Token::kind) == Some(SyntaxKind::ClassKw)
+                tokens.next().map(Token::kind) == Some(SyntaxKind::ClassKw)
             }
             _ => false,
         }
@@ -2093,12 +2116,27 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
     ///
     /// Access keywords before a member are reported once, on the first one
     /// (`E0023`), and the member is parsed as if they were absent; they
-    /// stay its first tokens.
+    /// stay its first tokens. A member that starts with attributes, before
+    /// or between its modifiers, is parsed by [`Parser::attributed_member`]
+    /// (decision 0036, §3, §4).
     fn member(&mut self) {
+        if self.attributes_before_member() {
+            self.attributed_member();
+            return;
+        }
         let modifiers: Vec<Token> = self
             .non_trivia()
             .take_while(|token| is_modifier(token.kind()))
             .collect();
+        self.report_modifiers(&modifiers);
+        let [first, second] = self.after_modifiers();
+        self.member_after_modifiers(first, second);
+    }
+
+    /// Reports the modifiers `modifiers` of a member: an `export`, which a
+    /// member cannot have (`E0023`, decision 0025, §8), and the first access
+    /// keyword (`E0023`, decision 0020, §2).
+    fn report_modifiers(&mut self, modifiers: &[Token]) {
         if let Some(export) = modifiers
             .iter()
             .find(|token| token.kind() == SyntaxKind::ExportKw)
@@ -2124,7 +2162,11 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
                 )),
             );
         }
-        let [first, second] = self.after_modifiers();
+    }
+
+    /// Parses a member whose first token after the modifiers is `first`,
+    /// followed by `second` (see [`Parser::member`]).
+    fn member_after_modifiers(&mut self, first: Option<Token>, second: Option<Token>) {
         let second = second.map(Token::kind);
         match first.map(Token::kind) {
             Some(SyntaxKind::FunctionKw) => self.function(),
@@ -2245,7 +2287,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
         self.bump_modifiers();
         let first = self.peek();
         if let Some(first) = first
-            && (force || !self.ends_member(first.kind()))
+            && (force || !self.ends_member(first))
         {
             let kind = first.kind();
             self.bump_member_unit();
@@ -2268,9 +2310,10 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
                     .with_primary_label_message(span, "expected a member")
                     .with_help(if self.blocks() {
                         "a member is a field `name: Type;`, a `function` or a `comptime { … }` \
-                         block"
+                         block, optionally after attributes `[[…]]`"
                     } else {
-                        "a member is a field `name: Type;` or a `function`"
+                        "a member is a field `name: Type;` or a `function`, optionally after \
+                         attributes `[[…]]`"
                     })
                 };
                 self.diagnostics.push(diagnostic);
@@ -2286,16 +2329,15 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
     /// node instead.
     fn skip_member_rest(&mut self, node: bool) {
         let skipped = self
-            .peek_kind()
-            .is_some_and(|kind| kind != SyntaxKind::Semicolon && !self.ends_member(kind));
+            .peek()
+            .is_some_and(|token| token.kind() != SyntaxKind::Semicolon && !self.ends_member(token));
         if skipped {
             if node {
                 self.start_node(SyntaxKind::ErrorNode);
             }
-            while self
-                .peek_kind()
-                .is_some_and(|kind| kind != SyntaxKind::Semicolon && !self.ends_member(kind))
-            {
+            while self.peek().is_some_and(|token| {
+                token.kind() != SyntaxKind::Semicolon && !self.ends_member(token)
+            }) {
                 self.bump_member_unit();
             }
             if node {
@@ -2310,8 +2352,8 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
     /// Whether a token of `kind` ends the tokens of an erroneous member
     /// other than a `;`: a member keyword, a `}` or a `` }` `` (decision
     /// 0020, §2).
-    fn ends_member(&self, kind: SyntaxKind) -> bool {
-        self.is_sync(kind) || matches!(kind, SyntaxKind::RBrace | SyntaxKind::TokensClose)
+    fn ends_member(&self, token: Token) -> bool {
+        self.is_sync(token) || matches!(token.kind(), SyntaxKind::RBrace | SyntaxKind::TokensClose)
     }
 
     /// Adds the next token to the open node, a `{` with the tokens up to the
@@ -2691,7 +2733,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
                 // A `comptime` operand continues the group.
             } else if matches!(kind, SyntaxKind::LBrace | SyntaxKind::RBrace)
                 || (kind == SyntaxKind::Semicolon && semicolon_ends)
-                || self.is_sync(kind)
+                || self.is_sync(*token)
             {
                 return Err(Unclosed::At(Some(index)));
             }
@@ -2830,7 +2872,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
     /// member ends before it (see [`Parser::ends_before`]).
     fn label_range(&self, found: Option<Token>) -> TextRange {
         match found {
-            Some(token) if !self.ends_before(token.kind()) => token.range(),
+            Some(token) if !self.ends_before(token) => token.range(),
             Some(_) | None => TextRange::empty(self.previous_end),
         }
     }
@@ -2842,18 +2884,27 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
     /// missing part is then empty and lies directly after the declaration
     /// or member, so that the formatter keeps only that member verbatim
     /// (decision 0020, §12).
-    fn ends_before(&self, kind: SyntaxKind) -> bool {
-        self.is_sync(kind)
+    fn ends_before(&self, token: Token) -> bool {
+        self.is_sync(token)
             || (self.level != Level::Top
-                && matches!(kind, SyntaxKind::RBrace | SyntaxKind::TokensClose))
+                && matches!(token.kind(), SyntaxKind::RBrace | SyntaxKind::TokensClose))
     }
 
-    /// Whether a token of `kind` is a synchronization point of the
-    /// structural parser: the start of a declaration (see
-    /// [`starts_declaration`]) and, among the members of a class, an
-    /// access keyword (decision 0020, §2).
-    fn is_sync(&self, kind: SyntaxKind) -> bool {
-        starts_declaration(kind) || (self.level != Level::Top && is_access_keyword(kind))
+    /// Whether `token` is a synchronization point of the structural parser:
+    /// the start of a declaration (see [`starts_declaration`]), a `[`
+    /// directly followed by `[` (decision 0036, §6) and, among the members of
+    /// a class, an access keyword (decision 0020, §2).
+    fn is_sync(&self, token: Token) -> bool {
+        let kind = token.kind();
+        starts_declaration(kind)
+            || (self.level != Level::Top && is_access_keyword(kind))
+            || self.starts_attribute(token)
+    }
+
+    /// Whether the next token is a synchronization point (see
+    /// [`Parser::is_sync`]).
+    fn at_sync(&self) -> bool {
+        self.peek().is_some_and(|token| self.is_sync(token))
     }
     /// Parses a body of a function or a compile-time block; the next token
     /// is its `{`. The token group extends to the `}` that closes the body
@@ -3002,7 +3053,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
                 self.header_error(item, Some(token));
                 return Expected::Missing;
             }
-            if self.is_sync(kind) {
+            if self.is_sync(token) {
                 self.header_error(item, Some(token));
                 return Expected::Stop;
             }
@@ -3018,7 +3069,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             self.start_node(SyntaxKind::ErrorNode);
             while let Some(next) = self.peek_kind().map(|kind| self.item_kind(kind)) {
                 let anonymous_class = self.at_anonymous_class();
-                if self.is_sync(next)
+                if self.at_sync()
                     || next == SyntaxKind::RBrace
                     || (self.header == Header::Extern && next == SyntaxKind::LBrace)
                     || item.accepts(next, anonymous_class)
@@ -3256,9 +3307,14 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
 
     /// Adds the pending trivia to the open node and starts a child node of
     /// `kind`, so that the new node starts with its first non-trivia token.
+    /// If an attribute list is pending (see [`Parser::checkpoint`]), the
+    /// node starts at the list instead and holds it.
     fn start_node(&mut self, kind: SyntaxKind) {
         self.add_trivia();
-        self.builder.start_node(raw(kind));
+        match self.checkpoint.take() {
+            Some(checkpoint) => self.builder.start_node_at(checkpoint, raw(kind)),
+            None => self.builder.start_node(raw(kind)),
+        }
     }
 
     /// Finishes the open node. Pending trivia is not added, so it goes to

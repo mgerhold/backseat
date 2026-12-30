@@ -1,0 +1,38 @@
+---
+source: crates/backseat-ast/tests/attributes.rs
+expression: "ast.dump(&LineIndex::new(ATTRIBUTED).unwrap())"
+---
+file @ file #0 0..329
+  class: class0 "Point" export @ 13..165
+    attribute: attr0 derive::add_fields @ 13..35
+    attribute: attr1 derive::add_tag @ 36..57
+    field: field0 "x" @ 83..106
+      attribute: attr2 serde::skip @ 83..98
+      type: type0 name "I32" @ 102..105
+    function: fn0 @ 111..163
+      attribute: attr3 intrinsic::make @ 111..130
+      name: "make" @ 144..148
+      params: params0 @ 148..150
+      return type: type1 name "I32" @ 154..157
+      body: block0 @ 158..163
+        tail: expr0 int 0 @ 160..161
+  class: class1 "Q" export @ 167..223
+    attribute: attr4 a @ 167..172
+    attribute: attr5 b @ 180..185
+    attribute: attr6 e with arguments @ 194..211
+  function: fn1 @ 225..268
+    attribute: attr7 log::trace @ 225..239
+    name: "main" @ 249..253
+    params: params1 @ 253..255
+    return type: type2 name "I32" @ 259..262
+    body: block1 @ 263..268
+      tail: expr1 int 0 @ 265..266
+  extern function: extern0 @ 270..328
+    attribute: attr8 c::pure @ 270..281
+    unsafe @ 282..288
+    name: "putchar" @ 305..312
+    params: params2 @ 312..320
+      param: param0 @ 313..319
+        name: "c" @ 313..314
+        type: type3 name "I32" @ 316..319
+    return type: type4 name "I32" @ 324..327

@@ -730,6 +730,19 @@ fn check_expressions(text: &str, parse: &Parse) {
             };
             assert!(valid, "{kind:?} children {children:?} in {text:?}");
         } else if kind == SyntaxKind::ErrorNode {
+            // Only attributes, which an error node of the structural parser
+            // may hold (decision 0036, §6), are nodes inside an error node.
+            assert!(
+                children.iter().all(|&kind| matches!(
+                    kind,
+                    SyntaxKind::Attribute | SyntaxKind::AttributeArgs | SyntaxKind::ErrorNode
+                )),
+                "error node children {children:?} in {text:?}"
+            );
+        } else if kind == SyntaxKind::Attribute {
+            let valid = matches!(children.as_slice(), [] | [SyntaxKind::AttributeArgs]);
+            assert!(valid, "attribute children {children:?} in {text:?}");
+        } else if kind == SyntaxKind::AttributeArgs {
             assert_eq!(children, [], "{text:?}");
         }
         let depth = node.ancestors().count() - 1;

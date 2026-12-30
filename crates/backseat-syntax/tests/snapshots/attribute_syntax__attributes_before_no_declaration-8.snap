@@ -1,0 +1,14 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "report(\"class P {\\n    [[a]] init { }\\n    [[b]] import x;\\n\")"
+---
+[E0022] unclosed `{` @ 1:9 "{"
+  label: this `{` is never closed
+  note: the class ends before the next `class` or at the end of the file
+  help: add a `}` that closes the class
+[E0021] expected a member, found `init` @ 2:11 "init"
+  label: expected a member
+  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block, optionally after attributes `[[…]]`
+[E0021] expected a member, found `import` @ 3:11 "import"
+  label: expected a member
+  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block, optionally after attributes `[[…]]`

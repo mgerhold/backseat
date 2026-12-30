@@ -1,0 +1,6 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "report(\"[[]] class P { }\\n\")"
+---
+[E0021] expected an attribute path, found `]` @ 1:3 "]"
+  label: expected an attribute path

@@ -99,6 +99,13 @@ node_id!(
 );
 
 node_id!(
+    /// ID of an [`Attribute`](crate::Attribute) of a declaration or member
+    /// (decision 0036, §7). Like every ID, it is never reused.
+    AttributeId,
+    "attr"
+);
+
+node_id!(
     /// ID of a [`ParamList`](crate::ParamList) of a function declaration.
     ParamListId,
     "params"
@@ -263,6 +270,8 @@ pub enum NodeId {
     Class(ClassId),
     /// A field.
     Field(FieldId),
+    /// An attribute.
+    Attribute(AttributeId),
     /// A parameter list.
     ParamList(ParamListId),
     /// A parameter.
@@ -291,6 +300,7 @@ impl fmt::Display for NodeId {
             Self::ComptimeBlock(id) => id.fmt(f),
             Self::Class(id) => id.fmt(f),
             Self::Field(id) => id.fmt(f),
+            Self::Attribute(id) => id.fmt(f),
             Self::ParamList(id) => id.fmt(f),
             Self::Param(id) => id.fmt(f),
             Self::TypeExpr(id) => id.fmt(f),
@@ -347,6 +357,12 @@ impl From<ClassId> for NodeId {
 impl From<FieldId> for NodeId {
     fn from(id: FieldId) -> Self {
         Self::Field(id)
+    }
+}
+
+impl From<AttributeId> for NodeId {
+    fn from(id: AttributeId) -> Self {
+        Self::Attribute(id)
     }
 }
 
@@ -433,6 +449,8 @@ pub enum NodeKind {
     Class,
     /// Fields ([`FieldId`]).
     Field,
+    /// Attributes ([`AttributeId`]).
+    Attribute,
     /// Parameter lists ([`ParamListId`]).
     ParamList,
     /// Parameters ([`ParamId`]).
@@ -461,6 +479,7 @@ impl fmt::Display for NodeKind {
             Self::ComptimeBlock => "compile-time blocks",
             Self::Class => "classes",
             Self::Field => "fields",
+            Self::Attribute => "attributes",
             Self::ParamList => "parameter lists",
             Self::Param => "parameters",
             Self::TypeExpr => "type expressions",
@@ -493,11 +512,12 @@ mod tests {
         assert_eq!(ModuleId::new(13).index(), 13);
         assert_eq!(ImportId::new(14).index(), 14);
         assert_eq!(InitId::new(15).index(), 15);
+        assert_eq!(AttributeId::new(16).index(), 16);
     }
 
     #[test]
     fn node_ids_display_with_the_prefix_of_their_kind() {
-        let ids: [NodeId; 15] = [
+        let ids: [NodeId; 16] = [
             ModuleId::new(3).into(),
             ImportId::new(12).into(),
             InitId::new(13).into(),
@@ -506,6 +526,7 @@ mod tests {
             ComptimeBlockId::new(7).into(),
             ClassId::new(10).into(),
             FieldId::new(11).into(),
+            AttributeId::new(14).into(),
             ParamListId::new(1).into(),
             ParamId::new(9).into(),
             TypeExprId::new(2).into(),
@@ -526,6 +547,7 @@ mod tests {
                 "comptime7",
                 "class10",
                 "field11",
+                "attr14",
                 "params1",
                 "param9",
                 "type2",
@@ -596,6 +618,7 @@ mod tests {
             NodeKind::ComptimeBlock,
             NodeKind::Class,
             NodeKind::Field,
+            NodeKind::Attribute,
             NodeKind::ParamList,
             NodeKind::Param,
             NodeKind::TypeExpr,
@@ -616,6 +639,7 @@ mod tests {
                 "compile-time blocks",
                 "classes",
                 "fields",
+                "attributes",
                 "parameter lists",
                 "parameters",
                 "type expressions",

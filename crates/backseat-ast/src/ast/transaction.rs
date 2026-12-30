@@ -66,6 +66,7 @@ impl Journal {
             NodeId::ComptimeBlock(id) => id.index() < w.comptime_blocks,
             NodeId::Class(id) => id.index() < w.classes,
             NodeId::Field(id) => id.index() < w.fields,
+            NodeId::Attribute(id) => id.index() < w.attributes,
             NodeId::ParamList(id) => id.index() < w.param_lists,
             NodeId::Param(id) => id.index() < w.params,
             NodeId::TypeExpr(id) => id.index() < w.type_exprs,
@@ -93,6 +94,8 @@ struct Watermark {
     classes: u32,
     /// Number of fields.
     fields: u32,
+    /// Number of attributes.
+    attributes: u32,
     /// Number of parameter lists.
     param_lists: u32,
     /// Number of parameters.
@@ -235,6 +238,7 @@ impl Ast {
             comptime_blocks: length(&self.comptime_blocks.nodes),
             classes: length(&self.classes.nodes),
             fields: length(&self.fields.nodes),
+            attributes: length(&self.attributes.nodes),
             param_lists: length(&self.param_lists.nodes),
             params: length(&self.params.nodes),
             type_exprs: length(&self.type_exprs.nodes),

@@ -4,7 +4,7 @@ expression: "report(&format!(\"import a::b;\\n42 +\\nimport c::d;\\nproject x;\\
 ---
 [E0021] expected a declaration, found `42` @ 2:1 "42"
   label: expected a declaration
-  help: a declaration starts with `function`, `unsafe extern function`, `class` or `comptime`
+  help: a declaration starts with `function`, `unsafe extern function`, `class`, `comptime` or an attribute `[[…]]`
 [E0063] a `project` declaration is only allowed in `project.bs` @ 4:1 "project"
   label: only allowed in `project.bs`
 [E0021] expected `{`, found `import` @ 6:9 ""

@@ -1,0 +1,29 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "render(\"[[a]] 42 class P { }\\n\")"
+---
+SourceFile@0..21
+  ErrorNode@0..8
+    Attribute@0..5
+      Punct@0..1 "["
+      Punct@1..2 "["
+      Ident@2..3 "a"
+      Punct@3..4 "]"
+      Punct@4..5 "]"
+    Whitespace@5..6 " "
+    IntLiteral@6..8 "42"
+  Whitespace@8..9 " "
+  Class@9..20
+    ClassKw@9..14 "class"
+    Whitespace@14..15 " "
+    Ident@15..16 "P"
+    Whitespace@16..17 " "
+    ClassBody@17..20
+      LBrace@17..18 "{"
+      Whitespace@18..19 " "
+      RBrace@19..20 "}"
+  Whitespace@20..21 "\n"
+--- diagnostics ---
+[E0021] expected a declaration, found `42` @ 1:7 "42"
+  label: expected a declaration
+  help: a declaration starts with `function`, `unsafe extern function`, `class`, `comptime` or an attribute `[[…]]`

@@ -1,0 +1,6 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "report(\"[[a ? ]]\\n\")"
+---
+[E0021] expected `]`, found `?` @ 1:5 "?"
+  label: expected `]`
