@@ -38,6 +38,14 @@
 //!   files ([`ProjectFiles`]): the source map, the parses, the project's name and the load
 //!   diagnostics. A malformed `project.bs` does not fail the load; without a valid declaration
 //!   the project has no name.
+//! - **Parsing in three stages** (decision 0033, §11): every module is first parsed by its
+//!   structure (`backseat_syntax::parse_structure`); the operator sets of `backseat-library`
+//!   are built from all of them, which reports the diagnostics of the declarations and
+//!   operator imports (such as `E0066`, an operator import that names nothing, or `E0078`, a
+//!   cycle among precedence groups); then the expressions of each module are parsed with the
+//!   operator environment of that module (`backseat_syntax::parse_expression_stage`). The
+//!   builder's diagnostics are joined into the syntax diagnostics of the module they are
+//!   about. A single file goes through the same stages on its own ([`parse_single_file`]).
 //! - **Loading for the language server** ([`load_with`], [`discover_with`]; decision 0028 §2,
 //!   §4): the caller passes an [`Overlay`], the texts of open documents by absolute path, which
 //!   take the place of the files on disk; an overlay file below `src/` that does not exist on

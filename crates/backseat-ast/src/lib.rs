@@ -11,7 +11,9 @@
 //! (decisions 0020-classes-and-type-values, 0021-reflection and
 //! 0022-factories-and-identity) and the modules and initializations of
 //! Milestone 3c (decisions 0025-modules-imports-and-the-scheduler and
-//! 0026-initialization-hooks-and-edit-ownership):
+//! 0026-initialization-hooks-and-edit-ownership), and the grammar
+//! declarations of Milestone 4 (decisions 0032-operator-syntax and
+//! 0033-core-library-and-prelude):
 //!
 //! - one **module root** per module of the program ([`ModuleId`]), with
 //!   the module's path ([`ModulePath`](backseat_base::ModulePath)), the
@@ -21,7 +23,13 @@
 //!   declarations and compile-time blocks, in source order; a single file
 //!   is the one module whose path is empty;
 //! - [`Import`]: an import `import a::b::Name;` with its segments, whether
-//!   it stands after a declaration and whether it is erroneous;
+//!   it stands after a declaration and whether it is erroneous, or an
+//!   operator import `import digits::operator <>;` with its module's
+//!   segments and its [symbol](Import::operator);
+//! - [`OperatorDecl`] ([`OperatorId`]) and [`PrecedenceDecl`]
+//!   ([`PrecedenceId`]): the operator and precedence declarations of a
+//!   module root, not declarations of its [`DeclId`] list; and
+//!   [`PreludeDirective`], the module's `prelude = false;`, if any;
 //! - [`Init`]: the initialization `init { … }` of a module ([`InitId`],
 //!   not a declaration), with the span of its `init` keyword, its body, a
 //!   [`Block`] like that of a compile-time block, and whether it is a
@@ -327,7 +335,8 @@
 //! [`ImportId`], [`FunctionId`],
 //! [`ExternFunctionId`], [`ComptimeBlockId`], [`ClassId`], [`FieldId`],
 //! [`ParamListId`], [`ParamId`], [`TypeExprId`], [`BlockId`], [`ExprId`],
-//! [`StmtId`], [`BindingId`], [`AttributeId`]), plus [`NodeId`], which names a node of any
+//! [`StmtId`], [`BindingId`], [`AttributeId`], [`OperatorId`],
+//! [`PrecedenceId`]), plus [`NodeId`], which names a node of any
 //! kind or a module root, [`DeclId`], which names a declaration of a module
 //! root, and [`MemberId`], which names a member of a class. Declared and
 //! anonymous classes share the IDs of [`ClassId`]. An ID is the position of its node in
@@ -499,6 +508,16 @@
 //!   [erroneous](Import::is_erroneous); its segments are the identifiers
 //!   outside the parser's error nodes, so that name resolution reports
 //!   nothing more about it. Imports in injected tokens are not lowered.
+//! - **Grammar declarations** (decision 0032, §5, §6; decision 0033, §8):
+//!   an operator declaration with a valid symbol and fixity becomes an
+//!   [`OperatorDecl`] with its symbol, fixity, group reference,
+//!   associativity, transformer path and export span; one the parser
+//!   rejected (`E0076`, an invalid operator symbol, or `E0023`, a postfix or
+//!   word operator) is not lowered. A precedence declaration becomes a
+//!   [`PrecedenceDecl`] with its name and the paths after `above` and
+//!   `below`. The first prelude directive becomes the module's
+//!   [`PreludeDirective`]. Their attributes are not kept (the parser
+//!   reported them, `E0023`), and in injected tokens they are not lowered.
 //! - **`export`** (decision 0025, §8): the span of the `export` keyword of
 //!   a function, an extern declaration or a class of the file is its export
 //!   span. `export` on a compile-time block, on a class member and in
@@ -748,6 +767,15 @@
 //! `unsafe` of an extern declaration is the line `unsafe @ <start>..<end>`
 //! before its name, without an ID; a declaration without `unsafe` has no
 //! such line. An unsafe block has its block as the child `body`.
+//!
+//! The prelude directive is the line `prelude: false @ 0..16` after the
+//! root line. An operator import is the line `import: import0
+//! digits::operator "<>" @ 18..45`. Operator and precedence declarations
+//! are lines among the declarations, in source order: `operator: op0
+//! export infix "~~" @ …` with the children `group: path "Wide"`,
+//! `associativity: right` (if written) and `transformer: path
+//! "digits::chain"`, and `precedence: group0 export "Wide" @ …` with an
+//! `above: path …` or `below: path …` child for each reference.
 //!
 //! The attributes of a class, function, extern declaration or field are its
 //! first children, in written order, each the line `attribute: attr0

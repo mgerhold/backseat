@@ -126,6 +126,15 @@
 //!   spine (for a left-associative group the left operands of the same group, for a
 //!   right-associative one the right operands); other chains and parentheses are never broken
 //!   at operators.
+//! - Operator and precedence declarations (decision 0032, §17, "Declarations") on one line,
+//!   never split for the width, with a space between the words and around `=`, none inside
+//!   the parentheses, before `,` and `;` or around `::`:
+//!   `export infix operator <> (Joining, left) = digits::join;`,
+//!   `precedence Joining above Additive, below Multiplicative;`. They are declarations for
+//!   blank lines. The prelude directive `prelude = false;` and operator imports
+//!   `import digits::operator <>;` (decision 0033, §8, §10) are kept as written until their
+//!   layout is decided (#499); the directive is followed by exactly one blank line, and the
+//!   imports of a file with an operator import are not sorted.
 //! - Lines are at most 100 columns wide (in Unicode scalar values, trailing comments not
 //!   counted) where calls and operator chains can be split: calls are split from the outermost inwards, one argument
 //!   per line with a trailing comma and the `)` on its own line. The `,`, `(` or `;` that
@@ -136,7 +145,8 @@
 //! # Syntax errors
 //!
 //! Only declarations (functions, extern declarations, compile-time blocks, initializations,
-//! classes, imports and the `project` declaration of a project file) without lexical or syntax
+//! classes, imports, operator and precedence declarations, the prelude directive and the
+//! `project` declaration of a project file) without lexical or syntax
 //! diagnostics are
 //! formatted. A declaration is erroneous if a label of a
 //! diagnostic overlaps it or its leading comments (the own-line comments directly above it, up
