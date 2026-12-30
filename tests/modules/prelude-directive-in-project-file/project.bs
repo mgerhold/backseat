@@ -1,0 +1,2 @@
+prelude = false;
+project prelude_directive_in_project_file;

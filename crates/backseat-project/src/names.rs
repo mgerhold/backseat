@@ -218,6 +218,21 @@ mod tests {
                 "`import` is a keyword",
                 None,
             ),
+            // `true` and `false` are keywords (decision 0033, §8).
+            (
+                Entry::File,
+                "true.bs",
+                "the file name `true.bs` is not a valid module name",
+                "`true` is a keyword",
+                None,
+            ),
+            (
+                Entry::Directory,
+                "false",
+                "the directory name `false` is not a valid module name",
+                "`false` is a keyword",
+                None,
+            ),
             (
                 Entry::File,
                 "self.bs",

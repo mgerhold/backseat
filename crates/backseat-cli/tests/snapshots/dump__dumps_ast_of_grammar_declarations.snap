@@ -1,0 +1,24 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: "dump_program(\"grammar.bs\", GRAMMAR_PROGRAM, &[\"ast\"])"
+---
+file @ file #0 0..270
+  prelude: false @ 0..16
+  import: import0 digits::operator "<>" @ 18..45
+  precedence: group0 "Additive" @ 47..67
+  precedence: group1 export "Joining" @ 69..131
+    above: path "Additive" @ 101..109
+    below: path "Multiplicative" @ 116..130
+  operator: op0 export infix "<>" @ 133..181
+    group: path "Joining" @ 159..166
+    associativity: left
+    transformer: path "join" @ 176..180
+  operator: op1 prefix "-" @ 183..235
+    group: path "core::Negation" @ 202..216
+    transformer: path "digits::negate" @ 220..234
+  function: fn0 @ 237..269
+    name: "main" @ 246..250
+    params: params0 @ 250..252
+    return type: type0 name "I32" @ 256..259
+    body: block0 @ 260..269
+      tail: expr0 int 0 @ 266..267

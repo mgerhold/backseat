@@ -1,0 +1,11 @@
+# In a single file, an operator import from a module other than `core` is `E0065` (an import in
+# a single file; decision 0033, §10).
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0065"
+message = "imports are not available in a single file"
+line = 1
+column = 1

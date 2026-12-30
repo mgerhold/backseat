@@ -1,0 +1,6 @@
+import digits::operator <>;
+import joins::operator <>;
+
+function main() ~> I32 {
+    0
+}

@@ -1,0 +1,15 @@
+comptime {
+    inject(`{ infix operator <+> (Additive, left) = f; }`);
+}
+
+comptime {
+    inject(`{ precedence Low above High; }`);
+}
+
+comptime {
+    inject(`{ prelude = false; }`);
+}
+
+function main() ~> I32 {
+    0
+}

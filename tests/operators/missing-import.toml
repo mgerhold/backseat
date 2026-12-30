@@ -1,0 +1,12 @@
+# A use of `<>` without its import is `E0024` (an inactive operator) with the help
+# ``import it: `import digits::operator <>;` `` (decision 0033, §11).
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0024"
+message = "unknown operator `<>`"
+file = "src/main.bs"
+line = 2
+column = 7

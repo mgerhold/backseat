@@ -1,0 +1,29 @@
+# The diagnostics of operator imports (decision 0033, §10): a missing module and a missing
+# operator are `E0066` (no such module or declaration), an operator declared without `export` is
+# `E0067` (not exported).
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0066"
+message = "no module `digit` in this project"
+file = "src/main.bs"
+line = 1
+column = 8
+
+[[diagnostics]]
+severity = "error"
+code = "E0066"
+message = "no operator `<>` in module `digits`"
+file = "src/main.bs"
+line = 2
+column = 25
+
+[[diagnostics]]
+severity = "error"
+code = "E0067"
+message = "the infix operator `<<>>` of module `digits` is not exported"
+file = "src/main.bs"
+line = 3
+column = 25

@@ -1,0 +1,19 @@
+# Operators of unrelated groups need parentheses (`E0079`; decision 0032, §8, Examples). The
+# operator `+` that the parser applied before the error is the interim `E0023` (not supported
+# yet) until task 7 of Milestone 4 expands operators.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "operators are not supported yet"
+line = 18
+column = 7
+
+[[diagnostics]]
+severity = "error"
+code = "E0079"
+message = "the operators `+` and `%%` cannot be combined without parentheses"
+line = 18
+column = 11

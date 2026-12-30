@@ -1,0 +1,7 @@
+export precedence Joining;
+
+export infix operator <> (Joining, left) = join;
+
+export function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    rhs
+}
