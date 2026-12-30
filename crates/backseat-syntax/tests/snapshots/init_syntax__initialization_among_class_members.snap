@@ -39,4 +39,4 @@ SourceFile@0..49
 --- diagnostics ---
 [E0021] expected a member, found `init` @ 3:5 "init"
   label: expected a member
-  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block
+  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block, optionally after attributes `[[…]]`

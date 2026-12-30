@@ -1,0 +1,16 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "report(\"class P {\\n    [[a]] x: I32;\\n    [[b]] unsafe function f() ~> I32 { 0 }\\n    \\\n         [[c]] class N { }\\n    [[d]] unsafe extern function e() ~> I32;\\n}\\n\")"
+---
+[E0023] attributes on fields are not supported yet @ 2:5 "[[a]]"
+  label: not supported yet
+[E0023] attributes on static functions are not supported yet @ 3:5 "[[b]]"
+  label: not supported yet
+[E0023] unsafe functions are not supported yet @ 3:18 "function"
+  label: not supported yet
+  help: declare extern functions at the top level
+[E0023] nested classes are not supported yet @ 4:11 "class"
+  label: not supported yet
+[E0023] extern declarations in classes are not supported yet @ 5:11 "unsafe"
+  label: not supported yet
+  help: declare it among the declarations of the file

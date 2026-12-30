@@ -242,6 +242,18 @@ fn a_single_file_has_links_without_a_module() {
 }
 
 #[test]
+fn signatures_leave_the_attributes_out() {
+    // Decision 0036, §17: the signature as written has no attributes; an attribute's path has
+    // no hover target yet (#498).
+    let mut session = Session::single(
+        "attributes.bs",
+        "[[⌖derive::add_tag]]\nexport class ⌖Point {\n    [[intrinsic::x]] ⌖x: I32;\n}\n\n\
+         [[intrinsic::m]]\nfunction ⌖main() ~> I32 { 0 }\n",
+    );
+    insta::assert_snapshot!(session.at_cursors());
+}
+
+#[test]
 fn a_value_known_per_call_is_hovered_as_such_and_the_name_after_a_dependent_path_has_no_target() {
     // Decision 0029-parameter-dependent-paths, §13: the binding initialized by a dependent path
     // call has the type `known per call`; the parameter `T` on the left of `::` answers as

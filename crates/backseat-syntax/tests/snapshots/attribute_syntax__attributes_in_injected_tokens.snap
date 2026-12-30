@@ -1,0 +1,6 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "report_injected(\"[[derive::add_tag]] class Gen { a: I32; } [[b]] function f() ~> I32 { 0 }\")"
+---
+[E0023] attributes on functions are not supported yet @ 1:43 "[[b]]"
+  label: not supported yet

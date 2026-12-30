@@ -96,25 +96,45 @@ fn children(ast: &Ast, node: NodeId) -> Vec<NodeId> {
         NodeId::Module(module) => ast.decls(module).map(NodeId::from).collect(),
         NodeId::Function(id) => {
             let function = ast.function(id).unwrap();
-            vec![
-                function.params().into(),
-                function.return_type().into(),
-                function.body().into(),
-            ]
+            function
+                .attributes()
+                .iter()
+                .map(|&attribute| attribute.into())
+                .chain([
+                    function.params().into(),
+                    function.return_type().into(),
+                    function.body().into(),
+                ])
+                .collect()
         }
         NodeId::ExternFunction(id) => {
             let function = ast.extern_function(id).unwrap();
-            vec![function.params().into(), function.return_type().into()]
+            function
+                .attributes()
+                .iter()
+                .map(|&attribute| attribute.into())
+                .chain([function.params().into(), function.return_type().into()])
+                .collect()
         }
         NodeId::ComptimeBlock(id) => vec![ast.comptime_block(id).unwrap().body().into()],
-        NodeId::Class(id) => ast
-            .class(id)
-            .unwrap()
-            .members()
-            .iter()
-            .map(|&member| member.into())
-            .collect(),
-        NodeId::Field(id) => vec![ast.field(id).unwrap().ty().into()],
+        NodeId::Class(id) => {
+            let class = ast.class(id).unwrap();
+            class
+                .attributes()
+                .iter()
+                .map(|&attribute| attribute.into())
+                .chain(class.members().iter().map(|&member| member.into()))
+                .collect()
+        }
+        NodeId::Field(id) => {
+            let field = ast.field(id).unwrap();
+            field
+                .attributes()
+                .iter()
+                .map(|&attribute| attribute.into())
+                .chain([field.ty().into()])
+                .collect()
+        }
         NodeId::ParamList(id) => ast.params(id).iter().map(|&param| param.into()).collect(),
         NodeId::Param(id) => vec![ast.param(id).unwrap().ty().into()],
         NodeId::TypeExpr(id) => match ast.type_expr(id).unwrap() {
@@ -154,7 +174,7 @@ fn children(ast: &Ast, node: NodeId) -> Vec<NodeId> {
             Expr::IntLiteral(_) | Expr::Name(_) | Expr::Unit | Expr::Error => Vec::new(),
         },
         NodeId::Init(id) => vec![ast.init(id).unwrap().body().into()],
-        NodeId::Import(_) | NodeId::Binding(_) => Vec::new(),
+        NodeId::Import(_) | NodeId::Binding(_) | NodeId::Attribute(_) => Vec::new(),
     }
 }
 

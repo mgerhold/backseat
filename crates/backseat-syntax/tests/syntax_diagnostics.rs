@@ -914,7 +914,10 @@ fn stray_tokens_name_every_declaration() {
     let diagnostic = &diagnostics("42")[0];
     assert_eq!(
         diagnostic.help(),
-        ["a declaration starts with `function`, `unsafe extern function`, `class` or `comptime`"]
+        [
+            "a declaration starts with `function`, `unsafe extern function`, `class`, `comptime` \
+             or an attribute `[[…]]`"
+        ]
     );
     // Stray tokens end at `unsafe` and `extern`, which start declarations.
     assert_single(

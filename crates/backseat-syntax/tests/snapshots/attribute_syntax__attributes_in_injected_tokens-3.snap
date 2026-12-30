@@ -1,0 +1,65 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "render_members(\"[[a]] x: I32; [[b]] function f() ~> I32 { 0 } [[c]]\")"
+---
+ClassBody@0..51
+  Field@0..13
+    Attribute@0..5
+      Punct@0..1 "["
+      Punct@1..2 "["
+      Ident@2..3 "a"
+      Punct@3..4 "]"
+      Punct@4..5 "]"
+    Whitespace@5..6 " "
+    Ident@6..7 "x"
+    Punct@7..8 ":"
+    Whitespace@8..9 " "
+    TypeName@9..12
+      Ident@9..12 "I32"
+    Semicolon@12..13 ";"
+  Whitespace@13..14 " "
+  Function@14..45
+    Attribute@14..19
+      Punct@14..15 "["
+      Punct@15..16 "["
+      Ident@16..17 "b"
+      Punct@17..18 "]"
+      Punct@18..19 "]"
+    Whitespace@19..20 " "
+    FunctionKw@20..28 "function"
+    Whitespace@28..29 " "
+    Ident@29..30 "f"
+    ParameterList@30..32
+      LParen@30..31 "("
+      RParen@31..32 ")"
+    Whitespace@32..33 " "
+    ReturnType@33..39
+      Arrow@33..35 "~>"
+      Whitespace@35..36 " "
+      TypeName@36..39
+        Ident@36..39 "I32"
+    Whitespace@39..40 " "
+    Block@40..45
+      LBrace@40..41 "{"
+      TokenGroup@41..44
+        Whitespace@41..42 " "
+        Literal@42..43
+          IntLiteral@42..43 "0"
+        Whitespace@43..44 " "
+      RBrace@44..45 "}"
+  Whitespace@45..46 " "
+  ErrorNode@46..51
+    Attribute@46..51
+      Punct@46..47 "["
+      Punct@47..48 "["
+      Ident@48..49 "c"
+      Punct@49..50 "]"
+      Punct@50..51 "]"
+--- diagnostics ---
+[E0023] attributes on fields are not supported yet @ 1:1 "[[a]]"
+  label: not supported yet
+[E0023] attributes on static functions are not supported yet @ 1:15 "[[b]]"
+  label: not supported yet
+[E0021] expected a declaration after attributes, found the end of the file @ 1:52 ""
+  label: expected a declaration
+  help: attributes stand before a function, a class, an operator or precedence declaration, a field or a static function

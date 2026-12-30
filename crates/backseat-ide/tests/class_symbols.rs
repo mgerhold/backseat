@@ -129,6 +129,35 @@ fn static_functions_are_function_children_in_member_order() {
 }
 
 #[test]
+fn attributes_are_no_symbols_and_outside_the_symbol_ranges() {
+    // Decision 0036, §17: a declaration's range starts at `export` or at its keyword, also
+    // after attributes, malformed ones included.
+    let text = "/// Doc.
+[[derive::add_tag]]
+[ [b] ]
+export class Point {
+    [[intrinsic::x]] x: I32;
+    [[intrinsic::f]]
+    function make() ~> I32 { 0 }
+}
+[[intrinsic::m]] [[c d]] function main() ~> I32 { 0 }
+[[intrinsic::p]] unsafe extern function putchar(c: I32) ~> I32;
+";
+    let store = open(text);
+    let document = store.document(&id()).unwrap();
+    assert_eq!(
+        outline(document),
+        [
+            "Class Point `export class Point {…` name 3:13-3:18",
+            "  Field x `x: I32;` name 4:21-4:22",
+            "  Function make `function make() ~> I32 { 0 }` name 6:13-6:17",
+            "Function main `function main() ~> I32 { 0 }` name 8:34-8:38",
+            "Function putchar `unsafe extern function putchar(c: I32) ~> I32;` name 9:40-9:47",
+        ]
+    );
+}
+
+#[test]
 fn a_class_without_members_has_no_children() {
     let store = open("class Empty { comptime { } }");
     let document = store.document(&id()).unwrap();

@@ -317,6 +317,25 @@ typed_node!(
     TokenSequence
 );
 
+typed_node!(
+    /// An attribute ([`SyntaxKind::Attribute`], decision 0036, §1, §7):
+    /// `[[derive::add_fields]]`, a child of the declaration or member that
+    /// it stands before.
+    ///
+    /// Its children are the two `[` and the two `]` tokens (each a
+    /// [`SyntaxKind::Punct`] token), the names and `::` tokens of its path,
+    /// the [arguments](AttributeArgs) if any, and the trivia between them. A
+    /// malformed attribute is an error node instead.
+    Attribute
+);
+
+typed_node!(
+    /// The arguments of an attribute ([`SyntaxKind::AttributeArgs`],
+    /// decision 0036, §5): `(`, the unparsed tokens and `)`. They are not
+    /// supported yet.
+    AttributeArgs
+);
+
 /// A member of a class: a [field](Field), a static [function](Function) or
 /// a [compile-time block](ComptimeBlock) (decision 0020, §2).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -637,7 +656,35 @@ impl ProjectDecl {
     }
 }
 
+impl Attribute {
+    /// The names of the path, in written order, e.g. `derive` and
+    /// `add_fields`.
+    pub fn segments(&self) -> impl Iterator<Item = SyntaxToken> + use<> {
+        self.syntax
+            .children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .filter(|token| token.kind() == SyntaxKind::Ident)
+    }
+
+    /// The arguments, if the attribute has any.
+    #[must_use]
+    pub fn arguments(&self) -> Option<AttributeArgs> {
+        child_node(&self.syntax)
+    }
+}
+
+/// The attributes among the children of `node`, in written order.
+fn attributes(node: &SyntaxNode) -> impl Iterator<Item = Attribute> + use<> {
+    node.children().filter_map(Attribute::cast)
+}
+
 impl Class {
+    /// The well-formed attributes before the declaration, in written order,
+    /// also those after `export` (decision 0036, §3).
+    pub fn attributes(&self) -> impl Iterator<Item = Attribute> + use<> {
+        attributes(&self.syntax)
+    }
+
     /// The `export` keyword before the declaration (decision 0025, §8).
     #[must_use]
     pub fn export_kw(&self) -> Option<SyntaxToken> {
@@ -686,6 +733,11 @@ impl ClassBody {
 }
 
 impl Field {
+    /// The well-formed attributes before the field, in written order.
+    pub fn attributes(&self) -> impl Iterator<Item = Attribute> + use<> {
+        attributes(&self.syntax)
+    }
+
     /// The name of the field, an identifier token.
     #[must_use]
     pub fn name(&self) -> Option<SyntaxToken> {
@@ -713,6 +765,11 @@ impl Field {
 }
 
 impl ExternDecl {
+    /// The well-formed attributes before the declaration, in written order.
+    pub fn attributes(&self) -> impl Iterator<Item = Attribute> + use<> {
+        attributes(&self.syntax)
+    }
+
     /// The `export` keyword before the declaration (decision 0025, §8).
     #[must_use]
     pub fn export_kw(&self) -> Option<SyntaxToken> {
@@ -785,6 +842,11 @@ impl ComptimeBlock {
 }
 
 impl Function {
+    /// The well-formed attributes before the function, in written order.
+    pub fn attributes(&self) -> impl Iterator<Item = Attribute> + use<> {
+        attributes(&self.syntax)
+    }
+
     /// The `export` keyword before the declaration (decision 0025, §8).
     #[must_use]
     pub fn export_kw(&self) -> Option<SyntaxToken> {

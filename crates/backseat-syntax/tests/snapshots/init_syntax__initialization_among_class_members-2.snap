@@ -4,4 +4,4 @@ expression: "report_members(\"init { } y: I32;\")"
 ---
 [E0021] expected a member, found `init` @ 1:1 "init"
   label: expected a member
-  help: a member is a field `name: Type;` or a `function`
+  help: a member is a field `name: Type;` or a `function`, optionally after attributes `[[…]]`

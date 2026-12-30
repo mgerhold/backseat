@@ -1,0 +1,28 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "render(\"[[derive::add_tag]]\\ncomptime { }\\n\")"
+---
+SourceFile@0..33
+  ErrorNode@0..19
+    Attribute@0..19
+      Punct@0..1 "["
+      Punct@1..2 "["
+      Ident@2..8 "derive"
+      ColonColon@8..10 "::"
+      Ident@10..17 "add_tag"
+      Punct@17..18 "]"
+      Punct@18..19 "]"
+  Whitespace@19..20 "\n"
+  ComptimeBlock@20..32
+    ComptimeKw@20..28 "comptime"
+    Whitespace@28..29 " "
+    Block@29..32
+      LBrace@29..30 "{"
+      TokenGroup@30..31
+        Whitespace@30..31 " "
+      RBrace@31..32 "}"
+  Whitespace@32..33 "\n"
+--- diagnostics ---
+[E0021] expected a declaration after attributes, found `comptime` @ 2:1 "comptime"
+  label: expected a declaration
+  help: attributes stand before a function, a class, an operator or precedence declaration, a field or a static function

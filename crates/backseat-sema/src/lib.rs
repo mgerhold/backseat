@@ -1924,6 +1924,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod attributes;
 mod bir;
 mod builtins;
 mod chain;

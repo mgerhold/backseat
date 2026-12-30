@@ -1,0 +1,161 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: render(ATTRIBUTED)
+---
+SourceFile@0..278
+  LineComment@0..12 "/// A point."
+  Whitespace@12..13 "\n"
+  Class@13..230
+    Attribute@13..35
+      Punct@13..14 "["
+      Punct@14..15 "["
+      Ident@15..21 "derive"
+      ColonColon@21..23 "::"
+      Ident@23..33 "add_fields"
+      Punct@33..34 "]"
+      Punct@34..35 "]"
+    Whitespace@35..36 "\n"
+    LineComment@36..62 "// Between the attributes."
+    Whitespace@62..63 "\n"
+    Attribute@63..84
+      Punct@63..64 "["
+      Whitespace@64..65 " "
+      Punct@65..66 "["
+      Ident@66..72 "derive"
+      ColonColon@72..74 "::"
+      Ident@74..81 "add_tag"
+      Punct@81..82 "]"
+      Whitespace@82..83 " "
+      Punct@83..84 "]"
+    Whitespace@84..85 "\n"
+    ExportKw@85..91 "export"
+    Whitespace@91..92 " "
+    ClassKw@92..97 "class"
+    Whitespace@97..98 " "
+    Ident@98..103 "Point"
+    Whitespace@103..104 " "
+    ClassBody@104..230
+      LBrace@104..105 "{"
+      Whitespace@105..110 "\n    "
+      Field@110..133
+        Attribute@110..125
+          Punct@110..111 "["
+          Punct@111..112 "["
+          Ident@112..117 "serde"
+          ColonColon@117..119 "::"
+          Ident@119..123 "skip"
+          Punct@123..124 "]"
+          Punct@124..125 "]"
+        Whitespace@125..126 " "
+        Ident@126..127 "x"
+        Punct@127..128 ":"
+        Whitespace@128..129 " "
+        TypeName@129..132
+          Ident@129..132 "I32"
+        Semicolon@132..133 ";"
+      Whitespace@133..138 "\n    "
+      Field@138..171
+        PublicKw@138..144 "public"
+        Whitespace@144..145 " "
+        Attribute@145..150
+          Punct@145..146 "["
+          Punct@146..147 "["
+          Ident@147..148 "a"
+          Punct@148..149 "]"
+          Punct@149..150 "]"
+        Whitespace@150..151 " "
+        ExportKw@151..157 "export"
+        Whitespace@157..158 " "
+        Attribute@158..163
+          Punct@158..159 "["
+          Punct@159..160 "["
+          Ident@160..161 "b"
+          Punct@161..162 "]"
+          Punct@162..163 "]"
+        Whitespace@163..164 " "
+        Ident@164..165 "y"
+        Punct@165..166 ":"
+        Whitespace@166..167 " "
+        TypeName@167..170
+          Ident@167..170 "I32"
+        Semicolon@170..171 ";"
+      Whitespace@171..176 "\n    "
+      Function@176..228
+        Attribute@176..195
+          Punct@176..177 "["
+          Punct@177..178 "["
+          Ident@178..187 "intrinsic"
+          ColonColon@187..189 "::"
+          Ident@189..193 "make"
+          Punct@193..194 "]"
+          Punct@194..195 "]"
+        Whitespace@195..200 "\n    "
+        FunctionKw@200..208 "function"
+        Whitespace@208..209 " "
+        Ident@209..213 "make"
+        ParameterList@213..215
+          LParen@213..214 "("
+          RParen@214..215 ")"
+        Whitespace@215..216 " "
+        ReturnType@216..222
+          Arrow@216..218 "~>"
+          Whitespace@218..219 " "
+          TypeName@219..222
+            Ident@219..222 "I32"
+        Whitespace@222..223 " "
+        Block@223..228
+          LBrace@223..224 "{"
+          TokenGroup@224..227
+            Whitespace@224..225 " "
+            Literal@225..226
+              IntLiteral@225..226 "0"
+            Whitespace@226..227 " "
+          RBrace@227..228 "}"
+      Whitespace@228..229 "\n"
+      RBrace@229..230 "}"
+  Whitespace@230..232 "\n\n"
+  Class@232..277
+    Attribute@232..248
+      Punct@232..233 "["
+      BlockComment@233..240 "/* c */"
+      Punct@240..241 "["
+      Ident@241..246 "outer"
+      Punct@246..247 "]"
+      Punct@247..248 "]"
+    Whitespace@248..249 " "
+    ExportKw@249..255 "export"
+    Whitespace@255..256 " "
+    Attribute@256..265
+      Punct@256..257 "["
+      Punct@257..258 "["
+      Ident@258..263 "inner"
+      Punct@263..264 "]"
+      Punct@264..265 "]"
+    Whitespace@265..266 " "
+    ClassKw@266..271 "class"
+    Whitespace@271..272 " "
+    Ident@272..273 "Q"
+    Whitespace@273..274 " "
+    ClassBody@274..277
+      LBrace@274..275 "{"
+      Whitespace@275..276 " "
+      RBrace@276..277 "}"
+  Whitespace@277..278 "\n"
+--- diagnostics ---
+[E0023] attributes on fields are not supported yet @ 6:5 "[[serde::skip]]"
+  label: not supported yet
+[E0023] access modifiers are not supported yet @ 7:5 "public"
+  label: not supported yet
+  help: members are private by default once classes have instances; remove `public`
+[E0023] attributes on fields are not supported yet @ 7:12 "[[a]]"
+  label: not supported yet
+[E0023] class members cannot be exported @ 7:18 "export"
+  label: not supported yet
+[E0023] attributes on fields are not supported yet @ 7:25 "[[b]]"
+  label: not supported yet
+[E0021] attributes must come before `export` @ 12:25 "[[inner]]"
+  label: after `export`
+  help: move `[[inner]]` before `export`
+  suggestion: move `[[inner]]` before `export`
+    replace "" at 249..249 with "[[inner]] "
+    replace "[[inner]] " at 256..266 with ""

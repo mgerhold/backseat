@@ -188,6 +188,16 @@ pub enum SyntaxKind {
     /// `export` (an error), the `init` keyword and a [`Block`](Self::Block)
     /// whose token group holds the contents of a compile-time block.
     InitBlock,
+    /// An attribute (decision 0036, §1, §7): two `[` tokens, the path (its
+    /// names and `::` tokens), an optional
+    /// [`AttributeArgs`](Self::AttributeArgs) node and two `]` tokens, with
+    /// trivia allowed between them. It is a child of the declaration or
+    /// member that it stands before; a malformed attribute is an
+    /// [`ErrorNode`](Self::ErrorNode) there instead.
+    Attribute,
+    /// The arguments of an attribute (decision 0036, §5): `(`, the
+    /// unparsed tokens up to the matching `)`, and `)`. Not supported yet.
+    AttributeArgs,
     /// Tokens that a parsing stage skipped during error recovery.
     ErrorNode,
 }
@@ -284,13 +294,15 @@ impl SyntaxKind {
             Self::ProjectFile => "ProjectFile",
             Self::ProjectDecl => "ProjectDecl",
             Self::InitBlock => "InitBlock",
+            Self::Attribute => "Attribute",
+            Self::AttributeArgs => "AttributeArgs",
             Self::ErrorNode => "ErrorNode",
         }
     }
 }
 
 /// All kinds in declaration order, i.e. indexed by their raw value.
-const ALL: [SyntaxKind; 64] = [
+const ALL: [SyntaxKind; 66] = [
     SyntaxKind::Whitespace,
     SyntaxKind::LineComment,
     SyntaxKind::BlockComment,
@@ -354,6 +366,8 @@ const ALL: [SyntaxKind; 64] = [
     SyntaxKind::ProjectFile,
     SyntaxKind::ProjectDecl,
     SyntaxKind::InitBlock,
+    SyntaxKind::Attribute,
+    SyntaxKind::AttributeArgs,
     SyntaxKind::ErrorNode,
 ];
 
@@ -386,7 +400,7 @@ mod tests {
         for kind in ALL {
             assert_eq!(SyntaxKind::from_raw(u16::from(kind)), Some(kind));
         }
-        assert_eq!(SyntaxKind::from_raw(64), None);
+        assert_eq!(SyntaxKind::from_raw(66), None);
         assert_eq!(SyntaxKind::from_raw(u16::MAX), None);
     }
 
@@ -427,6 +441,8 @@ mod tests {
                 SyntaxKind::ProjectFile,
                 SyntaxKind::ProjectDecl,
                 SyntaxKind::InitBlock,
+                SyntaxKind::Attribute,
+                SyntaxKind::AttributeArgs,
                 SyntaxKind::ErrorNode,
             ]
         );
