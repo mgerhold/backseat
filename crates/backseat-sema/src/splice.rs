@@ -9,7 +9,7 @@
 //!    stands;
 //! 2. takes the literal's tokens in order, trivia included, a marked path
 //!    `#helper` as one bound token that carries its referent (decision
-//!    0035-hygiene-bound-names, §5), and replaces
+//!    0035-hygiene-bound-names, §6), and replaces
 //!    each of its splices, from `$(` to the matching `)`, by the tokens of
 //!    its value (§6): an `I32` of 0 or more is one integer token in
 //!    decimal, a token sequence its tokens, a named type one identifier

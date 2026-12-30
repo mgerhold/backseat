@@ -258,7 +258,7 @@ fn a_value_known_per_call_is_hovered_as_such_and_the_name_after_a_dependent_path
 
 #[test]
 fn the_names_of_marked_paths_are_hovered_and_lead_to_their_definitions() {
-    // Decision 0035-hygiene-bound-names, §8: each name of a marked path answers for what it
+    // Decision 0035-hygiene-bound-names, §9: each name of a marked path answers for what it
     // names, also in a path that cannot be bound (`E0086`, a marker on something that cannot
     // be bound); a plain name in the literal and an undeclared marked name answer nothing.
     let mut session = Session::project(&[

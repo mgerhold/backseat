@@ -158,14 +158,18 @@
 //!   §13). Keywords, literals, punctuation, unresolved names, the name after
 //!   the `::` of a dependent path (`Make` in `T::Make()`, whose function is
 //!   only known per call) and every position inside a token-sequence
-//!   literal have no hover.
+//!   literal have no hover, except the names of a marked path `#helper`,
+//!   `#shapes::Point` (decision 0035-hygiene-bound-names, §9), each of
+//!   which is hovered as the same name written outside the literal at that
+//!   position, also when the path cannot be bound (`E0086`, a marker on
+//!   something that cannot be bound); an unresolved one has no hover.
 //! - **Go-to-definition** ([`Query::Definition`], [`Location`], §9): one
 //!   location or none: the name of a written declaration, member, parameter
 //!   or binding; for an injected one its name's tokens in the literal, the
 //!   splice that produced the name, or else the `inject` call; the start of
 //!   a module's file. Built-in names, modules without a file, the name
 //!   after the `::` of a dependent path and positions inside literals have
-//!   none.
+//!   none, except the names of a marked path, which lead to what they name.
 //! - **Quick fixes** ([`Query::QuickFixes`], [`QuickFix`], §10): the
 //!   suggestions of the diagnostics of the last analysis whose primary
 //!   label lies in the document and intersects a byte range, one

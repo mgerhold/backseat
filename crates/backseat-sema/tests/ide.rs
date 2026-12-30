@@ -489,7 +489,7 @@ fn every_intrinsic_has_a_signature() {
 fn the_names_of_marked_paths_answer_for_what_they_name() {
     // A bound function, each name of a path to a static function, a parameter that cannot be
     // bound (`E0086`, a marker on something that cannot be bound), a plain name inside the
-    // literal, which has no answer, and an undeclared name (decision 0035 §8).
+    // literal, which has no answer, and an undeclared name (decision 0035 §9).
     let program = Program::single(
         "class Point {\n    function make() ~> I32 { 1 }\n}\n\n\
          function helper() ~> I32 { 2 }\n\n\

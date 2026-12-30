@@ -579,7 +579,7 @@
 //! paths or anonymous classes, and the splices of token-sequence literals
 //! according to the expression grammar of decision 0005, §8, as amended by
 //! decisions 0009, §3, 0013, §1, 0016, §1, 0017, Grammar, 0020, Grammar,
-//! 0021, Grammar, and 0022, §2:
+//! 0021, Grammar, 0022, §2, and 0035, Grammar:
 //!
 //! ```text
 //! body_contents   = { statement } , [ expression ] ;  (* a function body *)
@@ -592,9 +592,11 @@
 //! comptime_expr  = "comptime" , expression ;
 //! unsafe_block   = "unsafe" , "{" , unsafe_contents , "}" ;
 //! postfix_expr   = primary , { call_suffix | path_suffix } ;
-//! primary        = INT | IDENT | "unit" | token_sequence | class_expr ;
-//! token_sequence = "`{" , { token | splice } , "}`" ;  (* tokens unparsed *)
+//! primary        = INT | IDENT | BOUND_NAME | "unit" | token_sequence | class_expr ;
+//! token_sequence = "`{" , { token | splice | marked_path | token_sequence } , "}`" ;
+//!                                                  (* tokens unparsed *)
 //! splice         = "$(" , expression , ")" ;
+//! marked_path    = "#" , IDENT , { "::" , IDENT } ;  (* no trivia after "#" *)
 //! class_expr     = "class" , class_body ;         (* member rules *)
 //! call_suffix    = "(" , [ arguments ] , ")" ;
 //! path_suffix    = "::" , IDENT ;
@@ -622,7 +624,10 @@
 //! splices, each of which is parsed as one expression in the context of the
 //! literal (decision 0021, §4). A splice belongs to the innermost literal
 //! that contains it, so the splices of a nested literal stay tokens of the
-//! outer literal. The body of an anonymous class is parsed with the member
+//! outer literal. So does a marked path (decision 0035, §2), the only other
+//! node of a literal's contents. `BOUND_NAME` occurs only in generated code
+//! (see [Text-matched positions and the
+//! marker](#text-matched-positions-and-the-marker)). The body of an anonymous class is parsed with the member
 //! rules of the structural parser, and the bodies of its members as any
 //! other bodies, each in a context of its own. A `::` follows a name, a
 //! call or another path; `comptime` applies to the whole path to its right,
@@ -1051,11 +1056,39 @@
 //! inside a token sequence", with the help ``a bound name `#name` is only
 //! allowed inside a token-sequence literal``, wherever the structural
 //! parser or the expression stage reports the token found, as for `$(`.
-//! Inside a literal, also a nested one, the expression stage reports it
-//! when it takes the literal's contents: ``bound names are not supported
-//! yet`` (`E0023`), labeled on `#`, until bound names follow (decision
-//! 0035, §13; task 6 of decision 0031, §20). As every problem of a body, it
-//! is only reported if it is the body's first.
+//!
+//! Inside a literal's contents, the expression stage groups `#` and the
+//! path that directly follows it, `#helper` or `#shapes :: Point`, into a
+//! [`SyntaxKind::MarkedPath`] node of the innermost literal (decision 0035,
+//! §2); trivia is allowed between the segments, not after `#`. A marked
+//! path inside a nested literal belongs to the nested literal: its tokens
+//! are taken raw and parsed when the nested literal's code is. The errors
+//! of a marked path are reported as the literal's contents are taken; as
+//! every problem of a body, only if it is the body's first:
+//!
+//! - trivia after `#`: ``unexpected whitespace after `#` ``
+//!   (``unexpected comment after `#` ``, `E0021`), labeled "no whitespace
+//!   allowed here" (``no comment allowed here``) on the trivia, with the
+//!   help ``write the name directly after `#` ``;
+//! - a token after `#` that is no name, also a keyword such as `unit`:
+//!   ``expected a name after `#`, found `(` `` (`E0021`), labeled
+//!   "expected a name" on that token, and at the end of the literal on `#`,
+//!   "expected a name after it";
+//! - an operator run after `#`: ``binding an operator is not supported
+//!   yet`` (`E0023`), labeled on `#` and the run.
+//!
+//! In the formatter's mode ([`parse_with_splices`]), a marked path is one
+//! unit wherever a name or a type name refers to something: an atom of an
+//! expression or a type position.
+//!
+//! Generated code holds **bound names** instead (decision 0035, §6): one
+//! [`SyntaxKind::BoundName`] token per marked path, with the text `#helper`,
+//! which semantic analysis creates and [`parse_with_origins`] parses. A
+//! bound name stands where a name or type name refers to something
+//! ([`NameRef`](cst::NameRef), [`TypeName`](cst::TypeName)); where a name is
+//! declared, in an import path and after `::`, it is ``expected a name,
+//! found the bound name `#helper` `` (`E0021`). The lexer never produces
+//! one.
 //!
 //! # Diagnostic codes
 //!
@@ -1073,9 +1106,9 @@
 //! | `E0018` | Byte order mark | "byte order mark is not allowed" |
 //! | `E0019` | Bidirectional formatting character in a comment | "bidirectional formatting character … in a comment" |
 //! | `E0020` | Identifier not in Unicode Normalization Form C | "identifier … is not in Unicode Normalization Form C" |
-//! | `E0021` | Unexpected token | "expected …, found …" (structural parser and expression stage, including stray top-level tokens, a malformed parameter list or `comptime let`, a top-level `comptime` without `{`, a body after an extern header, a missing body, `unsafe` without `{` or `extern`, an empty statement, a class without a name, a token that cannot start a member, a malformed field or field initializer, `x::I32` in a parameter, an unclosed argument group of a type position, a `::` without a name, `class` without `{`, an empty splice, a malformed import path, `export` without a declaration or after `unsafe`, a missing project name or `;` in `project.bs`, `init` without `{` and `init` among the members of a class; a longer run where `=`, `:` or the glob `*` is matched by its text, with the help "add a space: …"), "unexpected `` }` ``", "unexpected `::`", "unexpected `$(`", "unexpected `#`" (the marker outside a token-sequence literal), "classes are only declared at the top level", "imports must come before the declarations of a file", "an initialization must come directly after the imports" |
+//! | `E0021` | Unexpected token | "expected …, found …" (structural parser and expression stage, including stray top-level tokens, a malformed parameter list or `comptime let`, a top-level `comptime` without `{`, a body after an extern header, a missing body, `unsafe` without `{` or `extern`, an empty statement, a class without a name, a token that cannot start a member, a malformed field or field initializer, `x::I32` in a parameter, an unclosed argument group of a type position, a `::` without a name, `class` without `{`, an empty splice, a malformed import path, `export` without a declaration or after `unsafe`, a missing project name or `;` in `project.bs`, `init` without `{` and `init` among the members of a class; a longer run where `=`, `:` or the glob `*` is matched by its text, with the help "add a space: …"), "unexpected `` }` ``", "unexpected `::`", "unexpected `$(`", "unexpected `#`" (the marker outside a token-sequence literal), "unexpected whitespace after `#`", "unexpected comment after `#`", "expected a name after `#`, found …" (a marked path in a token-sequence literal), "expected a name, found the bound name …" (a bound name of generated code where a name is declared), "classes are only declared at the top level", "imports must come before the declarations of a file", "an initialization must come directly after the imports" |
 //! | `E0022` | Unclosed delimiter | "unclosed `{`" (also of a class), "unclosed token sequence", "unclosed `$(`" |
-//! | `E0023` | Syntax not supported yet | "unsafe functions are not supported yet", "ABI names are not supported yet", "access modifiers are not supported yet", "extern declarations in classes are not supported yet", "nested classes are not supported yet", "compile-time blocks in anonymous classes are not supported yet", "bindings are not supported in unsafe blocks yet", "parenthesized expressions are not supported yet", "nested blocks are not supported yet", "runtime `let` bindings are not supported yet", "bindings are not supported in compile-time blocks yet", "compile-time blocks in function bodies are not supported yet", "integer literal suffixes are not supported", "glob imports are not supported yet", "import aliases are not supported yet", "import groups are not supported yet", "re-exports are not supported yet", "imports in injected code are not supported yet", "exporting compile-time blocks is not supported yet", "class members cannot be exported", "injected declarations cannot be exported", "initializations cannot be exported", "injecting initializations is not supported yet", "bound names are not supported yet" (the marker `#` in a token-sequence literal, until bound names follow) |
+//! | `E0023` | Syntax not supported yet | "unsafe functions are not supported yet", "ABI names are not supported yet", "access modifiers are not supported yet", "extern declarations in classes are not supported yet", "nested classes are not supported yet", "compile-time blocks in anonymous classes are not supported yet", "bindings are not supported in unsafe blocks yet", "parenthesized expressions are not supported yet", "nested blocks are not supported yet", "runtime `let` bindings are not supported yet", "bindings are not supported in compile-time blocks yet", "compile-time blocks in function bodies are not supported yet", "integer literal suffixes are not supported", "glob imports are not supported yet", "import aliases are not supported yet", "import groups are not supported yet", "re-exports are not supported yet", "imports in injected code are not supported yet", "exporting compile-time blocks is not supported yet", "class members cannot be exported", "injected declarations cannot be exported", "initializations cannot be exported", "injecting initializations is not supported yet", "binding an operator is not supported yet" (`#` before an operator run in a token-sequence literal) |
 //! | `E0024` | Operator not in the operator environment | "unsupported operator …" (naming the whole run, e.g. `` `<>` ``) |
 //! | `E0025` | Expression nested too deeply | "expression is nested too deeply" |
 //! | `E0037` | `comptime` inside a compile-time context (also a type position or a splice in one) | "nested `comptime` is not allowed" |

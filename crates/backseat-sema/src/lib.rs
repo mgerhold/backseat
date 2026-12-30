@@ -163,8 +163,10 @@
 //!   body, a compile-time block or an initialization, a type name, the name
 //!   after `::` of a path, or a segment of an import. Keywords, literals and
 //!   punctuation are no names, and neither is anything inside a
-//!   token-sequence literal, its splices included (owner D11), nor injected
-//!   code, which has no text of its own.
+//!   token-sequence literal, its splices included (owner D11), except the
+//!   names of its marked paths, each segment on its own
+//!   ([`NameNode::MarkedSegment`], decision 0035-hygiene-bound-names, §9),
+//!   nor injected code, which has no text of its own.
 //! - **Definitions** ([`Database::symbol_of`], [`Symbol`]): what a name
 //!   denotes, as the analysis resolved it: a declaration (through an import,
 //!   the exporting module's), a static function named by a path, the module
@@ -172,7 +174,10 @@
 //!   built-in type or intrinsic. Names in an initialization resolve as its
 //!   checks resolve them. An unresolved or erroneous name, the import of a
 //!   class member and the name after `::` of a path whose left side is known
-//!   only per call denote nothing.
+//!   only per call denote nothing. A name of a marked path denotes what it
+//!   names as the check of the literal's body resolved it, also a
+//!   parameter, binding or module that cannot be bound (`E0086`, a marker
+//!   on something that cannot be bound); an unresolved one denotes nothing.
 //! - **Modules** ([`Database::symbol_module`], [`Database::module_file`]):
 //!   the module of a declaration (for injected code the module it was
 //!   inserted into; none in a single file) and the file of a module (none for
@@ -909,7 +914,9 @@
 //!   `I32` becomes one decimal integer literal token, a type its name as an
 //!   identifier, and a token sequence its tokens, which keep their origins.
 //!   A negative `I32` is refused (`E0057` at evaluation, which fails the
-//!   evaluation; a block rolls back). The created sequence gets a handle of
+//!   evaluation; a block rolls back), with the help ``splicing a negative
+//!   value is not supported yet``. A marked path of the literal is one bound
+//!   token (see [Hygiene](#hygiene)). The created sequence gets a handle of
 //!   its own, which never collides with that of a literal; the table of
 //!   created sequences lives as long as the input revision, so a block's
 //!   injections and the analysis that uses them resolve the same handles.
@@ -926,6 +933,47 @@
 //!   [`Provenance::splice`](backseat_ast::Provenance::splice) per node, so a
 //!   later check can tell whether a name was spliced; a diagnostic at a
 //!   taken-over token gets the injection labels of the `inject` call.
+//!
+//! # Hygiene
+//!
+//! A marked path `#helper`, `#shapes::Point` in a token-sequence literal
+//! (decision 0035-hygiene-bound-names) binds a name where the literal is
+//! written:
+//!
+//! - **Resolution** (§3, §4, §5): the marked paths of a literal are resolved
+//!   when the body that holds the literal is checked, by the rules of the
+//!   same name or path written at the literal's position: bindings and
+//!   parameters, the module's declarations and imports, the built-in scope,
+//!   `Self` in a named class, module-qualified paths and the static
+//!   functions of a class. A name that is not found is `E0005` (an
+//!   undeclared name), never `E0006`, also if the literal never runs; a path
+//!   into another module is checked like a written one (`E0066`, `E0067`,
+//!   `E0068`). Functions, extern functions, static functions, classes and
+//!   built-in names can be bound; a parameter, a compile-time binding (also
+//!   on the left of a dependent path) and a module are `E0086` (a marker on
+//!   something that cannot be bound), and `#Self` of an anonymous class is
+//!   `E0023` (not supported yet). Resolving a marked path records the same
+//!   dependency keys as the written name (§10).
+//! - **Bound tokens** (§6): a sequence's token of a marked path is one
+//!   bound token that carries its referent, with the text `#helper` and its
+//!   origin, the marked path in the literal. A literal without splices stays
+//!   a constant; a literal with splices, `inject` and a later splice of the
+//!   sequence keep the bound token unchanged. A marked path in a nested
+//!   literal belongs to the nested literal.
+//! - **At the insertion site** (§5, §6): the injected code is parsed with
+//!   the bound token as a [`SyntaxKind::BoundName`](backseat_syntax::SyntaxKind::BoundName),
+//!   which lowering records with its referent; a name or type name that is
+//!   a bound name denotes its referent without a lookup, so no declaration
+//!   of the insertion site shadows it, and neither `export` nor imports are
+//!   checked again. The other checks apply, labeled at the bound token's
+//!   origin: `E0007`, `E0008`, `E0048`, `E0050`, `E0051` and the type
+//!   errors; a text-reading intrinsic (`read_env`) sees no identifier
+//!   (`E0047`). Semantic messages name the referent, by its path in a
+//!   diagnostic about another module (§7).
+//! - **Unresolved names in injected code** (§11): a plain name of code
+//!   injected from a literal of another module that is not found gets the
+//!   help ``bind it where the literal is written: `#helper` `` whenever a
+//!   marker at the literal's top level could bind it.
 //!
 //! # Type values
 //!
@@ -1444,7 +1492,7 @@
 //! | --- | --- | --- | --- |
 //! | `E0045` | A read without the capability | ``reading the environment variable `PORT` at compile time is not permitted`` (note: ``capabilities are granted through the execution policy of the driver API; the command line grants none``; help: ``grant `Capability::ReadEnv("PORT")` to read `PORT` ``); with the input [`Frontend::LanguageServer`] (decision 0028-ide-semantic-services, §7) the note ``the language server grants no capabilities`` and no help | ``needs the capability `ReadEnv(PORT)` `` |
 //! | `E0046` | A variable that is not set, or whose value is not valid Unicode or not an `I32` | ``environment variable `PORT` is not set``, ``the value of the environment variable `PORT` is not valid Unicode``, ``the value of the environment variable `PORT` is not an `I32` `` (help: ``set `PORT` to a decimal integer from -2147483648 to 2147483647``) | "read at compile time here" |
-//! | `E0047` | An argument that is not a single identifier | ``the argument of `read_env` is not a single identifier`` (help: ``write the name as the only token: `read_env(`{ PORT }`)` ``) | "expected one identifier, the variable's name" |
+//! | `E0047` | An argument that is not a single identifier, also a bound name | ``the argument of `read_env` is not a single identifier`` (help: ``write the name as the only token: `read_env(`{ PORT }`)` ``) | "expected one identifier, the variable's name" |
 //!
 //! Injection reports (see [Injection](#injection)); every diagnostic of a
 //! refused `inject` call has the injection labels: "these tokens are
@@ -1486,7 +1534,20 @@
 //! | `E0074` | A handler whose signature is not `(T: Type) ~> Unit`, once per registration statement, after construction | ``function `main` cannot be a hook handler: its signature is `() ~> I32`, not `(T: Type) ~> Unit` `` | the argument: ``expected `(T: Type) ~> Unit` `` | the function's name: "declared here" |
 //! | any | A hook run that fails (a budget, the nesting limit, a capability, a refused injection) | the failure's message | the class's name: ``this class is complete here; the hook `add_tag` runs for it`` | the argument: "registered here"; the failure's own labels; the call-stack labels |
 //! | `E0059` | A static function that a hook registered too late would have injected | ``no static function `fields` in class `Before` `` | the name after `::` | the argument: ``registered after `Before` was complete``; note ``hooks apply only to classes completed after their registration: `Before` was complete before `add_fields` was registered``; help ``register it in `init` `` if an `init` could name the handler |
-//! | `E0005`, `E0006` | A name not found in code that a hook injected from a literal of another module | as for any name | the name's tokens | "injected here", ``injected by this hook into `Point` ``; note ``these tokens come from module `derive`; injected code is resolved in module `shapes`, where it is inserted``; help ``name it by its path: `derive::helper` `` if that module exports the name |
+//! | `E0005`, `E0006` | A name not found in code that a hook injected from a literal of another module | as for any name | the name's tokens | "injected here", ``injected by this hook into `Point` ``; note ``these tokens come from module `derive`; injected code is resolved in module `shapes`, where it is inserted``; help ``bind it where the literal is written: `#helper` `` if a marker at the literal's top level could bind the name (a declaration of that module, exported or not, an import or a built-in name; decision 0035-hygiene-bound-names, §11) |
+//!
+//! Hygiene reports (see [Hygiene](#hygiene)), when the body that holds the
+//! literal is checked, also if the literal never runs:
+//!
+//! | Code | Problem | Message | Primary label | Secondary labels, notes, help |
+//! | --- | --- | --- | --- | --- |
+//! | `E0086` | A marked parameter or compile-time binding, also on the left of a dependent path | ``the parameter `T` cannot be bound``, ``the compile-time binding `k` cannot be bound`` | the marked path: "cannot be bound" | "declared here" on its name; note ``a parameter has no meaning where the code is inserted``; help ``insert its value with `$(T)` `` |
+//! | `E0086` | A marked module | ``the module `shapes` cannot be bound`` | the marked path: "a module" | note ``only functions, classes and intrinsics can be bound`` |
+//! | `E0005` | A marked name that is not found | ``cannot find `helpr` in this file`` (with the import help and the notes of a written name) | the marked path: "not declared" | |
+//! | `E0059` | A marked path to a field or to no static function | as for a written path | the name after `::` | |
+//! | `E0007` | A marked path on a function or an intrinsic | as for a written path | the name on the left of `::` | |
+//! | `E0066`, `E0067`, `E0068` | A marked path into another module | as for a written path | as for a written path | as for a written path |
+//! | `E0023` | `#Self` in an anonymous class expression | ``binding `Self` of an anonymous class is not supported yet`` | the marked path: "not supported yet" | |
 //!
 //! Messages quote literals and expressions with their source text, as
 //! written; if a span does not lie within the source text (an AST that was

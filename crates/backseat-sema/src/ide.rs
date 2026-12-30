@@ -50,7 +50,7 @@ pub enum NameNode {
     /// The segment of an import with the index, counted from 0.
     ImportSegment(ImportId, usize),
     /// A name of a marked path `#a::b` in a token-sequence literal (decision
-    /// 0035-hygiene-bound-names, §8): the literal, the index of the marked path in it and the
+    /// 0035-hygiene-bound-names, §9): the literal, the index of the marked path in it and the
     /// index of the name in the path, each counted from 0.
     MarkedSegment(ExprId, usize, usize),
 }
@@ -669,7 +669,7 @@ impl Database {
 
     /// What the name with the index `segment` of the marked path with the index `marked` of the
     /// literal `literal` names, as the check of its body resolved it (decision
-    /// 0035-hygiene-bound-names, §8): also for a path that cannot be bound (`E0086`), what it
+    /// 0035-hygiene-bound-names, §9): also for a path that cannot be bound (`E0086`), what it
     /// names; nothing for a name that names nothing.
     fn marked_symbol(&self, literal: ExprId, marked: usize, segment: usize) -> Option<Symbol> {
         let resolution = self.body_scopes().marked(literal, marked)?;
@@ -977,7 +977,7 @@ impl<'db> Names<'db> {
 
     /// Records the names of the expression `id` and schedules its children; of a token-sequence
     /// literal only the names of its marked paths (owner D11; decision
-    /// 0035-hygiene-bound-names, §8).
+    /// 0035-hygiene-bound-names, §9).
     fn expr(&mut self, id: ExprId) {
         let ast = self.db.program_now();
         if !self.written(id) {
