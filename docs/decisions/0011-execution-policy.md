@@ -29,6 +29,8 @@ Amended 2026-12-25 (by [decision 0025](0025-modules-imports-and-the-scheduler.md
 
 Amended 2026-12-27 (by [decision 0026](0026-initialization-hooks-and-edit-ownership.md), [#377](https://github.com/mgerhold/backseat/issues/377), *accepted* 2026-12-27): each hook run starts with fresh budgets and counts as one level of the nesting limit, like a block's run ([§1](#1-budgets); [decision 0026 §7](0026-initialization-hooks-and-edit-ownership.md#7-hook-runs)). The other rules of this record stay valid.
 
+Amended 2026-12-29 (by [decision 0034](0034-transformers-and-expansion.md), [#481](https://github.com/mgerhold/backseat/issues/481), *accepted* 2026-12-29): a transformer run of Milestone 4 is an evaluation with a call-depth limit of its own; **all runs of one outermost operator use share one step budget**, so an expansion whose output doubles ends with `E0042` (the step budget exceeded); expansions nest at most 256 levels, beyond which `E0025` (an expression nested too deeply) is reported at the outermost use; a run that starts during another evaluation counts as one level of the nesting limit (`E0044`) ([§1](#1-budgets), [§6](#6-diagnostics); [decision 0034 §5](0034-transformers-and-expansion.md#5-transformer-runs), [decision 0034 §6](0034-transformers-and-expansion.md#6-limits)). The other rules of this record stay valid.
+
 ## Context
 
 [Roadmap §4](../architecture/roadmap.md#4-milestone-2--compile-time-execution) asks for a minimal execution policy, instruction and call-depth budgets, and cancellation hooks suitable for IDE use. One of its acceptance criteria is that nonterminating evaluation is bounded by the configured budget and reports a recoverable diagnostic.
