@@ -48,4 +48,5 @@
   - [0031 — Milestone 4 plan](decisions/0031-milestone-4-plan.md)
   - [0032 — Operator syntax](decisions/0032-operator-syntax.md)
   - [0033 — The core library and the prelude](decisions/0033-core-library-and-prelude.md)
+  - [0035 — Hygiene: bound names](decisions/0035-hygiene-bound-names.md)
   - [0036 — Attributes](decisions/0036-attributes.md)

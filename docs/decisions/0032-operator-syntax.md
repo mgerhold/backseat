@@ -18,6 +18,8 @@ This record amends [decision 0005](0005-milestone-1-grammar.md) (§4 keywords, �
 
 Amended 2026-12-29 (by [decision 0033](0033-core-library-and-prelude.md), [#478](https://github.com/mgerhold/backseat/issues/478), *accepted* 2026-12-29): operators are imported with `import path::operator <symbol>;`, so the examples' `import digits::<>;` reads `import digits::operator <>;` ([Examples](#examples)); the import helps of `E0024` and `E0077` and the operator sets that [§3](#3-runs-that-are-no-active-operator), [§6](#6-precedence-group-declarations) and [§13](#13-the-operator-environment) leave to record 0033 are decided there ([decision 0033 §10](0033-core-library-and-prelude.md#10-operator-imports), [decision 0033 §11](0033-core-library-and-prelude.md#11-operator-sets)).
 
+Amended 2026-12-29 (by [decision 0035](0035-hygiene-bound-names.md), [#482](https://github.com/mgerhold/backseat/issues/482), *accepted* 2026-12-29): the reserved `#` of [§1](#1-symbol-characters-and-runs) is the hygiene marker, followed directly by a name or path inside a token-sequence literal (`E0021` otherwise, `E0023` before a run); a negative value is spliced as a prefix `-` inside an invisible group ([§16](#16-negative-integers); [decision 0035 §2](0035-hygiene-bound-names.md#2-what-follows-the-marker), [decision 0035 §12](0035-hygiene-bound-names.md#12-splicing)).
+
 ## Context
 
 Decision 0031 plans Milestone 4 and leaves to this record ([§19](0031-milestone-4-plan.md#19-topic-records), item 1):
@@ -234,7 +236,7 @@ Because every reduction compares the two operators whose order decides the tree,
 
 - **No negative literals** (owner Q10): `-` is always the prefix operator. `-2147483648` is the prefix `-` applied to `2147483648`, which is `E0009` (an integer literal out of range for `I32`), labeled on `2147483648`.
 - **The smallest `I32`** (owner Q10) is written `-2147483647 - 1`. This is documented in the language reference of `core` (record 0033) and in the help of `E0009` (proposed): when the out-of-range literal is the written operand of a prefix `-`, the help is ``the smallest `I32` is written `-2147483647 - 1` ``.
-- **Splicing a negative value** (`E0057`) stays record 0035's question (0031 §19, item 4).
+- **Splicing a negative value** (`E0057`) stays record 0035's question (0031 §19, item 4). *Decided 2026-12-29 by [decision 0035 §12](0035-hygiene-bound-names.md#12-splicing) (accepted 2026-12-29):* a prefix `-` and the digits inside an invisible group, with task 7.
 
 ### 17. Formatting
 
