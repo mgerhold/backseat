@@ -58,9 +58,11 @@ pub(crate) fn parse_program(
 }
 
 /// Parses the single source file `file` with the text `text` through the
-/// three stages (decision 0033, §11): its operator set comes from its own
-/// declarations (and, once `core` is mounted, the prelude). Returns the
-/// parse and its diagnostics, the builder's included.
+/// three stages (decision 0033, §11).
+///
+/// Its operator set comes from its own declarations (and, once `core` is
+/// mounted, the prelude). Returns the parse and its diagnostics, the
+/// builder's included.
 ///
 /// # Errors
 ///
@@ -71,15 +73,13 @@ pub fn parse_single_file(
     text: &str,
 ) -> Result<(Parse, Diagnostics), TextTooLargeError> {
     let mut parsed = parse_program(&[(ModulePath::empty(), file, text)], Mode::SingleFile)?;
-    match parsed.pop() {
-        Some(parsed) => Ok(parsed),
-        // One module in, one module out.
-        None => {
-            let parse = backseat_syntax::parse(file, text)?;
-            let diagnostics = parse.diagnostics().clone();
-            Ok((parse, diagnostics))
-        }
+    if let Some(parsed) = parsed.pop() {
+        return Ok(parsed);
     }
+    // Not reached: one module in, one module out.
+    let parse = backseat_syntax::parse(file, text)?;
+    let diagnostics = parse.diagnostics().clone();
+    Ok((parse, diagnostics))
 }
 
 /// The diagnostics `parse` and `builder`, merged by the start of their

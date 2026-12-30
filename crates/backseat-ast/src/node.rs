@@ -211,7 +211,9 @@ impl Import {
 }
 
 /// An operator declaration, `export infix operator <> (Joining, left) =
-/// join;` (decision 0032, §5), as written. The operator-set builder of
+/// join;` (decision 0032, §5), as written.
+///
+/// The operator-set builder of
 /// `backseat-library` checks it and builds the operator sets from the
 /// stage-1 parse; the AST keeps it for the dumps and for later tasks.
 #[derive(Clone, PartialEq, Eq, Debug)]

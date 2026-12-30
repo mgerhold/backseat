@@ -6,6 +6,8 @@
 //! `backseat-library`, whose diagnostics are not part of these tests.
 #![cfg(test)]
 
+use std::fmt::Write as _;
+
 use backseat_base::{ModulePath, SourceMap};
 use backseat_sema::{Database, Project, ProjectModule};
 
@@ -73,14 +75,16 @@ fn render(sources: &SourceMap, db: &Database) -> Vec<String> {
                 diagnostic.message()
             );
             for secondary in diagnostic.secondary_labels() {
-                line.push_str(&format!(
+                write!(
+                    line,
                     " [{} {}]",
                     place(secondary.span()),
                     secondary.message()
-                ));
+                )
+                .unwrap();
             }
             for help in diagnostic.help() {
-                line.push_str(&format!(" (help: {help})"));
+                write!(line, " (help: {help})").unwrap();
             }
             line
         })

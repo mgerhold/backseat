@@ -72,3 +72,24 @@ fn formatting_is_idempotent() {
     assert_eq!(once.text(), text);
     assert_eq!(format(once.text()).text(), text);
 }
+
+#[test]
+fn every_case_satisfies_the_guarantees() {
+    for (name, input, expected) in CASES {
+        assert_eq!(&assert_guarantees(input), expected, "case {name}");
+        assert_eq!(
+            &assert_guarantees(expected),
+            expected,
+            "case {name} (expected output)"
+        );
+    }
+}
+
+#[test]
+fn every_prefix_of_every_case_satisfies_the_guarantees() {
+    for (_, input, _) in CASES {
+        for (end, _) in input.char_indices() {
+            assert_guarantees(input.get(..end).unwrap());
+        }
+    }
+}

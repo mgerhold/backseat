@@ -227,6 +227,14 @@ enum Node<'ast> {
     /// The hook run with the index in the [hook runs](Dump::hooks) of the
     /// class, written as the label and the text of the run.
     HookRun(ClassId, usize),
+    /// A node of the grammar declarations (decisions 0032 and 0033).
+    Grammar(Grammar<'ast>),
+}
+
+/// A node of the grammar declarations in the dump (decisions 0032 and
+/// 0033).
+#[derive(Clone, Copy)]
+enum Grammar<'ast> {
     /// The prelude directive of a module (decision 0033, §8), written as
     /// its value, `true` or `false`.
     Prelude(&'ast PreludeDirective),
@@ -236,7 +244,7 @@ enum Node<'ast> {
     Precedence(PrecedenceId),
     /// A name or path of an operator or precedence declaration, written as
     /// `path` with its text, without an ID.
-    GroupPath(&'ast [Ident]),
+    Path(&'ast [Ident]),
     /// A word of a declaration, written as its text, without an ID or a
     /// span: the associativity of an operator.
     Word(&'ast Ident),
@@ -295,7 +303,7 @@ impl<'ast> Dump<'ast> {
         let prelude = ast.prelude(module).map(|directive| Pending {
             depth: 1,
             label: "prelude",
-            node: Node::Prelude(directive),
+            node: Node::Grammar(Grammar::Prelude(directive)),
         });
         // The operator and precedence declarations, interleaved with the
         // other declarations by their position in the file.
@@ -312,7 +320,7 @@ impl<'ast> Dump<'ast> {
                     Pending {
                         depth: 1,
                         label: "operator",
-                        node: Node::Operator(id),
+                        node: Node::Grammar(Grammar::Operator(id)),
                     },
                 )
             })
@@ -322,7 +330,7 @@ impl<'ast> Dump<'ast> {
                     Pending {
                         depth: 1,
                         label: "precedence",
-                        node: Node::Precedence(id),
+                        node: Node::Grammar(Grammar::Precedence(id)),
                     },
                 )
             }))
@@ -400,11 +408,7 @@ impl<'ast> Dump<'ast> {
                 | Node::Binding(_)
                 | Node::Token(_)
                 | Node::HookRun(..)
-                | Node::Prelude(_)
-                | Node::Operator(_)
-                | Node::Precedence(_)
-                | Node::GroupPath(_)
-                | Node::Word(_) => None,
+                | Node::Grammar(_) => None,
             };
             if let Some(note) = note {
                 write!(f, " {note}")?;
@@ -550,68 +554,7 @@ impl<'ast> Dump<'ast> {
                 }
                 return Ok(None);
             }
-            Node::Prelude(directive) => {
-                f.write_str(if directive.opts_out() {
-                    "false"
-                } else {
-                    "true"
-                })?;
-                Some(directive.provenance())
-            }
-            Node::Operator(id) => {
-                write!(f, "{id}")?;
-                if let Some(decl) = ast.operator(id) {
-                    if decl.is_exported() {
-                        f.write_str(" export")?;
-                    }
-                    write!(f, " {} {:?}", decl.fixity().name(), decl.symbol())?;
-                    if !decl.group().is_empty() {
-                        child("group", Node::GroupPath(decl.group()));
-                    }
-                    if let Some(word) = decl.associativity() {
-                        child("associativity", Node::Word(word));
-                    }
-                    if !decl.transformer().is_empty() {
-                        child("transformer", Node::GroupPath(decl.transformer()));
-                    }
-                }
-                ast.operator_provenance(id)
-            }
-            Node::Precedence(id) => {
-                write!(f, "{id}")?;
-                if let Some(decl) = ast.precedence(id) {
-                    if decl.is_exported() {
-                        f.write_str(" export")?;
-                    }
-                    write!(f, " {:?}", decl.name().text())?;
-                    for group in decl.above() {
-                        child("above", Node::GroupPath(group));
-                    }
-                    for group in decl.below() {
-                        child("below", Node::GroupPath(group));
-                    }
-                }
-                ast.precedence_provenance(id)
-            }
-            Node::GroupPath(names) => {
-                let texts: Vec<&str> = names.iter().map(Ident::text).collect();
-                write!(f, "path {:?}", texts.join("::"))?;
-                let spans = (
-                    names.first().and_then(|name| name.provenance().span()),
-                    names.last().and_then(|name| name.provenance().span()),
-                );
-                return Ok(match spans {
-                    (Some(first), Some(last)) => Some(Span::new(
-                        first.file(),
-                        backseat_base::TextRange::new(first.range().start(), last.range().end()),
-                    )),
-                    _ => None,
-                });
-            }
-            Node::Word(word) => {
-                f.write_str(word.text())?;
-                return Ok(None);
-            }
+            Node::Grammar(node) => return self.write_grammar_node(f, node, children),
             Node::Name(None) => {
                 f.write_str("<missing>")?;
                 None
@@ -718,6 +661,107 @@ impl<'ast> Dump<'ast> {
             children.push(("body", Node::Block(init.body())));
         }
         Ok(ast.provenance(id))
+    }
+
+    /// Writes the details of the grammar-declaration node `node`, appends
+    /// its children with their roles to `children` and returns its source
+    /// span, like [`write_node`](Self::write_node).
+    fn write_grammar_node(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        node: Grammar<'ast>,
+        children: &mut Vec<(&'static str, Node<'ast>)>,
+    ) -> Result<Option<Span>, fmt::Error> {
+        let provenance = match node {
+            Grammar::Prelude(directive) => {
+                f.write_str(if directive.opts_out() {
+                    "false"
+                } else {
+                    "true"
+                })?;
+                Some(directive.provenance())
+            }
+            Grammar::Operator(id) => self.write_operator(f, id, children)?,
+            Grammar::Precedence(id) => self.write_precedence(f, id, children)?,
+            Grammar::Path(names) => {
+                let texts: Vec<&str> = names.iter().map(Ident::text).collect();
+                write!(f, "path {:?}", texts.join("::"))?;
+                let spans = (
+                    names.first().and_then(|name| name.provenance().span()),
+                    names.last().and_then(|name| name.provenance().span()),
+                );
+                return Ok(match spans {
+                    (Some(first), Some(last)) => Some(Span::new(
+                        first.file(),
+                        backseat_base::TextRange::new(first.range().start(), last.range().end()),
+                    )),
+                    _ => None,
+                });
+            }
+            Grammar::Word(word) => {
+                f.write_str(word.text())?;
+                return Ok(None);
+            }
+        };
+        Ok(provenance.and_then(Provenance::span))
+    }
+
+    /// Writes the ID and the details of the operator declaration `id`
+    /// (decision 0032, §5), appends its group, associativity and
+    /// transformer to `children` and returns its provenance.
+    fn write_operator(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        id: OperatorId,
+        children: &mut Vec<(&'static str, Node<'ast>)>,
+    ) -> Result<Option<&'ast Provenance>, fmt::Error> {
+        let ast = self.ast;
+        write!(f, "{id}")?;
+        if let Some(decl) = ast.operator(id) {
+            if decl.is_exported() {
+                f.write_str(" export")?;
+            }
+            write!(f, " {} {:?}", decl.fixity().name(), decl.symbol())?;
+            if !decl.group().is_empty() {
+                children.push(("group", Node::Grammar(Grammar::Path(decl.group()))));
+            }
+            if let Some(word) = decl.associativity() {
+                children.push(("associativity", Node::Grammar(Grammar::Word(word))));
+            }
+            if !decl.transformer().is_empty() {
+                children.push((
+                    "transformer",
+                    Node::Grammar(Grammar::Path(decl.transformer())),
+                ));
+            }
+        }
+        Ok(ast.operator_provenance(id))
+    }
+
+    /// Writes the ID and the name of the precedence declaration `id`
+    /// (decision 0032, §6), appends its references after `above` and
+    /// `below` to `children` and returns its provenance.
+    fn write_precedence(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        id: PrecedenceId,
+        children: &mut Vec<(&'static str, Node<'ast>)>,
+    ) -> Result<Option<&'ast Provenance>, fmt::Error> {
+        let ast = self.ast;
+        write!(f, "{id}")?;
+        if let Some(decl) = ast.precedence(id) {
+            if decl.is_exported() {
+                f.write_str(" export")?;
+            }
+            write!(f, " {:?}", decl.name().text())?;
+            for group in decl.above() {
+                children.push(("above", Node::Grammar(Grammar::Path(group))));
+            }
+            for group in decl.below() {
+                children.push(("below", Node::Grammar(Grammar::Path(group))));
+            }
+        }
+        Ok(ast.precedence_provenance(id))
     }
 
     /// Writes the ID and the details of the import `id`, its path with `::`
