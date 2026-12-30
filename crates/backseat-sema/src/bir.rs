@@ -1776,6 +1776,7 @@ impl<'db> Builder<'db> {
                         | NodeId::ComptimeBlock(_)
                         | NodeId::Class(_)
                         | NodeId::Field(_)
+                        | NodeId::Attribute(_)
                         | NodeId::ParamList(_)
                         | NodeId::Param(_)
                         | NodeId::TypeExpr(_)

@@ -1,0 +1,7 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "report(\"[[a,]] class P { }\\n\")"
+---
+[E0021] expected `]`, found `,` @ 1:4 ","
+  label: expected `]`
+  help: write each attribute in its own brackets

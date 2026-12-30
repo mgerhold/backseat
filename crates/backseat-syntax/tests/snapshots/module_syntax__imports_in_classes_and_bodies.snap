@@ -77,11 +77,11 @@ SourceFile@0..112
 --- diagnostics ---
 [E0021] expected a member, found `import` @ 2:5 "import"
   label: expected a member
-  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block
+  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block, optionally after attributes `[[…]]`
 [E0021] expected `;`, found `import` @ 3:11 ""
   label: expected `;`
 [E0021] expected a member, found `import` @ 3:12 "import"
   label: expected a member
-  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block
+  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block, optionally after attributes `[[…]]`
 [E0021] expected an expression or `}`, found `import` @ 7:5 "import"
   label: expected an expression or `}`

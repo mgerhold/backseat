@@ -1,0 +1,89 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: render(text)
+---
+SourceFile@0..99
+  Class@0..52
+    Attribute@0..40
+      Punct@0..1 "["
+      Punct@1..2 "["
+      Ident@2..8 "derive"
+      ColonColon@8..10 "::"
+      Ident@10..13 "tag"
+      AttributeArgs@13..38
+        LParen@13..14 "("
+        IntLiteral@14..15 "1"
+        Comma@15..16 ","
+        Whitespace@16..17 " "
+        LParen@17..18 "("
+        IntLiteral@18..19 "2"
+        RParen@19..20 ")"
+        Comma@20..21 ","
+        Whitespace@21..22 " "
+        LBrace@22..23 "{"
+        Whitespace@23..24 " "
+        Punct@24..25 "]"
+        Whitespace@25..26 " "
+        RBrace@26..27 "}"
+        Comma@27..28 ","
+        Whitespace@28..29 " "
+        TokensOpen@29..31 "`{"
+        Whitespace@31..32 " "
+        Punct@32..33 "]"
+        Punct@33..34 "]"
+        Whitespace@34..35 " "
+        TokensClose@35..37 "}`"
+        RParen@37..38 ")"
+      Punct@38..39 "]"
+      Punct@39..40 "]"
+    Whitespace@40..41 " "
+    ClassKw@41..46 "class"
+    Whitespace@46..47 " "
+    Ident@47..48 "C"
+    Whitespace@48..49 " "
+    ClassBody@49..52
+      LBrace@49..50 "{"
+      Whitespace@50..51 " "
+      RBrace@51..52 "}"
+  Whitespace@52..53 "\n"
+  Function@53..98
+    Attribute@53..72
+      Punct@53..54 "["
+      Punct@54..55 "["
+      Ident@55..64 "intrinsic"
+      ColonColon@64..66 "::"
+      Ident@66..67 "f"
+      AttributeArgs@67..70
+        LParen@67..68 "("
+        Ident@68..69 "x"
+        RParen@69..70 ")"
+      Punct@70..71 "]"
+      Punct@71..72 "]"
+    Whitespace@72..73 " "
+    FunctionKw@73..81 "function"
+    Whitespace@81..82 " "
+    Ident@82..83 "f"
+    ParameterList@83..85
+      LParen@83..84 "("
+      RParen@84..85 ")"
+    Whitespace@85..86 " "
+    ReturnType@86..92
+      Arrow@86..88 "~>"
+      Whitespace@88..89 " "
+      TypeName@89..92
+        Ident@89..92 "I32"
+    Whitespace@92..93 " "
+    Block@93..98
+      LBrace@93..94 "{"
+      TokenGroup@94..97
+        Whitespace@94..95 " "
+        Literal@95..96
+          IntLiteral@95..96 "0"
+        Whitespace@96..97 " "
+      RBrace@97..98 "}"
+  Whitespace@98..99 "\n"
+--- diagnostics ---
+[E0023] attribute arguments are not supported yet @ 1:14 "(1, (2), { ] }, `{ ]] }`)"
+  label: not supported yet
+[E0023] attribute arguments are not supported yet @ 2:15 "(x)"
+  label: not supported yet

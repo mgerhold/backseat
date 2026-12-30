@@ -43,6 +43,12 @@
 //!   [`Function`]s and [`ComptimeBlock`]s in member order;
 //! - [`Field`]: a field `name: Type;` with its name ([`Ident`]) and its type
 //!   position;
+//! - [`Attribute`]: an attribute `[[path]]` before a class, a function, an
+//!   extern declaration or a field (decision 0036, §7), with the names of
+//!   its path ([`Ident`]s), whether its first segment is `intrinsic`, and
+//!   the span of its arguments, if any; these declarations hold their
+//!   attributes in written order, also across `export`, as their first
+//!   children. A malformed attribute is no node;
 //! - [`TypeExpr`]: a type position: a type name ([`TypeExpr::Name`]) or an
 //!   expression ([`TypeExpr::Expr`]), a call such as `Box(I32)`, a path
 //!   such as `Outer(I32)::Make()` or an anonymous class;
@@ -317,7 +323,7 @@
 //! [`ImportId`], [`FunctionId`],
 //! [`ExternFunctionId`], [`ComptimeBlockId`], [`ClassId`], [`FieldId`],
 //! [`ParamListId`], [`ParamId`], [`TypeExprId`], [`BlockId`], [`ExprId`],
-//! [`StmtId`], [`BindingId`]), plus [`NodeId`], which names a node of any
+//! [`StmtId`], [`BindingId`], [`AttributeId`]), plus [`NodeId`], which names a node of any
 //! kind or a module root, [`DeclId`], which names a declaration of a module
 //! root, and [`MemberId`], which names a member of a class. Declared and
 //! anonymous classes share the IDs of [`ClassId`]. An ID is the position of its node in
@@ -737,6 +743,11 @@
 //! before its name, without an ID; a declaration without `unsafe` has no
 //! such line. An unsafe block has its block as the child `body`.
 //!
+//! The attributes of a class, function, extern declaration or field are its
+//! first children, in written order, each the line `attribute: attr0
+//! derive::add_fields @ <start>..<end>` with its path, and `with
+//! arguments` after the path for an attribute with arguments.
+//!
 //! An exported declaration has the marker `export` after its ID, as in
 //! `function: fn0 export @ 0..36` and `extern function: extern0 export`,
 //! or, for a class, after its name, as in `class: class0 "Point" export`.
@@ -934,15 +945,15 @@ mod provenance;
 pub use ast::{Ast, AstError, DeclPosition, ExprSlot, RolledBack, comptime_name};
 pub use dump::ModuleDisplay;
 pub use id::{
-    BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
-    FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, NodeKind, ParamId, ParamListId,
-    StmtId, TypeExprId,
+    AttributeId, BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId,
+    FieldId, FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, NodeKind, ParamId,
+    ParamListId, StmtId, TypeExprId,
 };
 pub use int_value::{IntValue, ParseIntValueError};
 pub use lower::{lower, lower_injected, lower_members, lower_project};
 pub use node::{
-    ArgumentList, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function,
-    Ident, Import, Init, MarkedPath, Param, ParamList, Referent, Splice, Stmt, Token,
+    ArgumentList, Attribute, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field,
+    Function, Ident, Import, Init, MarkedPath, Param, ParamList, Referent, Splice, Stmt, Token,
     TokenSequence, TypeExpr,
 };
 pub use provenance::{Origin, Provenance};

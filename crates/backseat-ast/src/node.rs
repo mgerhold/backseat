@@ -9,8 +9,8 @@ use backseat_base::Span;
 use backseat_syntax::SyntaxKind;
 
 use crate::id::{
-    BindingId, BlockId, ClassId, ExprId, ExternFunctionId, FunctionId, MemberId, ParamId,
-    ParamListId, StmtId, TypeExprId,
+    AttributeId, BindingId, BlockId, ClassId, ExprId, ExternFunctionId, FunctionId, MemberId,
+    ParamId, ParamListId, StmtId, TypeExprId,
 };
 use crate::int_value::IntValue;
 use crate::provenance::Provenance;
@@ -50,6 +50,65 @@ impl Ident {
     #[must_use]
     pub const fn provenance(&self) -> &Provenance {
         &self.provenance
+    }
+}
+
+/// An attribute before a declaration or member: `[[derive::add_fields]]`
+/// (decision 0036, §1, §7).
+///
+/// It records its **path**, each segment an [`Ident`] with its own
+/// provenance, whether the path's first segment is `intrinsic` (decision
+/// 0036, §14), and the span of its **arguments**, from `(` to `)`, which
+/// are not supported yet (decision 0036, §5). Its provenance spans the
+/// attribute from its first `[` to its last `]`. The declaration that it
+/// stands before holds it in an ordered list, in written order, and is its
+/// parent. Only well-formed attributes are nodes: a malformed one is a
+/// syntax error and is not lowered.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Attribute {
+    /// The names of the path, in written order.
+    path: Vec<Ident>,
+    /// The span of the arguments, from `(` to `)`, or `None`.
+    arguments: Option<Span>,
+}
+
+impl Attribute {
+    /// Creates an attribute with the names of its path, in written order,
+    /// and the span of its arguments, if it has any.
+    #[must_use]
+    pub const fn new(path: Vec<Ident>, arguments: Option<Span>) -> Self {
+        Self { path, arguments }
+    }
+
+    /// The names of the path, in written order.
+    #[must_use]
+    pub fn path(&self) -> &[Ident] {
+        &self.path
+    }
+
+    /// The path as written, its names joined by `::`, e.g.
+    /// `derive::add_fields`.
+    #[must_use]
+    pub fn path_text(&self) -> String {
+        let names: Vec<&str> = self.path.iter().map(Ident::text).collect();
+        names.join("::")
+    }
+
+    /// Whether the path's first segment is `intrinsic`: the attribute names
+    /// the compiler's built-in namespace instead of a handler (decision
+    /// 0036, §14).
+    #[must_use]
+    pub fn is_intrinsic(&self) -> bool {
+        self.path
+            .first()
+            .is_some_and(|segment| segment.text() == "intrinsic")
+    }
+
+    /// The span of the arguments, from `(` to `)`, or `None` if the
+    /// attribute has none.
+    #[must_use]
+    pub const fn arguments(&self) -> Option<Span> {
+        self.arguments
     }
 }
 
@@ -251,6 +310,8 @@ pub struct Function {
     /// The span of the `export` keyword of an exported module-level
     /// function (decision 0025, §8), or `None`.
     export: Option<Span>,
+    /// The attributes, in written order (decision 0036, §7).
+    attributes: Vec<AttributeId>,
 }
 
 impl Function {
@@ -271,6 +332,7 @@ impl Function {
             return_type,
             body,
             export: None,
+            attributes: Vec::new(),
         }
     }
 
@@ -279,6 +341,19 @@ impl Function {
     #[must_use]
     pub fn with_export(self, export: Option<Span>) -> Self {
         Self { export, ..self }
+    }
+
+    /// The function with its attributes, in written order (decision 0036,
+    /// §7); they become its children when it is allocated.
+    #[must_use]
+    pub fn with_attributes(self, attributes: Vec<AttributeId>) -> Self {
+        Self { attributes, ..self }
+    }
+
+    /// The attributes, in written order (decision 0036, §7).
+    #[must_use]
+    pub fn attributes(&self) -> &[AttributeId] {
+        &self.attributes
     }
 
     /// The span of the `export` keyword, or `None` if the function is not
@@ -346,6 +421,8 @@ pub struct ExternFunction {
     /// The span of the `export` keyword of an exported extern declaration
     /// (decision 0025, §8), or `None`.
     export: Option<Span>,
+    /// The attributes, in written order (decision 0036, §7).
+    attributes: Vec<AttributeId>,
 }
 
 impl ExternFunction {
@@ -367,6 +444,7 @@ impl ExternFunction {
             return_type,
             unsafe_span,
             export: None,
+            attributes: Vec::new(),
         }
     }
 
@@ -375,6 +453,19 @@ impl ExternFunction {
     #[must_use]
     pub fn with_export(self, export: Option<Span>) -> Self {
         Self { export, ..self }
+    }
+
+    /// The extern declaration with its attributes, in written order
+    /// (decision 0036, §7); they become its children when it is allocated.
+    #[must_use]
+    pub fn with_attributes(self, attributes: Vec<AttributeId>) -> Self {
+        Self { attributes, ..self }
+    }
+
+    /// The attributes, in written order (decision 0036, §7).
+    #[must_use]
+    pub fn attributes(&self) -> &[AttributeId] {
+        &self.attributes
     }
 
     /// The span of the `export` keyword, or `None` if the declaration is not
@@ -474,6 +565,9 @@ pub struct Class {
     /// The span of the `export` keyword of an exported class declaration
     /// (decision 0025, §8), or `None`.
     export: Option<Span>,
+    /// The attributes of a class declaration, in written order (decision
+    /// 0036, §7).
+    attributes: Vec<AttributeId>,
 }
 
 impl Class {
@@ -489,6 +583,7 @@ impl Class {
             members,
             anonymous: false,
             export: None,
+            attributes: Vec::new(),
         }
     }
 
@@ -501,6 +596,7 @@ impl Class {
             members,
             anonymous: true,
             export: None,
+            attributes: Vec::new(),
         }
     }
 
@@ -511,6 +607,26 @@ impl Class {
     pub fn with_export(self, export: Option<Span>) -> Self {
         let export = if self.anonymous { None } else { export };
         Self { export, ..self }
+    }
+
+    /// The class with its attributes, in written order (decision 0036, §7);
+    /// they become its children when it is allocated. An anonymous class
+    /// takes no attributes (decision 0036, §13) and keeps none.
+    #[must_use]
+    pub fn with_attributes(self, attributes: Vec<AttributeId>) -> Self {
+        let attributes = if self.anonymous {
+            Vec::new()
+        } else {
+            attributes
+        };
+        Self { attributes, ..self }
+    }
+
+    /// The attributes, in written order (decision 0036, §7); none for an
+    /// anonymous class.
+    #[must_use]
+    pub fn attributes(&self) -> &[AttributeId] {
+        &self.attributes
     }
 
     /// The span of the `export` keyword, or `None` if the class is not
@@ -556,13 +672,16 @@ impl Class {
 /// A field of a class: `name: Type;` (decision 0020, §3).
 ///
 /// Its provenance is the span of the whole field, from its first token (an
-/// access keyword, if any) to its `;`.
+/// attribute or an access keyword, if any) to its `;`. It holds its
+/// attributes in written order (decision 0036, §7).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Field {
     /// The field name, or `None` if it is missing in erroneous source.
     name: Option<Ident>,
     /// The type position.
     ty: TypeExprId,
+    /// The attributes, in written order (decision 0036, §7).
+    attributes: Vec<AttributeId>,
 }
 
 impl Field {
@@ -572,7 +691,24 @@ impl Field {
     /// representable.
     #[must_use]
     pub const fn new(name: Option<Ident>, ty: TypeExprId) -> Self {
-        Self { name, ty }
+        Self {
+            name,
+            ty,
+            attributes: Vec::new(),
+        }
+    }
+
+    /// The field with its attributes, in written order (decision 0036,
+    /// §7); they become its children when it is allocated.
+    #[must_use]
+    pub fn with_attributes(self, attributes: Vec<AttributeId>) -> Self {
+        Self { attributes, ..self }
+    }
+
+    /// The attributes, in written order (decision 0036, §7).
+    #[must_use]
+    pub fn attributes(&self) -> &[AttributeId] {
+        &self.attributes
     }
 
     /// The field name, or `None` if it is missing.

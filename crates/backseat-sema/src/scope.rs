@@ -414,6 +414,7 @@ pub(crate) fn outermost_decl(ast: &Ast, node: impl Into<NodeId>) -> Option<DeclI
             | NodeId::Init(_)
             | NodeId::ExternFunction(_)
             | NodeId::Field(_)
+            | NodeId::Attribute(_)
             | NodeId::ParamList(_)
             | NodeId::Param(_)
             | NodeId::TypeExpr(_)

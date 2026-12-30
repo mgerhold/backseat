@@ -12,13 +12,13 @@ use std::collections::BTreeMap;
 use backseat_base::{FileId, LineCol, LineIndex, ModulePath, Span};
 
 use crate::id::{
-    BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
-    FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, NodeKind, ParamId, ParamListId,
-    StmtId, TypeExprId,
+    AttributeId, BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId,
+    FieldId, FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, NodeKind, ParamId,
+    ParamListId, StmtId, TypeExprId,
 };
 use crate::node::{
-    Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function, Ident, Import,
-    Init, Param, ParamList, Referent, Stmt, TypeExpr,
+    Attribute, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function, Ident,
+    Import, Init, Param, ParamList, Referent, Stmt, TypeExpr,
 };
 use crate::provenance::{Origin, Provenance};
 
@@ -226,6 +226,8 @@ pub struct Ast {
     classes: Arena<Class>,
     /// All fields.
     fields: Arena<Field>,
+    /// All attributes.
+    attributes: Arena<Attribute>,
     /// All parameter lists.
     param_lists: Arena<ParamList>,
     /// All parameters.
@@ -271,6 +273,7 @@ impl Ast {
             comptime_blocks: Arena::new(),
             classes: Arena::new(),
             fields: Arena::new(),
+            attributes: Arena::new(),
             param_lists: Arena::new(),
             params: Arena::new(),
             type_exprs: Arena::new(),
@@ -488,11 +491,13 @@ impl Ast {
         function: Function,
         provenance: Provenance,
     ) -> Result<FunctionId, AstError> {
-        let children = [
-            function.params().into(),
-            function.return_type().into(),
-            function.body().into(),
-        ];
+        let children: Vec<NodeId> = attribute_children(function.attributes())
+            .chain([
+                function.params().into(),
+                function.return_type().into(),
+                function.body().into(),
+            ])
+            .collect();
         self.check_children(&children)?;
         let id = alloc(
             &mut self.functions,
@@ -551,7 +556,9 @@ impl Ast {
         function: ExternFunction,
         provenance: Provenance,
     ) -> Result<ExternFunctionId, AstError> {
-        let children = [function.params().into(), function.return_type().into()];
+        let children: Vec<NodeId> = attribute_children(function.attributes())
+            .chain([function.params().into(), function.return_type().into()])
+            .collect();
         self.check_children(&children)?;
         let id = alloc(
             &mut self.extern_functions,
@@ -664,10 +671,8 @@ impl Ast {
         class: Class,
         provenance: Provenance,
     ) -> Result<ClassId, AstError> {
-        let children: Vec<NodeId> = class
-            .members()
-            .iter()
-            .map(|&member| member.into())
+        let children: Vec<NodeId> = attribute_children(class.attributes())
+            .chain(class.members().iter().map(|&member| member.into()))
             .collect();
         self.check_children(&children)?;
         let id = alloc(&mut self.classes, class, provenance, NodeKind::Class).map(ClassId::new)?;
@@ -716,11 +721,34 @@ impl Ast {
         field: Field,
         provenance: Provenance,
     ) -> Result<FieldId, AstError> {
-        let children = [field.ty().into()];
+        let children: Vec<NodeId> = attribute_children(field.attributes())
+            .chain([field.ty().into()])
+            .collect();
         self.check_children(&children)?;
         let id = alloc(&mut self.fields, field, provenance, NodeKind::Field).map(FieldId::new)?;
         self.adopt(&children, id.into())?;
         Ok(id)
+    }
+
+    /// Allocates an attribute (decision 0036, §7) and returns its ID. It
+    /// becomes a child of the declaration or member that is allocated with
+    /// it in its attribute list.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::TooManyNodes`] if the attribute arena is full.
+    pub fn alloc_attribute(
+        &mut self,
+        attribute: Attribute,
+        provenance: Provenance,
+    ) -> Result<AttributeId, AstError> {
+        alloc(
+            &mut self.attributes,
+            attribute,
+            provenance,
+            NodeKind::Attribute,
+        )
+        .map(AttributeId::new)
     }
 
     /// Allocates a parameter list and returns its ID.
@@ -1093,6 +1121,12 @@ impl Ast {
         self.fields.get(id.index())
     }
 
+    /// The attribute with the ID, or `None` if it does not exist.
+    #[must_use]
+    pub fn attribute(&self, id: AttributeId) -> Option<&Attribute> {
+        self.attributes.get(id.index())
+    }
+
     /// The declared name of the function, extern declaration or class
     /// `id`, or `None` if the declaration does not exist, has no name (from
     /// erroneous source) or is a compile-time block, which has none.
@@ -1380,6 +1414,7 @@ impl Ast {
             NodeId::ComptimeBlock(id) => self.comptime_blocks.provenance(id.index()),
             NodeId::Class(id) => self.classes.provenance(id.index()),
             NodeId::Field(id) => self.fields.provenance(id.index()),
+            NodeId::Attribute(id) => self.attributes.provenance(id.index()),
             NodeId::ParamList(id) => self.param_lists.provenance(id.index()),
             NodeId::Param(id) => self.params.provenance(id.index()),
             NodeId::TypeExpr(id) => self.type_exprs.provenance(id.index()),
@@ -1418,6 +1453,7 @@ impl Ast {
             NodeId::ComptimeBlock(id) => self.comptime_blocks.parent(id.index()),
             NodeId::Class(id) => self.classes.parent(id.index()),
             NodeId::Field(id) => self.fields.parent(id.index()),
+            NodeId::Attribute(id) => self.attributes.parent(id.index()),
             NodeId::ParamList(id) => self.param_lists.parent(id.index()),
             NodeId::Param(id) => self.params.parent(id.index()),
             NodeId::TypeExpr(id) => self.type_exprs.parent(id.index()),
@@ -1445,6 +1481,7 @@ impl Ast {
             NodeId::ComptimeBlock(id) => self.comptime_blocks.parent_mut(id.index()),
             NodeId::Class(id) => self.classes.parent_mut(id.index()),
             NodeId::Field(id) => self.fields.parent_mut(id.index()),
+            NodeId::Attribute(id) => self.attributes.parent_mut(id.index()),
             NodeId::ParamList(id) => self.param_lists.parent_mut(id.index()),
             NodeId::Param(id) => self.params.parent_mut(id.index()),
             NodeId::TypeExpr(id) => self.type_exprs.parent_mut(id.index()),
@@ -1511,6 +1548,12 @@ impl Ast {
         }
         false
     }
+}
+
+/// The node IDs of the attributes `attributes`, the first children of their
+/// declaration.
+fn attribute_children(attributes: &[AttributeId]) -> impl Iterator<Item = NodeId> + '_ {
+    attributes.iter().map(|&attribute| attribute.into())
 }
 
 /// Allocates a node in `arena` and returns its index, or a

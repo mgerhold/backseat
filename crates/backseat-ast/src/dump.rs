@@ -11,9 +11,9 @@ use backseat_base::{FileId, LineIndex, Span};
 
 use crate::ast::{Ast, comptime_name};
 use crate::id::{
-    BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
-    FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, ParamId, ParamListId, StmtId,
-    TypeExprId,
+    AttributeId, BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId,
+    FieldId, FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, ParamId, ParamListId,
+    StmtId, TypeExprId,
 };
 use crate::node::{ArgumentList, Expr, Ident, Init, MarkedPath, Splice, Stmt, Token, TypeExpr};
 use crate::provenance::Provenance;
@@ -191,6 +191,8 @@ enum Node<'ast> {
     Class(ClassId),
     /// A field.
     Field(FieldId),
+    /// An attribute of a declaration or member (decision 0036, §16).
+    Attribute(AttributeId),
     /// A keyword with its span, written as the label alone, without an ID:
     /// the `unsafe` of an extern declaration.
     Keyword(Span),
@@ -327,6 +329,7 @@ impl<'ast> Dump<'ast> {
                     }
                 }
                 Node::Import(_)
+                | Node::Attribute(_)
                 | Node::Keyword(_)
                 | Node::Splice(_)
                 | Node::Name(_)
@@ -463,6 +466,7 @@ impl<'ast> Dump<'ast> {
             Node::ExternFunction(id) => self.write_signature_node(f, id.into(), children)?,
             Node::Class(id) => self.write_class_node(f, id.into(), children)?,
             Node::Field(id) => self.write_class_node(f, id.into(), children)?,
+            Node::Attribute(id) => self.write_attribute(f, id)?,
             Node::Keyword(span) => return Ok(Some(span)),
             Node::Splice(splice) => {
                 children.push(("expression", Node::Expr(splice.expr())));
@@ -547,6 +551,24 @@ impl<'ast> Dump<'ast> {
         Ok(provenance.and_then(Provenance::span))
     }
 
+    /// Writes the ID and the path of the attribute `id`, followed by `with
+    /// arguments` if it has arguments (decision 0036, §16), and returns its
+    /// provenance.
+    fn write_attribute(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        id: AttributeId,
+    ) -> Result<Option<&'ast Provenance>, fmt::Error> {
+        write!(f, "{id}")?;
+        if let Some(attribute) = self.ast.attribute(id) {
+            write!(f, " {}", attribute.path_text())?;
+            if attribute.arguments().is_some() {
+                f.write_str(" with arguments")?;
+            }
+        }
+        Ok(self.ast.provenance(id))
+    }
+
     /// Writes the ID of the initialization `id`, followed in a project by
     /// the name of its module's `init`, `shapes::init` (decision 0026, §1,
     /// §14), appends its body to `children` and returns its provenance.
@@ -623,6 +645,7 @@ impl<'ast> Dump<'ast> {
                     return f.write_str(" anonymous").map(|()| ast.provenance(node));
                 }
                 Some(class) => {
+                    children.extend(attribute_children(class.attributes()));
                     children.extend(class.members().iter().map(|&member| member_child(member)));
                     let runs = (self.hooks)(id).len();
                     children.extend((0..runs).map(|index| ("hook", Node::HookRun(id, index))));
@@ -632,6 +655,7 @@ impl<'ast> Dump<'ast> {
                 None => None,
             },
             NodeId::Field(id) => ast.field(id).map(|field| {
+                children.extend(attribute_children(field.attributes()));
                 children.push(("type", Node::TypeExpr(field.ty())));
                 field.name()
             }),
@@ -641,6 +665,7 @@ impl<'ast> Dump<'ast> {
             | NodeId::Function(_)
             | NodeId::ExternFunction(_)
             | NodeId::ComptimeBlock(_)
+            | NodeId::Attribute(_)
             | NodeId::ParamList(_)
             | NodeId::Param(_)
             | NodeId::TypeExpr(_)
@@ -685,6 +710,7 @@ impl<'ast> Dump<'ast> {
                     if function.is_exported() {
                         f.write_str(" export")?;
                     }
+                    children.extend(attribute_children(function.attributes()));
                     children.push(("name", Node::Name(function.name())));
                     children.push(("params", Node::ParamList(function.params())));
                     children.push(("return type", Node::TypeExpr(function.return_type())));
@@ -696,6 +722,7 @@ impl<'ast> Dump<'ast> {
                     if function.is_exported() {
                         f.write_str(" export")?;
                     }
+                    children.extend(attribute_children(function.attributes()));
                     if let Some(span) = function.unsafe_span() {
                         children.push(("unsafe", Node::Keyword(span)));
                     }
@@ -723,6 +750,7 @@ impl<'ast> Dump<'ast> {
             | NodeId::ComptimeBlock(_)
             | NodeId::Class(_)
             | NodeId::Field(_)
+            | NodeId::Attribute(_)
             | NodeId::TypeExpr(_)
             | NodeId::Block(_)
             | NodeId::Expr(_)
@@ -822,6 +850,15 @@ const fn member_child<'ast>(member: MemberId) -> (&'static str, Node<'ast>) {
         MemberId::Function(id) => ("function", Node::Function(id)),
         MemberId::ComptimeBlock(id) => ("comptime block", Node::ComptimeBlock(id)),
     }
+}
+
+/// The roles and the nodes of the attributes `attributes` in the dump.
+fn attribute_children<'ast>(
+    attributes: &[AttributeId],
+) -> impl Iterator<Item = (&'static str, Node<'ast>)> + use<'_, 'ast> {
+    attributes
+        .iter()
+        .map(|&attribute| ("attribute", Node::Attribute(attribute)))
 }
 
 /// Writes ` @ <start>..<end>` for a span, with the file ID before the range

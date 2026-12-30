@@ -11,13 +11,13 @@ use backseat_syntax::{Parse, SpanMap, SyntaxElement, SyntaxKind, SyntaxNode, Syn
 
 use crate::ast::{Ast, AstError};
 use crate::id::{
-    BlockId, ClassId, DeclId, ExprId, FieldId, InitId, MemberId, ModuleId, ParamId, ParamListId,
-    StmtId, TypeExprId,
+    AttributeId, BlockId, ClassId, DeclId, ExprId, FieldId, InitId, MemberId, ModuleId, ParamId,
+    ParamListId, StmtId, TypeExprId,
 };
 use crate::int_value::IntValue;
 use crate::node::{
-    ArgumentList, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function,
-    Ident, Import, Init, MarkedPath, Param, ParamList, Referent, Splice, Stmt, Token,
+    ArgumentList, Attribute, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field,
+    Function, Ident, Import, Init, MarkedPath, Param, ParamList, Referent, Splice, Stmt, Token,
     TokenSequence, TypeExpr,
 };
 use crate::provenance::{Origin, Provenance};
@@ -479,7 +479,8 @@ impl Lowerer<'_> {
             self.alloc_block(Vec::new(), Some(tail), range)?
         };
 
-        let function = Function::new(name, params, return_type, body);
+        let attributes = self.attributes(function.attributes())?;
+        let function = Function::new(name, params, return_type, body).with_attributes(attributes);
         Ok((function, self.source(syntax.text_range())))
     }
 
@@ -507,8 +508,10 @@ impl Lowerer<'_> {
             None => self.alloc_type_expr(TypeExpr::Error, gap(syntax, semicolon))?,
         };
 
+        let attributes = self.attributes(decl.attributes())?;
         let function = ExternFunction::new(name, params, return_type, unsafe_span)
-            .with_export(self.export_span(decl.export_kw()));
+            .with_export(self.export_span(decl.export_kw()))
+            .with_attributes(attributes);
         let provenance = self.source(syntax.text_range());
         match self.origin {
             Lowering::Source { module } => {
@@ -548,8 +551,11 @@ impl Lowerer<'_> {
         let name = class
             .name()
             .map(|token| Ident::new(token.text(), self.source(token.text_range())));
+        let attributes = self.attributes(class.attributes())?;
         let members = self.class_members(class.body().as_ref(), true)?;
-        let node = Class::declared(name, members).with_export(self.export_span(class.export_kw()));
+        let node = Class::declared(name, members)
+            .with_export(self.export_span(class.export_kw()))
+            .with_attributes(attributes);
         let provenance = self.source(class.syntax().text_range());
         match self.origin {
             Lowering::Source { module } => {
@@ -600,9 +606,34 @@ impl Lowerer<'_> {
             .name()
             .map(|token| Ident::new(token.text(), self.source(token.text_range())));
         let semicolon = field.semicolon().map(|token| token.text_range().start());
+        let attributes = self.attributes(field.attributes())?;
         let ty = self.type_position(field.ty(), gap(syntax, semicolon))?;
         let provenance = self.source(syntax.text_range());
-        self.ast.alloc_field(Field::new(name, ty), provenance)
+        self.ast
+            .alloc_field(Field::new(name, ty).with_attributes(attributes), provenance)
+    }
+
+    /// Lowers the well-formed attributes `attributes` of a declaration or
+    /// member, in written order (decision 0036, §7), and returns their IDs;
+    /// a malformed attribute is no attribute node of the CST.
+    fn attributes(
+        &mut self,
+        attributes: impl Iterator<Item = cst::Attribute>,
+    ) -> Result<Vec<AttributeId>, AstError> {
+        attributes
+            .map(|attribute| {
+                let path = attribute
+                    .segments()
+                    .map(|token| Ident::new(token.text(), self.source(token.text_range())))
+                    .collect();
+                let arguments = attribute
+                    .arguments()
+                    .map(|arguments| self.span(arguments.syntax().text_range()));
+                let provenance = self.source(attribute.syntax().text_range());
+                self.ast
+                    .alloc_attribute(Attribute::new(path, arguments), provenance)
+            })
+            .collect()
     }
 
     /// Lowers a type position of the CST: a name, or the expression of a

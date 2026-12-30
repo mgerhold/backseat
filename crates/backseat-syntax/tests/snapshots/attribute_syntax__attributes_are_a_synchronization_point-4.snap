@@ -1,0 +1,6 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "report(\"function f( [[a]] class P { }\\n\")"
+---
+[E0021] expected `)`, found `[` @ 1:12 ""
+  label: expected `)`

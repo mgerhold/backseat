@@ -4,4 +4,4 @@ expression: "report(\"42 init { }\")"
 ---
 [E0021] expected a declaration, found `42` @ 1:1 "42"
   label: expected a declaration
-  help: a declaration starts with `function`, `unsafe extern function`, `class` or `comptime`
+  help: a declaration starts with `function`, `unsafe extern function`, `class`, `comptime` or an attribute `[[…]]`

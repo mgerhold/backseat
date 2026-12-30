@@ -772,6 +772,7 @@ const fn declared(node: NodeId) -> Option<Symbol> {
         | NodeId::Import(_)
         | NodeId::Init(_)
         | NodeId::ComptimeBlock(_)
+        | NodeId::Attribute(_)
         | NodeId::ParamList(_)
         | NodeId::TypeExpr(_)
         | NodeId::Block(_)

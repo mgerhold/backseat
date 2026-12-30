@@ -775,6 +775,7 @@ fn enclosing(ast: &Ast, node: NodeId) -> Option<&'static str> {
         | NodeId::ExternFunction(_)
         | NodeId::Class(_)
         | NodeId::Field(_)
+        | NodeId::Attribute(_)
         | NodeId::ParamList(_)
         | NodeId::Param(_)
         | NodeId::TypeExpr(_)

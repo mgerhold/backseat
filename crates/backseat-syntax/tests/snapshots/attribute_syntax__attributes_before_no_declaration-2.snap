@@ -1,0 +1,7 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "report(\"[[a]] import x::y;\\n\")"
+---
+[E0021] expected a declaration after attributes, found `import` @ 1:7 "import"
+  label: expected a declaration
+  help: attributes stand before a function, a class, an operator or precedence declaration, a field or a static function
