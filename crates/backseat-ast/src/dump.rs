@@ -418,6 +418,34 @@ impl<'ast> Dump<'ast> {
         ast.injection_note_in(node, |file| self.lines(file), |file| self.file_name(file))
     }
 
+    /// Writes the ID and the details of the type position `id`, a bound name
+    /// with its referent (decision 0035, §7), appends its expression to
+    /// `children` and returns its provenance.
+    fn write_type_expr(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        id: TypeExprId,
+        children: &mut Vec<(&'static str, Node<'ast>)>,
+    ) -> Result<Option<&'ast Provenance>, fmt::Error> {
+        let ast = self.ast;
+        write!(f, "{id}")?;
+        match ast.type_expr(id) {
+            Some(TypeExpr::Name(name)) => match ast.referent(id) {
+                Some(referent) => {
+                    write!(f, " name {name} → {}", ast.referent_name(referent))?;
+                }
+                None => write!(f, " name {name:?}")?,
+            },
+            Some(TypeExpr::Expr(expr)) => {
+                f.write_str(" expression")?;
+                children.push(("expression", Node::Expr(*expr)));
+            }
+            Some(TypeExpr::Error) => f.write_str(" error")?,
+            None => {}
+        }
+        Ok(ast.provenance(id))
+    }
+
     /// Writes the ID and the details of `node`, appends its children with
     /// their roles to `children` in order and returns its source span.
     fn write_node(
@@ -472,24 +500,7 @@ impl<'ast> Dump<'ast> {
             }
             Node::ParamList(id) => self.write_signature_node(f, id.into(), children)?,
             Node::Param(id) => self.write_signature_node(f, id.into(), children)?,
-            Node::TypeExpr(id) => {
-                write!(f, "{id}")?;
-                match ast.type_expr(id) {
-                    Some(TypeExpr::Name(name)) => match ast.referent(id) {
-                        Some(referent) => {
-                            write!(f, " name {name} → {}", ast.referent_name(referent))?;
-                        }
-                        None => write!(f, " name {name:?}")?,
-                    },
-                    Some(TypeExpr::Expr(expr)) => {
-                        f.write_str(" expression")?;
-                        children.push(("expression", Node::Expr(*expr)));
-                    }
-                    Some(TypeExpr::Error) => f.write_str(" error")?,
-                    None => {}
-                }
-                ast.provenance(id)
-            }
+            Node::TypeExpr(id) => self.write_type_expr(f, id, children)?,
             Node::Block(id) => {
                 write!(f, "{id}")?;
                 if let Some(block) = ast.block(id) {

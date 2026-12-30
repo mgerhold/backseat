@@ -287,7 +287,13 @@ fn on_definition(
                         format!("intrinsic `{intrinsic}`"),
                         "expected a type, found an intrinsic",
                     ),
-                    _ => (
+                    Definition::Function(_)
+                    | Definition::ExternFunction(_)
+                    | Definition::BuiltinType(_)
+                    | Definition::Class(_)
+                    | Definition::Binding(_)
+                    | Definition::Param(_)
+                    | Definition::AnonymousSelf(_) => (
                         format!("function `{before}`"),
                         "expected a type, found a function",
                     ),
@@ -383,7 +389,13 @@ fn cannot_bind(
             .param(*param)
             .and_then(backseat_ast::Param::name)
             .and_then(|name| name.provenance().span()),
-        _ => crate::resolve::node_span(db, node),
+        Definition::Binding(_)
+        | Definition::Function(_)
+        | Definition::ExternFunction(_)
+        | Definition::BuiltinType(_)
+        | Definition::Class(_)
+        | Definition::Intrinsic(_)
+        | Definition::AnonymousSelf(_) => crate::resolve::node_span(db, node),
     };
     if let Some(declared) = declared {
         diagnostic = diagnostic.with_secondary_label(declared, "declared here");

@@ -956,6 +956,33 @@ impl BodyScopes {
         }
     }
 
+    /// Resolves the marked paths `marked` of the literal `literal` in
+    /// `scope`, each with the dependency record of its resolution (decision
+    /// 0035-hygiene-bound-names, §3, §10).
+    fn resolve_marked(
+        &mut self,
+        db: &Database,
+        scope: &Scope<'_, '_>,
+        literal: ExprId,
+        marked: &[backseat_ast::MarkedPath],
+    ) {
+        for (index, path) in marked.iter().enumerate() {
+            let (resolution, record) = self.recording(db, || {
+                crate::hygiene::resolve(
+                    db,
+                    literal,
+                    path,
+                    &|name, at| scope.resolve(db, name, at),
+                    &|name, at| scope.candidate(db, name, at),
+                )
+            });
+            if let Some(record) = record {
+                self.marked_records.insert((literal, index), record);
+            }
+            self.marked.insert((literal, index), resolution);
+        }
+    }
+
     /// Resolves the names of the root expression `root` of `owner` in the
     /// context `context` with the names of `scope` in scope, and records the
     /// owner, the root and the context of it and its subexpressions. `start`
@@ -1066,21 +1093,7 @@ impl BodyScopes {
                     // same names written at the literal's position
                     // (decision 0035-hygiene-bound-names, §3).
                     Some(Expr::TokenSequence(tokens)) => {
-                        for (index, marked) in tokens.marked_paths().iter().enumerate() {
-                            let (resolution, record) = self.recording(db, || {
-                                crate::hygiene::resolve(
-                                    db,
-                                    id,
-                                    marked,
-                                    &|name, at| scope.resolve(db, name, at),
-                                    &|name, at| scope.candidate(db, name, at),
-                                )
-                            });
-                            if let Some(record) = record {
-                                self.marked_records.insert((id, index), record);
-                            }
-                            self.marked.insert((id, index), resolution);
-                        }
+                        self.resolve_marked(db, scope, id, tokens.marked_paths());
                     }
                     Some(Expr::Call { .. } | Expr::IntLiteral(_) | Expr::Unit | Expr::Error)
                     | None => {}
