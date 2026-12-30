@@ -60,6 +60,16 @@ cases! {
     attributes_in_a_literal:
         "function h() ~> I32 { `{ [[a]] class K { } }` }\n"
         => "function h() ~> I32 {\n    `{\n        [[a]]\n        class K { }\n    }`\n}\n";
+    /// A bound attribute path in a literal is a unit like a marked path elsewhere (decision
+    /// 0035, §6 and §8): no spaces after the marker or around `::`.
+    bound_attribute_path_in_a_literal:
+        "function h() ~> I32 { `{ [ [#derive :: add_fields] ] [[#tag]] class K { } }` }\n"
+        => "function h() ~> I32 {\n    `{\n        [[#derive::add_fields]]\n        [[#tag]]\n        class K { }\n    }`\n}\n";
+    /// A marker without a name as an attribute path is a syntax error of the file (decision
+    /// 0035, §2), so the declaration is kept byte for byte.
+    marker_without_a_name_in_an_attribute_is_kept:
+        "function h() ~> I32 {   `{ [[#]] class K { } }`   }\n"
+        => "function h() ~> I32 {   `{ [[#]] class K { } }`   }\n";
     /// A declaration whose attributes are not supported yet is kept byte for byte.
     unsupported_attributes_are_kept:
         "[[log::trace]]   function f() ~> I32 { 1 }\nclass P{ }\n"

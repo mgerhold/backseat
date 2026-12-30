@@ -970,6 +970,12 @@
 //!   errors; a text-reading intrinsic (`read_env`) sees no identifier
 //!   (`E0047`). Semantic messages name the referent, by its path in a
 //!   diagnostic about another module (§7).
+//! - **Bound attribute paths** (§6): a marked path as the path of an
+//!   attribute, `[[#add_fields]]` in an injected class, is resolved where
+//!   the literal is written like any other marked path (`E0005`, `E0007`
+//!   there) and recorded with its referent. Running the handler it
+//!   names is not supported yet: the attribute keeps the interim `E0023` of
+//!   attributes with handlers.
 //! - **Unresolved names in injected code** (§11): a plain name of code
 //!   injected from a literal of another module that is not found gets the
 //!   help ``bind it where the literal is written: `#helper` `` whenever a

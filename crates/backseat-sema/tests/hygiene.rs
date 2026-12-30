@@ -239,3 +239,44 @@ fn module_qualified_marked_paths_are_resolved_as_written() {
         ])
     );
 }
+
+#[test]
+fn a_bound_attribute_path_is_parsed_and_resolved() {
+    // §6: `[[#add_fields]]` in an injected class is a bound name as the attribute's path, with
+    // its referent; the shadowing `add_fields` of the class has no effect. Running the handler
+    // is task 9b (#498); until then the attribute has the interim `E0023` (not supported yet)
+    // of decision 0036 §18, labeled on the attribute in the literal.
+    let analyzed = Analyzed::parse(
+        "hygiene.bs",
+        "function add_fields(T: Type) ~> Unit {\n}\n\n\
+         comptime {\n    inject(`{ [[#add_fields]] class Box { x: I32; } }`);\n}\n\n\
+         function main() ~> I32 {\n    0\n}\n",
+    );
+    assert_eq!(
+        reported(&analyzed.sources, analyzed.db.diagnostics().unwrap()),
+        expect(&[(
+            "E0023",
+            "attribute handlers are not supported yet",
+            "[[#add_fields]]"
+        )])
+    );
+    let ast = analyzed.db.program().unwrap();
+    let dump = ast.dump(&backseat_base::LineIndex::new(analyzed.db.source_text()).unwrap());
+    assert!(
+        dump.contains("attribute: attr0 #add_fields → add_fields @ 67..82"),
+        "{dump}"
+    );
+}
+
+#[test]
+fn a_marked_attribute_path_that_names_nothing_is_reported_where_it_is_written() {
+    let analyzed = Analyzed::parse(
+        "hygiene.bs",
+        "comptime {\n    inject(`{ [[#nothing]] class Box { x: I32; } }`);\n}\n\n\
+         function main() ~> I32 {\n    0\n}\n",
+    );
+    assert_eq!(
+        reported(&analyzed.sources, analyzed.db.diagnostics().unwrap()),
+        expect(&[("E0005", "cannot find `nothing` in this file", "#nothing")])
+    );
+}

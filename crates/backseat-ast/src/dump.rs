@@ -562,6 +562,10 @@ impl<'ast> Dump<'ast> {
         write!(f, "{id}")?;
         if let Some(attribute) = self.ast.attribute(id) {
             write!(f, " {}", attribute.path_text())?;
+            // A bound path with its referent (decision 0035, §7).
+            if let Some(referent) = self.ast.referent(id) {
+                write!(f, " → {}", self.ast.referent_name(referent))?;
+            }
             if attribute.arguments().is_some() {
                 f.write_str(" with arguments")?;
             }

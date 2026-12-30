@@ -436,6 +436,11 @@ fn marked_paths_inside_literals_are_nodes() {
             "function make() ~> TokenSequence {\n    `{ $(`{ #helper }`) }`\n}\n",
             &["#helper"][..],
         ),
+        // As the path of an attribute (decision 0035, §6).
+        (
+            "comptime {\n    inject(`{ [[#add_fields]] [[#derive :: tag]] class Box { } }`);\n}\n",
+            &["#add_fields", "#derive :: tag"][..],
+        ),
         // In a compile-time block, next to a splice.
         (
             "comptime {\n    inject(`{ #helper($(x)) }`);\n}\n",

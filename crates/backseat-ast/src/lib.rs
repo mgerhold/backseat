@@ -449,7 +449,9 @@
 //! becomes [`Expr::Name`] or [`TypeExpr::Name`] with the bound name's text,
 //! and its referent is recorded in a side table ([`Ast::referent`]), which
 //! never changes after the node is allocated. A bound name without a
-//! referent is lowered as an error node.
+//! referent is lowered as an error node. A bound name as an attribute's
+//! path, `[[#add_fields]]`, gives the attribute the one-segment path
+//! `#add_fields` and records the referent for the [`Attribute`]'s node.
 //!
 //! [`lower_members`] lowers tokens injected into a class, as parsed by
 //! [`backseat_syntax::parse_members`] (decision 0021, §11): its fields and
@@ -746,7 +748,9 @@
 //! The attributes of a class, function, extern declaration or field are its
 //! first children, in written order, each the line `attribute: attr0
 //! derive::add_fields @ <start>..<end>` with its path, and `with
-//! arguments` after the path for an attribute with arguments.
+//! arguments` after the path for an attribute with arguments. A bound
+//! attribute path of injected code is printed with its referent,
+//! `attribute: attr0 #add_fields → add_fields @ <start>..<end>`.
 //!
 //! An exported declaration has the marker `export` after its ID, as in
 //! `function: fn0 export @ 0..36` and `extern function: extern0 export`,

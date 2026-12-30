@@ -57,8 +57,8 @@
 //!   class-body rules (decision 0021, §15). The contents are parsed with each splice `$(…)` as
 //!   one unit where an expression, a type or a name may stand; a splice is written
 //!   `$(expression)` and never split. A marked path `#add_i32`, `#shapes::Point` (decision
-//!   0035, §8) is one unit where a name or a type name refers to something, written without
-//!   spaces; in any other position, such as a declared name, the contents fail to parse and are
+//!   0035, §8) is one unit where a name or a type name refers to something and as the path of
+//!   an attribute (`[[#derive::add_fields]]`), written without spaces; in any other position, such as a declared name, the contents fail to parse and are
 //!   kept as written. Other contents are kept as written, apart from LF line
 //!   endings and trailing whitespace. A literal is measured up to its first line break in the
 //!   width check. The contents are parsed, never executed; at most 16 nested literals are

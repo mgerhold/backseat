@@ -1120,13 +1120,16 @@
 //!
 //! In the formatter's mode ([`parse_with_splices`]), a marked path is one
 //! unit wherever a name or a type name refers to something: an atom of an
-//! expression or a type position.
+//! expression or a type position, and the path of an attribute
+//! (`[[#add_fields]]`, decision 0035, §6).
 //!
 //! Generated code holds **bound names** instead (decision 0035, §6): one
 //! [`SyntaxKind::BoundName`] token per marked path, with the text `#helper`,
 //! which semantic analysis creates and [`parse_with_origins`] parses. A
 //! bound name stands where a name or type name refers to something
-//! ([`NameRef`](cst::NameRef), [`TypeName`](cst::TypeName)); where a name is
+//! ([`NameRef`](cst::NameRef), [`TypeName`](cst::TypeName)) and as the
+//! whole path of an attribute, `[[#add_fields]]`
+//! ([`Attribute::bound_name`](cst::Attribute::bound_name)); where a name is
 //! declared, in an import path and after `::`, it is ``expected a name,
 //! found the bound name `#helper` `` (`E0021`). The lexer never produces
 //! one.

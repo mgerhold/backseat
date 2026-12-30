@@ -622,16 +622,31 @@ impl Lowerer<'_> {
     ) -> Result<Vec<AttributeId>, AstError> {
         attributes
             .map(|attribute| {
-                let path = attribute
-                    .segments()
-                    .map(|token| Ident::new(token.text(), self.source(token.text_range())))
-                    .collect();
+                // A bound name is the whole path of an attribute of generated
+                // code, with its referent (decision 0035, §6).
+                let bound = attribute.bound_name();
+                let path = bound.as_ref().map_or_else(
+                    || {
+                        attribute
+                            .segments()
+                            .map(|token| Ident::new(token.text(), self.source(token.text_range())))
+                            .collect()
+                    },
+                    |token| vec![Ident::new(token.text(), self.source(token.text_range()))],
+                );
                 let arguments = attribute
                     .arguments()
                     .map(|arguments| self.span(arguments.syntax().text_range()));
                 let provenance = self.source(attribute.syntax().text_range());
-                self.ast
-                    .alloc_attribute(Attribute::new(path, arguments), provenance)
+                let id = self
+                    .ast
+                    .alloc_attribute(Attribute::new(path, arguments), provenance)?;
+                let referent = bound
+                    .and_then(|token| self.referents.get(&token.text_range().start()).cloned());
+                if let Some(referent) = referent {
+                    self.ast.set_referent(id, referent);
+                }
+                Ok(id)
             })
             .collect()
     }

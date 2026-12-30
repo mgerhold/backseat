@@ -673,6 +673,16 @@ impl Attribute {
             .filter(|token| token.kind() == SyntaxKind::Ident)
     }
 
+    /// The bound name that is the whole path of an attribute of generated
+    /// code, `[[#add_fields]]` (decision 0035, §6), if it is one.
+    #[must_use]
+    pub fn bound_name(&self) -> Option<SyntaxToken> {
+        self.syntax
+            .children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .find(|token| token.kind() == SyntaxKind::BoundName)
+    }
+
     /// The arguments, if the attribute has any.
     #[must_use]
     pub fn arguments(&self) -> Option<AttributeArgs> {
