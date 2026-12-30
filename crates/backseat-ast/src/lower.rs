@@ -7,7 +7,7 @@ use std::vec;
 
 use backseat_base::{ModulePath, Span, TextRange, TextSize};
 use backseat_syntax::cst::{self, AstNode};
-use backseat_syntax::{Parse, SpanMap, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
+use backseat_syntax::{Fixity, Parse, SpanMap, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use crate::ast::{Ast, AstError};
 use crate::id::{
@@ -292,6 +292,13 @@ enum Pending {
         /// The range of the compile-time expression node.
         range: TextRange,
     },
+    /// A group whose inner expression is being lowered.
+    Group {
+        /// The range of the parenthesized expression node.
+        range: TextRange,
+    },
+    /// An operator application whose operands are being lowered.
+    Operator(PendingOperator),
     /// A path whose left side, an expression, is being lowered.
     Path {
         /// The range of the path node.
@@ -301,6 +308,20 @@ enum Pending {
         /// The name after `::`.
         name: Option<Ident>,
     },
+}
+
+/// An operator application whose operands are being lowered.
+struct PendingOperator {
+    /// The range of the application node.
+    range: TextRange,
+    /// The operator's symbol.
+    symbol: Ident,
+    /// The operator's fixity.
+    fixity: Fixity,
+    /// The operands lowered so far.
+    operands: Vec<ExprId>,
+    /// The operands that remain to be lowered, in source order.
+    remaining: vec::IntoIter<Operand>,
 }
 
 /// A call whose callee or arguments are being lowered.
@@ -920,6 +941,51 @@ impl Lowerer<'_> {
         self.ast.alloc_stmt(Stmt::Expr { expr }, provenance)
     }
 
+    /// Starts lowering the infix application `infix`: pushes its pending
+    /// operator and returns its left operand, the first to lower. The parser
+    /// builds an application only after a left operand; a missing right
+    /// operand is an error with an empty span after the operator.
+    fn start_infix(&self, pending: &mut Vec<Pending>, infix: &cst::InfixExpr) -> Operand {
+        let syntax = infix.syntax();
+        let operator = infix.operator();
+        let after = operator.as_ref().map_or_else(
+            || syntax.text_range().end(),
+            |token| token.text_range().end(),
+        );
+        let lhs = infix
+            .lhs()
+            .map_or_else(|| Operand::Error(gap(syntax, None)), Operand::Expr);
+        let rhs = infix
+            .rhs()
+            .map_or_else(|| Operand::Error(TextRange::empty(after)), Operand::Expr);
+        let operator = self.symbol(syntax, operator.as_ref());
+        start_operator(
+            pending,
+            syntax.text_range(),
+            operator,
+            Fixity::Infix,
+            vec![lhs, rhs],
+        )
+    }
+
+    /// Starts lowering the prefix application `prefix`: pushes its pending
+    /// operator and returns its operand; a missing operand is an error.
+    fn start_prefix(&self, pending: &mut Vec<Pending>, prefix: &cst::PrefixExpr) -> Operand {
+        let syntax = prefix.syntax();
+        let operator = prefix.operator();
+        let operand = prefix
+            .operand()
+            .map_or_else(|| Operand::Error(gap(syntax, None)), Operand::Expr);
+        let operator = self.symbol(syntax, operator.as_ref());
+        start_operator(
+            pending,
+            syntax.text_range(),
+            operator,
+            Fixity::Prefix,
+            vec![operand],
+        )
+    }
+
     /// Lowers an expression and returns its ID.
     ///
     /// Calls and compile-time expressions nest arbitrarily deeply in their
@@ -937,13 +1003,7 @@ impl Lowerer<'_> {
             let (expr, range) = match next {
                 Operand::Error(range) => (Expr::Error, range),
                 Operand::Expr(cst::Expr::Literal(literal)) => {
-                    let value = literal.digits().and_then(|digits| {
-                        IntValue::from_str_radix(digits.digits(), digits.radix()).ok()
-                    });
-                    (
-                        value.map_or(Expr::Error, Expr::IntLiteral),
-                        literal.syntax().text_range(),
-                    )
+                    (int_literal(&literal), literal.syntax().text_range())
                 }
                 Operand::Expr(cst::Expr::Unit(unit)) => (Expr::Unit, unit.syntax().text_range()),
                 Operand::Expr(cst::Expr::Unsafe(block)) => {
@@ -976,6 +1036,18 @@ impl Lowerer<'_> {
                     next = comptime
                         .operand()
                         .map_or_else(|| Operand::Error(gap(syntax, None)), Operand::Expr);
+                    continue;
+                }
+                Operand::Expr(cst::Expr::Paren(paren)) => {
+                    next = start_group(&mut pending, &paren);
+                    continue;
+                }
+                Operand::Expr(cst::Expr::Infix(infix)) => {
+                    next = self.start_infix(&mut pending, &infix);
+                    continue;
+                }
+                Operand::Expr(cst::Expr::Prefix(prefix)) => {
+                    next = self.start_prefix(&mut pending, &prefix);
                     continue;
                 }
                 Operand::Expr(cst::Expr::Path(path)) => match self.path(&path)? {
@@ -1038,6 +1110,32 @@ impl Lowerer<'_> {
                     done = self.ast.alloc_expr(expr, self.source(range))?;
                     continue;
                 }
+                Some(Pending::Group { range }) => {
+                    let expr = Expr::Group { inner: done };
+                    done = self.ast.alloc_expr(expr, self.source(range))?;
+                    continue;
+                }
+                Some(Pending::Operator(mut operator)) => {
+                    operator.operands.push(done);
+                    if let Some(operand) = operator.remaining.next() {
+                        pending.push(Pending::Operator(operator));
+                        return Ok(Ascent::Next(operand));
+                    }
+                    let PendingOperator {
+                        range,
+                        symbol,
+                        fixity,
+                        operands,
+                        ..
+                    } = operator;
+                    let expr = Expr::Operator {
+                        symbol,
+                        fixity,
+                        operands,
+                    };
+                    done = self.ast.alloc_expr(expr, self.source(range))?;
+                    continue;
+                }
                 Some(Pending::Path {
                     range,
                     left_range,
@@ -1079,6 +1177,16 @@ impl Lowerer<'_> {
 }
 
 impl Lowerer<'_> {
+    /// The symbol of the operator application `node` with the operator
+    /// token `operator`; the parser always adds the token, so without one
+    /// the symbol is empty and has the span of the application.
+    fn symbol(&self, node: &SyntaxNode, operator: Option<&SyntaxToken>) -> Ident {
+        operator.map_or_else(
+            || Ident::new("", self.source(node.text_range())),
+            |token| Ident::new(token.text(), self.source(token.text_range())),
+        )
+    }
+
     /// Starts lowering a path: its left side is a name, lowered to a type
     /// name; or an expression, which remains to be lowered in a type
     /// position of its own; or missing, an error type position (the parser
@@ -1306,6 +1414,49 @@ fn gap(parent: &SyntaxNode, before: Option<TextSize>) -> TextRange {
         .last()
         .unwrap_or_else(|| parent.text_range().start());
     TextRange::empty(end)
+}
+
+/// The integer literal `literal`, or an error if it is malformed.
+fn int_literal(literal: &cst::Literal) -> Expr {
+    literal
+        .digits()
+        .and_then(|digits| IntValue::from_str_radix(digits.digits(), digits.radix()).ok())
+        .map_or(Expr::Error, Expr::IntLiteral)
+}
+
+/// Starts lowering the parentheses `paren`: pushes the pending group and
+/// returns its inner expression; `()` has no inner expression, an error.
+fn start_group(pending: &mut Vec<Pending>, paren: &cst::ParenExpr) -> Operand {
+    let syntax = paren.syntax();
+    pending.push(Pending::Group {
+        range: syntax.text_range(),
+    });
+    let before = paren.r_paren().map(|token| token.text_range().start());
+    paren
+        .inner()
+        .map_or_else(|| Operand::Error(gap(syntax, before)), Operand::Expr)
+}
+
+/// Starts lowering an operator application with the range `range`, the
+/// operator token `operator` of `fixity` and the `operands` in source
+/// order: pushes it as pending and returns its first operand.
+fn start_operator(
+    pending: &mut Vec<Pending>,
+    range: TextRange,
+    operator: Ident,
+    fixity: Fixity,
+    operands: Vec<Operand>,
+) -> Operand {
+    let mut remaining = operands.into_iter();
+    let first = remaining.next().unwrap_or(Operand::Error(range));
+    pending.push(Pending::Operator(PendingOperator {
+        range,
+        symbol: operator,
+        fixity,
+        operands: Vec::new(),
+        remaining,
+    }));
+    first
 }
 
 /// Whether an import has no syntax error: exactly `import`, a name, any

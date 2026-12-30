@@ -46,8 +46,8 @@ pub(crate) const NOT_SUPPORTED_YET: &str = "E0023";
 /// The primary label text of a diagnostic [`NOT_SUPPORTED_YET`].
 pub(crate) const NOT_SUPPORTED_YET_LABEL: &str = "not supported yet";
 
-/// An operator that the operator environment does not contain.
-pub(crate) const UNSUPPORTED_OPERATOR: &str = "E0024";
+/// A run that is no active operator in its position (decision 0032, §3).
+pub(crate) const INACTIVE_OPERATOR: &str = "E0024";
 
 /// An expression whose syntax tree exceeds the depth limit.
 pub(crate) const EXPRESSION_TOO_DEEP: &str = "E0025";
@@ -65,6 +65,10 @@ pub(crate) const NAMING_CONVENTION: &str = "E0055";
 /// Code of the diagnostics for a malformed project file and a `project`
 /// declaration outside it (decision 0025, §1, §21).
 pub(crate) const PROJECT_FILE: &str = "E0063";
+
+/// Operators that cannot be combined without parentheses (decision 0032,
+/// §8, §9).
+pub(crate) const OPERATORS_NEED_PARENTHESES: &str = "E0079";
 
 /// The error `E0023` with the message `message`, for syntax that is not
 /// supported yet at `span`, labeled "not supported yet".

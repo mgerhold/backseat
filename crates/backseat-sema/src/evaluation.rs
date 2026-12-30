@@ -3284,6 +3284,8 @@ fn transfers(db: &Database, root: ExprId, sites: &mut Vec<EvaluationSite>) {
                 | Expr::Unit
                 | Expr::TokenSequence(_)
                 | Expr::Class(_)
+                | Expr::Group { .. }
+                | Expr::Operator { .. }
                 | Expr::Error,
             )
             | None => {}

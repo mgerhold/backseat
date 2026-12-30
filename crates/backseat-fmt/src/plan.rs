@@ -61,7 +61,19 @@ pub(crate) struct FilePlan {
 /// initializations (formatted like compile-time blocks, decision 0026, §15), classes and
 /// imports, and the `project` declaration of a project file (decision 0025, §1).
 pub(crate) fn plan(input: &Input<'_>, root: &SyntaxNode, diagnostics: &[Diagnostic]) -> FilePlan {
-    let labels = label_ranges(diagnostics);
+    let mut labels = label_ranges(diagnostics);
+    // A body in which the expression parser stopped silently, at an operator of an error group
+    // (decision 0032, §7), is erroneous without a diagnostic: its error node counts as a label.
+    labels.extend(
+        root.descendants()
+            .filter(|node| {
+                node.kind() == SyntaxKind::ErrorNode
+                    && node
+                        .ancestors()
+                        .any(|ancestor| ancestor.kind() == SyntaxKind::TokenGroup)
+            })
+            .map(|node| node.text_range()),
+    );
     let project_file = root.kind() == SyntaxKind::ProjectFile;
     let nodes: Vec<SyntaxNode> = root
         .children()
@@ -381,7 +393,7 @@ mod tests {
             .unwrap();
         let parse = backseat_syntax::parse(file, text).unwrap();
         let root = parse.syntax();
-        let input = Input::new(file, text, &root, 0);
+        let input = Input::new(file, text, &root, 0, &crate::input::NO_OPERATORS);
         // The primary label lies between the functions; the secondary label is on `2`.
         let diagnostic = Diagnostic::error("example")
             .with_primary_span(backseat_base::Span::new(file, range(26, 26)))

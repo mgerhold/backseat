@@ -190,7 +190,7 @@ fn diagnostics_of_all_parsing_stages() {
         [
             ("unexpected character `€` (U+20AC)", "€"),
             ("expected a declaration, found `}`", "}"),
-            ("unsupported operator `+`", "+"),
+            ("unknown operator `+`", "+"),
         ]
     );
 }

@@ -841,6 +841,20 @@ impl<'ast> Dump<'ast> {
                 children.push(("class", Node::Class(*class)));
                 f.write_str(" class")
             }
+            Some(Expr::Group { inner }) => {
+                children.push(("inner", Node::Expr(*inner)));
+                f.write_str(" group")
+            }
+            Some(Expr::Operator {
+                symbol,
+                fixity,
+                operands,
+            }) => {
+                for operand in operands {
+                    children.push(("operand", Node::Expr(*operand)));
+                }
+                write!(f, " operator {} {:?}", fixity.name(), symbol.text())
+            }
             Some(Expr::Error) => f.write_str(" error"),
             None => Ok(()),
         }

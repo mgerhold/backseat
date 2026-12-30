@@ -60,7 +60,8 @@ pub enum ExprSlot {
         /// The position of the argument, counted from 0.
         index: u32,
     },
-    /// The operand of a compile-time expression.
+    /// The operand of a compile-time expression, or the inner expression of
+    /// a group.
     Operand(ExprId),
     /// The expression of the splice at `index` of a token-sequence
     /// literal.
@@ -517,7 +518,7 @@ impl Ast {
                         index: u32::try_from(index).ok()?,
                     })
                 }
-                Expr::Comptime { .. } => Some(ExprSlot::Operand(parent)),
+                Expr::Comptime { .. } | Expr::Group { .. } => Some(ExprSlot::Operand(parent)),
                 Expr::TokenSequence(tokens) => {
                     let index = tokens
                         .splices()
@@ -534,6 +535,7 @@ impl Ast {
                 | Expr::Unit
                 | Expr::Path { .. }
                 | Expr::Class(_)
+                | Expr::Operator { .. }
                 | Expr::Error => None,
             },
             NodeId::TypeExpr(ty) => Some(ExprSlot::TypeExpr(ty)),
@@ -581,10 +583,12 @@ impl Ast {
                 | Expr::TokenSequence(_)
                 | Expr::Path { .. }
                 | Expr::Class(_)
+                | Expr::Group { .. }
+                | Expr::Operator { .. }
                 | Expr::Error => Err(AstError::NoSlot { slot }),
             },
             ExprSlot::Operand(operand) => match self.expr(operand).ok_or(unknown)? {
-                Expr::Comptime { .. } => Err(AstError::SlotOccupied { slot }),
+                Expr::Comptime { .. } | Expr::Group { .. } => Err(AstError::SlotOccupied { slot }),
                 Expr::IntLiteral(_)
                 | Expr::Name(_)
                 | Expr::Call { .. }
@@ -593,6 +597,7 @@ impl Ast {
                 | Expr::TokenSequence(_)
                 | Expr::Path { .. }
                 | Expr::Class(_)
+                | Expr::Operator { .. }
                 | Expr::Error => Err(AstError::NoSlot { slot }),
             },
             ExprSlot::Splice { literal, index } => match self.expr(literal).ok_or(unknown)? {
@@ -610,6 +615,8 @@ impl Ast {
                 | Expr::TokenSequence(_)
                 | Expr::Path { .. }
                 | Expr::Class(_)
+                | Expr::Group { .. }
+                | Expr::Operator { .. }
                 | Expr::Error => Err(AstError::NoSlot { slot }),
             },
             ExprSlot::TypeExpr(ty) => match self.type_expr(ty).ok_or(unknown)? {
@@ -632,6 +639,8 @@ impl Ast {
                 | Expr::TokenSequence(_)
                 | Expr::Path { .. }
                 | Expr::Class(_)
+                | Expr::Group { .. }
+                | Expr::Operator { .. }
                 | Expr::Error => Err(AstError::NoSlot { slot }),
             },
         }
@@ -661,12 +670,12 @@ impl Ast {
                 };
                 *callee = new;
             }
-            ExprSlot::Operand(expr) => {
-                let Some(Expr::Comptime { operand }) = self.exprs.get_mut(expr.index()) else {
-                    return Err(missing);
-                };
-                *operand = new;
-            }
+            ExprSlot::Operand(expr) => match self.exprs.get_mut(expr.index()) {
+                Some(Expr::Comptime { operand } | Expr::Group { inner: operand }) => {
+                    *operand = new;
+                }
+                _ => return Err(missing),
+            },
             ExprSlot::Argument { call, index } => {
                 *self
                     .argument_list_mut(call)
@@ -779,6 +788,8 @@ impl Ast {
             | Expr::TokenSequence(_)
             | Expr::Path { .. }
             | Expr::Class(_)
+            | Expr::Group { .. }
+            | Expr::Operator { .. }
             | Expr::Error => None,
         }
     }

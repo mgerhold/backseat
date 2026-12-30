@@ -11,7 +11,12 @@
 use std::ops::RangeInclusive;
 
 use backseat_base::{FileId, TextRange, TextSize};
-use backseat_syntax::{SyntaxElement, SyntaxKind, SyntaxNode};
+use backseat_syntax::{OperatorEnvironment, SyntaxElement, SyntaxKind, SyntaxNode};
+
+/// The empty operator environment, for text that is parsed without operators: the contents of a
+/// token-sequence literal until they are parsed with the module's operator set (decision 0032,
+/// §17; task 10 of decision 0031, §20).
+pub(crate) static NO_OPERATORS: OperatorEnvironment = OperatorEnvironment::new();
 
 /// A non-trivia token, a comment or a token-sequence literal of the input.
 #[derive(Clone, Copy, Debug)]
@@ -62,12 +67,22 @@ pub(crate) struct Input<'a> {
     elements: Vec<Element<'a>>,
     /// The offset of the end of the file.
     end: TextSize,
+    /// The operators with which the text was parsed, which give the groups of a chain's
+    /// operators (decision 0032, §17).
+    environment: &'a OperatorEnvironment,
 }
 
 impl<'a> Input<'a> {
     /// Collects the elements of `text`, the source text of `file` whose lossless CST is rooted
-    /// at `root`; the text starts at column `first_column` of its first line.
-    pub(crate) fn new(file: FileId, text: &'a str, root: &SyntaxNode, first_column: usize) -> Self {
+    /// at `root` and was parsed with `environment`; the text starts at column `first_column`
+    /// of its first line.
+    pub(crate) fn new(
+        file: FileId,
+        text: &'a str,
+        root: &SyntaxNode,
+        first_column: usize,
+        environment: &'a OperatorEnvironment,
+    ) -> Self {
         let mut elements = Vec::new();
         let mut newlines = 0;
         // The tokens of a literal, the tokens of its splices included, are not elements of the
@@ -112,7 +127,13 @@ impl<'a> Input<'a> {
             first_column,
             elements,
             end: root.text_range().end(),
+            environment,
         }
+    }
+
+    /// The operators with which the text was parsed.
+    pub(crate) const fn environment(&self) -> &'a OperatorEnvironment {
+        self.environment
     }
 
     /// The file of the source text.

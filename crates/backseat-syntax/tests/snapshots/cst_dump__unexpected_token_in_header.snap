@@ -1,5 +1,6 @@
 ---
 source: crates/backseat-syntax/tests/cst_dump.rs
+assertion_line: 178
 expression: "render(\"function main() ~> I32 + 1 { 42 }\")"
 ---
 SourceFile@0..33
@@ -30,5 +31,5 @@ SourceFile@0..33
         Whitespace@31..32 " "
       RBrace@32..33 "}"
 --- diagnostics ---
-error: expected `{`, found `+` @ 23..24 "+"
-  label: expected `{`
+error: operators in type positions are not supported yet @ 23..24 "+"
+  label: not supported yet

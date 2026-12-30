@@ -1,5 +1,6 @@
 ---
 source: crates/backseat-syntax/tests/runs_and_marker.rs
+assertion_line: 465
 expression: "render(&[\"comptime let x =-1; 0\", \"comptime let x ==1; 0\", \"a <> b\", \"x*-1\",\n\"#x\", \"`{ a #b }`\",])"
 ---
 function f0() ~> I32 {
@@ -27,10 +28,10 @@ function f5() ~> I32 {
 [E0021] expected `=`, found `==` @ 5:20 "=="
   label: expected `=`
   help: add a space: `= =`
-[E0024] unsupported operator `<>` @ 8:7 "<>"
-  label: not an operator here
-[E0024] unsupported operator `*-` @ 11:6 "*-"
-  label: not an operator here
+[E0024] unknown operator `<>` @ 8:7 "<>"
+  label: not an active operator here
+[E0024] unknown operator `*-` @ 11:6 "*-"
+  label: not an active operator here
 [E0021] unexpected `#` @ 14:5 "#"
   label: not inside a token sequence
   help: a bound name `#name` is only allowed inside a token-sequence literal

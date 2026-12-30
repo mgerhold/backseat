@@ -147,6 +147,16 @@ impl Gap {
         }
     }
 
+    /// The gap before an operator of a broken operator chain (decision 0032, §17): the operator
+    /// starts a line at `level`, own-line comments are at `level` as well, and blank lines are
+    /// removed, also next to comments (continuation positions).
+    pub(crate) const fn chain_break(level: usize) -> Self {
+        Self {
+            keep_blank_lines: false,
+            ..Self::line_break(level, level, false, false)
+        }
+    }
+
     /// The gap between two imports (decision 0025, §18): a line break, and no blank lines, also
     /// not next to comments.
     pub(crate) const fn between_imports() -> Self {

@@ -900,9 +900,18 @@ pub(crate) fn with_primary(
     }
 }
 
-/// The source span of a node, if it has one.
+/// The source span of a node, if it has one. A group is its contents
+/// (decision 0032-operator-syntax, §11): the span of a parenthesized
+/// expression is that of the expression inside, so that a diagnostic about
+/// its value labels the contents.
 pub(crate) fn node_span(db: &Database, node: NodeId) -> Option<Span> {
-    db.program_now().provenance(node)?.span()
+    let ast = db.program_now();
+    let node = if let NodeId::Expr(expr) = node {
+        NodeId::Expr(ast.ungrouped(expr))
+    } else {
+        node
+    };
+    ast.provenance(node)?.span()
 }
 
 /// The source span of a declared name, if it has one.

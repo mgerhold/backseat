@@ -202,6 +202,19 @@ fn dumps_a_run_as_one_token() {
     assert!(dump.contains("Punct@3..5 \"<>\"\n"), "{dump}");
 }
 
+/// A program with grouping parentheses (decision 0032, §11).
+const PARENTHESES_PROGRAM: &str = "function main() ~> I32 {\n    ((main))((comptime 42))\n}\n";
+
+#[test]
+fn dumps_cst_of_parentheses() {
+    insta::assert_snapshot!(dump_program("parens.bs", PARENTHESES_PROGRAM, &["cst"]));
+}
+
+#[test]
+fn dumps_ast_of_parentheses() {
+    insta::assert_snapshot!(dump_program("parens.bs", PARENTHESES_PROGRAM, &["ast"]));
+}
+
 #[test]
 fn dumps_cst_of_reference_program() {
     insta::assert_snapshot!(dump_reference_program("cst"));

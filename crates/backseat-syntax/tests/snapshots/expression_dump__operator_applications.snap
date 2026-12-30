@@ -1,0 +1,64 @@
+---
+source: crates/backseat-syntax/tests/expression_dump.rs
+assertion_line: 158
+expression: "render_operators(\"-a * (b + c) - d |> f(x)\")"
+---
+SourceFile@0..51
+  Function@0..51
+    FunctionKw@0..8 "function"
+    Whitespace@8..9 " "
+    Ident@9..13 "main"
+    ParameterList@13..15
+      LParen@13..14 "("
+      RParen@14..15 ")"
+    Whitespace@15..16 " "
+    ReturnType@16..22
+      Arrow@16..18 "~>"
+      Whitespace@18..19 " "
+      TypeName@19..22
+        Ident@19..22 "I32"
+    Whitespace@22..23 " "
+    Block@23..51
+      LBrace@23..24 "{"
+      TokenGroup@24..50
+        Whitespace@24..25 " "
+        InfixExpr@25..49
+          InfixExpr@25..41
+            InfixExpr@25..37
+              PrefixExpr@25..27
+                Punct@25..26 "-"
+                NameRef@26..27
+                  Ident@26..27 "a"
+              Whitespace@27..28 " "
+              Punct@28..29 "*"
+              Whitespace@29..30 " "
+              ParenExpr@30..37
+                LParen@30..31 "("
+                InfixExpr@31..36
+                  NameRef@31..32
+                    Ident@31..32 "b"
+                  Whitespace@32..33 " "
+                  Punct@33..34 "+"
+                  Whitespace@34..35 " "
+                  NameRef@35..36
+                    Ident@35..36 "c"
+                RParen@36..37 ")"
+            Whitespace@37..38 " "
+            Punct@38..39 "-"
+            Whitespace@39..40 " "
+            NameRef@40..41
+              Ident@40..41 "d"
+          Whitespace@41..42 " "
+          Punct@42..44 "|>"
+          Whitespace@44..45 " "
+          Call@45..49
+            NameRef@45..46
+              Ident@45..46 "f"
+            ArgumentList@46..49
+              LParen@46..47 "("
+              NameRef@47..48
+                Ident@47..48 "x"
+              RParen@48..49 ")"
+        Whitespace@49..50 " "
+      RBrace@50..51 "}"
+--- diagnostics ---

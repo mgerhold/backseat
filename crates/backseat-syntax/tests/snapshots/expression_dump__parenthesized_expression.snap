@@ -1,5 +1,6 @@
 ---
 source: crates/backseat-syntax/tests/expression_dump.rs
+assertion_line: 230
 expression: "render_body(\"(42)\")"
 ---
 SourceFile@0..31
@@ -21,12 +22,11 @@ SourceFile@0..31
       LBrace@23..24 "{"
       TokenGroup@24..30
         Whitespace@24..25 " "
-        ErrorNode@25..29
+        ParenExpr@25..29
           LParen@25..26 "("
-          IntLiteral@26..28 "42"
+          Literal@26..28
+            IntLiteral@26..28 "42"
           RParen@28..29 ")"
         Whitespace@29..30 " "
       RBrace@30..31 "}"
 --- diagnostics ---
-error: parenthesized expressions are not supported yet @ 25..26 "("
-  label: not supported yet

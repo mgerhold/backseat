@@ -9,7 +9,10 @@ use backseat_syntax::cst::{
     ExprStmt, ExternDecl, Function, Literal, NameRef, Parameter, ParameterList, ReturnType,
     SourceFile, Stmt, TokenGroup, TokenSequence, TypeName, UnitLiteral, UnsafeBlock,
 };
-use backseat_syntax::{BackseatLanguage, Parse, SyntaxKind, SyntaxToken, parse, parse_structure};
+use backseat_syntax::{
+    Associativity, BackseatLanguage, OperatorEnvironment, Parse, SyntaxKind, SyntaxToken, parse,
+    parse_structure, parse_with_environment,
+};
 use rowan::Language as _;
 
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
@@ -247,8 +250,10 @@ fn call(expression: Option<Expr>) -> Call {
 
 /// A short description of `expression` for comparisons: the literal or the
 /// name, `callee(arguments)` for a call, `comptime operand`,
-/// `unsafe { statement; tail }`, `left::name` for a path, or
-/// `class { n members }` for an anonymous class.
+/// `unsafe { statement; tail }`, `left::name` for a path,
+/// `class { n members }` for an anonymous class, `(inner)` for
+/// parentheses, and `(lhs op rhs)` and `(op operand)` for operator
+/// applications.
 fn describe(expression: &Expr) -> String {
     match expression {
         Expr::Literal(literal) => text(literal.int_literal()).unwrap(),
@@ -294,6 +299,18 @@ fn describe(expression: &Expr) -> String {
             let members = class.body().unwrap().members().count();
             format!("class {{ {members} members }}")
         }
+        Expr::Paren(paren) => format!("({})", describe(&paren.inner().unwrap())),
+        Expr::Infix(infix) => format!(
+            "({} {} {})",
+            describe(&infix.lhs().unwrap()),
+            text(infix.operator()).unwrap(),
+            describe(&infix.rhs().unwrap())
+        ),
+        Expr::Prefix(prefix) => format!(
+            "({}{})",
+            text(prefix.operator()).unwrap(),
+            describe(&prefix.operand().unwrap())
+        ),
     }
 }
 
@@ -360,7 +377,7 @@ fn missing_expression_parts_are_none() {
     assert_eq!(tail("function main() ~> I32 {}"), None);
     assert_eq!(tail_of("/* only a comment */"), None);
     assert_eq!(tail_of("+ 1"), None);
-    assert_eq!(tail_of("(42)"), None);
+    assert_eq!(tail_of(")"), None);
     // In the structural CST, bodies are unresolved.
     let mut sources = SourceMap::new();
     let file = sources.add("test.bs", REFERENCE_PROGRAM).unwrap();
@@ -901,4 +918,75 @@ fn unsafe_block_accessors() {
         .find_map(UnsafeBlock::cast)
         .unwrap();
     assert_eq!(block.body().unwrap().r_brace(), None);
+}
+
+/// The tail expression of a function `main` with the body `contents`, parsed with an
+/// environment with the left-associative infix operators `+` (below) and `*` and the prefix
+/// operator `-` (above both).
+fn operator_tail(contents: &str) -> Option<Expr> {
+    let mut environment = OperatorEnvironment::new();
+    let additive = environment.add_group("Additive");
+    let multiplicative = environment.add_group("Multiplicative");
+    let negation = environment.add_group("Negation");
+    environment.add_relation(multiplicative, additive).unwrap();
+    environment.add_relation(negation, multiplicative).unwrap();
+    environment.add_infix("+", additive, Associativity::Left);
+    environment.add_infix("*", multiplicative, Associativity::Left);
+    environment.add_prefix("-", negation);
+    let text = format!("function main() ~> I32 {{ {contents} }}");
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", &text).unwrap();
+    let parse = parse_with_environment(file, &text, &environment).unwrap();
+    assert_eq!(parse.diagnostics().as_slice(), [], "{contents:?}");
+    let [function] = parse
+        .source_file()
+        .functions()
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    function.body().unwrap().tail_expression()
+}
+
+#[test]
+fn operator_applications_and_parentheses() {
+    // Decision 0032, §12: the operands and the operator of each application.
+    let expression = operator_tail("-a * (b + c) + d").unwrap();
+    assert_eq!(describe(&expression), "(((-a) * ((b + c))) + d)");
+    let Expr::Infix(sum) = expression else {
+        panic!("expected an infix application");
+    };
+    assert_eq!(text(sum.operator()), Some("+".to_owned()));
+    let Some(Expr::Infix(product)) = sum.lhs() else {
+        panic!("expected a product");
+    };
+    let Some(Expr::Prefix(negation)) = product.lhs() else {
+        panic!("expected a prefix application");
+    };
+    assert_eq!(text(negation.operator()), Some("-".to_owned()));
+    assert_eq!(describe(&negation.operand().unwrap()), "a");
+    let Some(Expr::Paren(paren)) = product.rhs() else {
+        panic!("expected parentheses");
+    };
+    assert_eq!(text(paren.l_paren()), Some("(".to_owned()));
+    assert_eq!(text(paren.r_paren()), Some(")".to_owned()));
+    assert_eq!(describe(&paren.inner().unwrap()), "(b + c)");
+}
+
+#[test]
+fn missing_operator_parts_are_none() {
+    let mut sources = SourceMap::new();
+    let text = "function main() ~> I32 { (1 }";
+    let file = sources.add("test.bs", text).unwrap();
+    let parse = parse(file, text).unwrap();
+    let [function] = parse
+        .source_file()
+        .functions()
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let Some(Expr::Paren(paren)) = function.body().unwrap().tail_expression() else {
+        panic!("expected parentheses");
+    };
+    assert_eq!(paren.r_paren(), None);
+    assert_eq!(describe(&paren.inner().unwrap()), "1");
 }

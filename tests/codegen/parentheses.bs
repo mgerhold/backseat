@@ -1,0 +1,12 @@
+function answer() ~> I32 {
+    (42)
+}
+
+function pick(first: I32, second: I32) ~> I32 {
+    ((second))
+}
+
+function main() ~> I32 {
+    comptime let chosen = (answer());
+    (pick)(1, ((pick))((comptime chosen), (comptime answer())))
+}

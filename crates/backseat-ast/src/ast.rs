@@ -868,8 +868,9 @@ impl Ast {
     /// Returns [`AstError::UnknownNode`] if a node that `expr` refers to (the
     /// callee or an argument of a call, the operand of a compile-time
     /// expression, the body of an unsafe block, the expression of a splice,
-    /// the left side of a path or the class of an anonymous class
-    /// expression) does not exist, [`AstError::Attached`] if
+    /// the left side of a path, the class of an anonymous class
+    /// expression, the inner expression of a group or an operand of an
+    /// operator application) does not exist, [`AstError::Attached`] if
     /// one of them already has a parent or occurs twice, and
     /// [`AstError::TooManyNodes`] if the expression arena is full.
     ///
@@ -890,6 +891,8 @@ impl Ast {
                 .collect(),
             Expr::Path { left, .. } => vec![(*left).into()],
             Expr::Class(class) => vec![(*class).into()],
+            Expr::Group { inner } => vec![(*inner).into()],
+            Expr::Operator { operands, .. } => operands.iter().copied().map(NodeId::from).collect(),
             Expr::IntLiteral(_) | Expr::Name(_) | Expr::Unit | Expr::Error => Vec::new(),
         };
         self.check_children(&children)?;
@@ -1345,6 +1348,18 @@ impl Ast {
     #[must_use]
     pub fn expr(&self, id: ExprId) -> Option<&Expr> {
         self.exprs.get(id.index())
+    }
+
+    /// The expression inside any number of [groups](Expr::Group) around
+    /// `id`: `id` itself unless it is a group, the inner expression of
+    /// `(f)`, and `f` for `((f))` (decision 0032, §11). Semantic analysis
+    /// treats a group as its contents.
+    #[must_use]
+    pub fn ungrouped(&self, mut id: ExprId) -> ExprId {
+        while let Some(Expr::Group { inner }) = self.expr(id) {
+            id = *inner;
+        }
+        id
     }
 
     /// The referent of `node` if it is a name expression or a type name that

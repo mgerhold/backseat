@@ -327,6 +327,19 @@ fn runtime_body(db: &Database, function: Callable) -> RuntimeBody {
     }
 }
 
+/// The function that a call with the callee `callee` calls, if it is one: a
+/// function is called by its name or, for a static function, by a path; the
+/// left side of a path is a compile-time context.
+fn called_function(db: &Database, callee: ExprId) -> Option<Callable> {
+    match db.program_now().expr(callee) {
+        Some(Expr::Path { .. }) => path_callable(db, callee),
+        _ => match db.resolve_name_now(callee) {
+            Some(Definition::Function(function)) => Some(Callable::Function(function)),
+            _ => None,
+        },
+    }
+}
+
 /// The runtime calls and compile-time-only operations of the body of
 /// `function` (see [`runtime_body`]).
 fn runtime_body_of(db: &Database, function: FunctionId) -> RuntimeBody {
@@ -378,10 +391,13 @@ fn runtime_body_of(db: &Database, function: FunctionId) -> RuntimeBody {
                     }
                 }
                 Some(Expr::Call { callee, .. }) => {
+                    // A group calls its contents (decision
+                    // 0032-operator-syntax, §11).
+                    let target = ast.ungrouped(*callee);
                     // A call of `Memoize(F)` is a call of the memo intrinsic
                     // (decision 0022-factories-and-identity, §8), reported
                     // as one operation with its arguments.
-                    if is_memoize_call(db, *callee) {
+                    if is_memoize_call(db, target) {
                         body.operations.push(Operation::Intrinsic {
                             call: id,
                             intrinsic: Intrinsic::Memoize,
@@ -389,7 +405,7 @@ fn runtime_body_of(db: &Database, function: FunctionId) -> RuntimeBody {
                         walk.skip_children();
                         continue;
                     }
-                    if let Some(intrinsic) = intrinsic_callee(db, *callee) {
+                    if let Some(intrinsic) = intrinsic_callee(db, target) {
                         // A registration outside `init` is reported by type
                         // checking (`E0023`) wherever it stands, so it is no
                         // operation of its own.
@@ -409,17 +425,7 @@ fn runtime_body_of(db: &Database, function: FunctionId) -> RuntimeBody {
                         walk.skip_children();
                         continue;
                     }
-                    // A function is called by its name or, for a static
-                    // function, by a path; the left side of a path is a
-                    // compile-time context.
-                    let called = match ast.expr(*callee) {
-                        Some(Expr::Path { .. }) => path_callable(db, *callee),
-                        _ => match db.resolve_name_now(*callee) {
-                            Some(Definition::Function(called)) => Some(Callable::Function(called)),
-                            _ => None,
-                        },
-                    };
-                    let Some(called) = called else {
+                    let Some(called) = called_function(db, target) else {
                         continue;
                     };
                     if signature(db, called)
@@ -447,6 +453,8 @@ fn runtime_body_of(db: &Database, function: FunctionId) -> RuntimeBody {
                     | Expr::Name(_)
                     | Expr::Unit
                     | Expr::Path { .. }
+                    | Expr::Group { .. }
+                    | Expr::Operator { .. }
                     | Expr::Error,
                 )
                 | None => {}

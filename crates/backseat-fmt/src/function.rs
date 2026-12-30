@@ -10,13 +10,15 @@
 //! of a class, from its `{` to its `}`, is a single **unit** whose members are laid out by
 //! [`class`], one level deeper than the line on which its `class` stands. The
 //! roles of the other delimiters come from the CST: the `(` of the parameter list, the `(` of a
-//! call in a type position of the header, the `(` of any other call, the `{` of the body, the
-//! `{` of an unsafe block and the `$(` of a splice (decision 0021, §15); every `;` in a block
-//! ends a statement.
+//! call in a type position of the header, the `(` of any other call, the `(` of parentheses
+//! (decision 0032, §11), the `{` of the body, the `{` of an unsafe block and the `$(` of a
+//! splice (decision 0021, §15); every `;` in a block ends a statement. So do the roles of the
+//! operator runs, infix or prefix, and the **outermost operator chains**, which break before
+//! the operators of their loosest group when they do not fit (decision 0032, §17).
 
 use std::ops::Range;
 
-use backseat_syntax::{SyntaxKind, SyntaxNode};
+use backseat_syntax::{Associativity, GroupOrder, OperatorEnvironment, SyntaxKind, SyntaxNode};
 
 use crate::class::{self, Braces};
 use crate::input::{Element, Input};
@@ -62,6 +64,24 @@ struct Splice {
     continuation: usize,
 }
 
+/// Open parentheses `(…)` around an expression (decision 0032, §17): never split, with no space
+/// inside; the positions inside are continuation positions.
+#[derive(Clone, Copy, Debug)]
+struct Paren {
+    /// The level of continuation lines inside the parentheses.
+    continuation: usize,
+}
+
+/// An outermost operator chain with the broken layout (decision 0032, §17), from its first to
+/// its last position.
+#[derive(Clone, Copy, Debug)]
+struct BrokenChain {
+    /// The position of the chain's last token.
+    last: usize,
+    /// The level of the lines that start with an operator of the chain's loosest group.
+    level: usize,
+}
+
 /// An open context of the layout.
 #[derive(Clone, Copy, Debug)]
 enum Context {
@@ -71,17 +91,42 @@ enum Context {
     List(List),
     /// A splice.
     Splice(Splice),
+    /// Parentheses around an expression.
+    Paren(Paren),
+    /// A broken operator chain.
+    Chain(BrokenChain),
 }
 
 impl Context {
-    /// The level of continuation lines in the context.
+    /// The level of continuation lines in the context; in a broken chain, one level deeper
+    /// than its operator lines.
     const fn continuation(self) -> usize {
         match self {
             Self::Block(block) => block.level + 1,
             Self::List(list) => list.continuation,
             Self::Splice(splice) => splice.continuation,
+            Self::Paren(paren) => paren.continuation,
+            Self::Chain(chain) => chain.level + 1,
         }
     }
+
+    /// Whether the context leaves the layout of the contexts around it unchanged for lists and
+    /// chains inside it: a splice or parentheses.
+    const fn is_transparent(self) -> bool {
+        matches!(self, Self::Splice(_) | Self::Paren(_))
+    }
+}
+
+/// An outermost operator chain of the declaration (decision 0032, §17): the tree of operator
+/// applications at the top of an expression, below a `comptime` and through prefix operators,
+/// not inside parentheses.
+#[derive(Clone, Debug)]
+struct Chain {
+    /// The position of the chain's last token.
+    last: usize,
+    /// The positions of the operators of the chain's loosest group on its spine, before which
+    /// the broken layout breaks.
+    breaks: Vec<usize>,
 }
 
 /// The role of a parenthesized list, from the CST.
@@ -95,6 +140,8 @@ enum ListRole {
     HeaderType,
     /// Any other argument list: split by the width (decision 0008, §6).
     Arguments,
+    /// The `(` of parentheses around an expression (decision 0032, §11): never split.
+    Paren,
 }
 
 /// A position of the layout: a non-trivia token, a token-sequence literal or the body of a
@@ -134,6 +181,10 @@ struct FunctionLayout<'i, 'a, 'd> {
     literals: Vec<Option<Literal<'a>>>,
     /// For each position: the role of the list whose `(` it is, if any.
     lists: Vec<Option<ListRole>>,
+    /// For each position: whether it is a prefix operator (decision 0032, §17).
+    prefix: Vec<bool>,
+    /// For each position: the outermost operator chain that starts at it, if any.
+    chains: Vec<Option<Chain>>,
     /// The position of the `{` that opens the body of a function or compile-time block, or the
     /// number of positions for a declaration without one.
     body_open: usize,
@@ -214,6 +265,8 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
             }
         }
         let (lists, body_open) = roles(input, node, &tokens);
+        let prefix = operator_roles(input, node, &tokens);
+        let chains = chains(input, node, &tokens);
         Self {
             input,
             declaration,
@@ -221,6 +274,8 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
             closing,
             literals,
             lists,
+            prefix,
+            chains,
             body_open,
         }
     }
@@ -235,6 +290,27 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
     /// The kind of the token at `position`.
     fn kind(&self, position: usize) -> Option<SyntaxKind> {
         self.tokens.get(position).map(|unit| unit.kind)
+    }
+
+    /// Whether the token at `position` is the `(` of parentheses around an expression.
+    fn is_paren(&self, position: usize) -> bool {
+        self.lists.get(position).copied().flatten() == Some(ListRole::Paren)
+    }
+
+    /// Whether the token at `position` is the `(` of a list: a parameter or argument list.
+    fn is_list(&self, position: usize) -> bool {
+        self.kind(position) == Some(SyntaxKind::LParen) && !self.is_paren(position)
+    }
+
+    /// Whether the token at `position` is a prefix operator.
+    fn is_prefix(&self, position: usize) -> bool {
+        self.prefix.get(position).copied().unwrap_or(false)
+    }
+
+    /// Whether the flat layout puts no space after the prefix operator at `previous`: it is
+    /// attached to its operand, except that a space keeps two runs apart (`- -x`).
+    fn attached(&self, previous: usize, position: usize) -> bool {
+        self.is_prefix(previous) && self.kind(position) != Some(SyntaxKind::Punct)
     }
 
     /// Whether the token at `position` is the `:` of a parameter.
@@ -295,6 +371,9 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
     /// Writes the declaration.
     fn write(&self, writer: &mut Writer<'_, '_>) {
         let mut contexts: Vec<Context> = Vec::new();
+        // For each position: the level of its line if it is an operator before which a broken
+        // chain breaks.
+        let mut breaks: Vec<Option<usize>> = vec![None; self.tokens.len()];
         // The indentation level of the line with the last `unsafe` of an unsafe block.
         let mut unsafe_level = 0;
         // The indentation level of the line with the last `class` of a class body.
@@ -308,10 +387,31 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
                     .comments_after(previous)
                     .map(GapItem::Comment)
                     .collect();
-                let gap = self.gap(previous, position, comments.is_empty(), contexts.last());
+                let gap = self.gap(
+                    previous,
+                    position,
+                    comments.is_empty(),
+                    contexts.last(),
+                    &breaks,
+                );
                 writer.gap(&comments, Some(element.newlines_before), false, &gap);
             }
-            if unit.kind == SyntaxKind::LParen {
+            if let Some(Some(chain)) = self.chains.get(position)
+                && let Some(broken) = self.open_chain(writer, position, chain, &contexts)
+            {
+                for &operator in &chain.breaks {
+                    if let Some(slot) = breaks.get_mut(operator) {
+                        *slot = Some(broken.level);
+                    }
+                }
+                contexts.push(Context::Chain(broken));
+            }
+            if self.is_paren(position) {
+                let continuation = contexts
+                    .last()
+                    .map_or(BODY_LEVEL, |context| context.continuation());
+                contexts.push(Context::Paren(Paren { continuation }));
+            } else if unit.kind == SyntaxKind::LParen {
                 let list = self.open_list(writer, position, &contexts);
                 contexts.push(Context::List(list));
             } else if unit.kind == SyntaxKind::SpliceOpen {
@@ -343,6 +443,9 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
                 _ => writer.text(element.text),
             }
             if matches!(unit.kind, SyntaxKind::RParen | SyntaxKind::RBrace) {
+                contexts.pop();
+            }
+            while matches!(contexts.last(), Some(Context::Chain(chain)) if chain.last == position) {
                 contexts.pop();
             }
             // The trailing comma of a split list is added directly after its last item.
@@ -385,9 +488,15 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
         position: usize,
         no_comments: bool,
         context: Option<&Context>,
+        breaks: &[Option<usize>],
     ) -> Gap {
         let x = self.kind(previous);
         let y = self.kind(position);
+        // An operator of the loosest group of a broken chain starts its line (decision 0032,
+        // §17).
+        if let Some(Some(level)) = breaks.get(position) {
+            return Gap::chain_break(*level);
+        }
         if let Some(Context::Block(block)) = context {
             if x == Some(SyntaxKind::LBrace) {
                 if y == Some(SyntaxKind::RBrace) {
@@ -437,14 +546,23 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
         let continuation = context.map_or(BODY_LEVEL, |context| context.continuation());
         let split = match context {
             Some(Context::List(list)) if list.split => Some(list),
-            Some(Context::List(_) | Context::Block(_) | Context::Splice(_)) | None => None,
+            Some(
+                Context::List(_)
+                | Context::Block(_)
+                | Context::Splice(_)
+                | Context::Paren(_)
+                | Context::Chain(_),
+            )
+            | None => None,
         };
         let closes_splice =
             y == Some(SyntaxKind::RParen) && matches!(context, Some(Context::Splice(_)));
-        if matches!(
-            y,
-            Some(SyntaxKind::LParen | SyntaxKind::Comma | SyntaxKind::Semicolon)
-        ) || self.is_colon(position)
+        // Infix operators have a space on both sides, prefix operators are attached to their
+        // operand (decision 0032, §17), and parentheses are not attached to what precedes them.
+        if matches!(y, Some(SyntaxKind::Comma | SyntaxKind::Semicolon))
+            || self.is_list(position)
+            || self.attached(previous, position)
+            || self.is_colon(position)
             || matches!(x, Some(SyntaxKind::SpliceOpen | SyntaxKind::ColonColon))
             || y == Some(SyntaxKind::ColonColon)
             || self.is_marker(previous)
@@ -486,11 +604,12 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
             level: writer.line_level(),
             continuation,
         };
-        // A flat list cannot contain a line break, also not inside a splice in it.
+        // A flat list cannot contain a line break, also not inside a splice or parentheses in
+        // it.
         let enclosing = contexts
             .iter()
             .rev()
-            .find(|context| !matches!(context, Context::Splice(_)));
+            .find(|context| !context.is_transparent());
         if matches!(enclosing, Some(Context::List(list)) if !list.split) {
             return flat;
         }
@@ -505,6 +624,8 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
             .flatten()
             .unwrap_or(ListRole::Arguments);
         let split = match role {
+            // Parentheses are not lists; the caller does not open them as one.
+            ListRole::Paren => false,
             // An empty parameter list is never split; comments in it stay in continuation
             // positions, as in the header of decision 0008, §4 (decision 0017, §9).
             ListRole::Parameters if empty => false,
@@ -550,7 +671,7 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
                 continue;
             }
             let mut comments = self.comments_after(position);
-            let comment_after_paren = kind == Some(SyntaxKind::LParen)
+            let comment_after_paren = self.is_list(position)
                 && !comments.is_empty()
                 && self.kind(position + 1) != Some(SyntaxKind::RParen);
             let trailing_comma = kind == Some(SyntaxKind::RParen)
@@ -585,6 +706,14 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
                 width += self.element(position).map_or(0, Element::width);
             }
             let kind = self.kind(position);
+            // A list inside that must be split ends its line after its `(`.
+            if position > open
+                && self.is_list(position)
+                && let Some(list_close) = self.closing.get(position).copied().flatten()
+                && self.forces_split(position, list_close)
+            {
+                return (width, true);
+            }
             let empty_block = kind == Some(SyntaxKind::LBrace) && self.is_empty_block(position);
             if kind == Some(SyntaxKind::LBrace) && !empty_block {
                 // `unsafe {` ends its line.
@@ -688,24 +817,90 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
         width
     }
 
+    /// Chooses the layout of the outermost operator chain `chain` that starts at `position`
+    /// (decision 0032, §17), with the writer positioned where its first token goes and
+    /// `contexts` the open contexts: `None` for the flat layout, or the broken chain. Inside a
+    /// flat list the chain is flat. Otherwise it is broken if a comment at its top level forces
+    /// a line break, or if its flat text, together with the text before it on its line and the
+    /// token that must follow it, ends after the maximum width; the text is measured up to the
+    /// first line break that the output must contain.
+    fn open_chain(
+        &self,
+        writer: &Writer<'_, '_>,
+        position: usize,
+        chain: &Chain,
+        contexts: &[Context],
+    ) -> Option<BrokenChain> {
+        let enclosing = contexts
+            .iter()
+            .rev()
+            .find(|context| !context.is_transparent());
+        if matches!(enclosing, Some(Context::List(list)) if !list.split) {
+            return None;
+        }
+        let broken = BrokenChain {
+            last: chain.last,
+            level: writer.line_level() + 1,
+        };
+        if self.chain_comment_forces_break(position, chain.last) {
+            return Some(broken);
+        }
+        let (width, ends_early) = self.flat_width(position, chain.last);
+        let following = if ends_early {
+            0
+        } else {
+            match self.kind(chain.last + 1) {
+                Some(SyntaxKind::Comma | SyntaxKind::RParen | SyntaxKind::Semicolon) => 1,
+                Some(_) | None => 0,
+            }
+        };
+        (writer.column() + width + following > MAX_WIDTH).then_some(broken)
+    }
+
+    /// Whether a comment at the top level of the chain from `first` to `last` forces a line
+    /// break: in a gap that is not inside parentheses, an argument list, a block or a splice of
+    /// the chain.
+    fn chain_comment_forces_break(&self, first: usize, last: usize) -> bool {
+        let mut depth = 0_usize;
+        for position in first..last {
+            match self.kind(position) {
+                Some(SyntaxKind::LParen | SyntaxKind::LBrace | SyntaxKind::SpliceOpen) => {
+                    depth += 1;
+                }
+                Some(SyntaxKind::RParen | SyntaxKind::RBrace) => depth = depth.saturating_sub(1),
+                Some(_) | None => {}
+            }
+            if depth == 0
+                && self
+                    .comments_after(position)
+                    .any(|index| self.input.forces_line_break(index))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Whether the flat layout puts a space between the tokens at `previous` and `position`
     /// of a header or of a flat list (see [`FunctionLayout::gap`]): everywhere except before
-    /// `(`, `)`, `,`, `;`, `:` and `::` and after `(`, `$(`, `::` and the marker `#`.
+    /// the `(` of a list, `)`, `,`, `;`, `:` and `::`, after `(`, `$(`, `::` and the marker `#`,
+    /// and after a prefix operator that is attached to its operand.
     fn flat_space(&self, previous: usize, position: usize) -> bool {
         let tight_before = matches!(
             self.kind(position),
             Some(
-                SyntaxKind::LParen
-                    | SyntaxKind::RParen
+                SyntaxKind::RParen
                     | SyntaxKind::Comma
                     | SyntaxKind::Semicolon
                     | SyntaxKind::ColonColon
             )
-        ) || self.is_colon(position);
+        ) || self.is_list(position)
+            || self.is_colon(position);
         let tight_after = matches!(
             self.kind(previous),
             Some(SyntaxKind::LParen | SyntaxKind::SpliceOpen | SyntaxKind::ColonColon)
-        ) || self.is_marker(previous);
+        ) || self.is_marker(previous)
+            || self.attached(previous, position);
         !(tight_before || tight_after)
     }
 }
@@ -734,6 +929,8 @@ fn roles(input: &Input<'_>, node: &SyntaxNode, tokens: &[Unit]) -> (Vec<Option<L
                 body_open = position;
             }
             continue;
+        } else if parent.kind() == SyntaxKind::ParenExpr {
+            ListRole::Paren
         } else if parent.kind() == SyntaxKind::ParameterList {
             ListRole::Parameters
         } else if parent
@@ -755,4 +952,149 @@ fn roles(input: &Input<'_>, node: &SyntaxNode, tokens: &[Unit]) -> (Vec<Option<L
         }
     }
     (lists, body_open)
+}
+
+/// The token of the CST of the declaration `node` at the unit `unit`.
+fn unit_token(
+    input: &Input<'_>,
+    node: &SyntaxNode,
+    unit: &Unit,
+) -> Option<backseat_syntax::SyntaxToken> {
+    input
+        .element(unit.first)
+        .and_then(|element| node.token_at_offset(element.range.start()).right_biased())
+}
+
+/// For each of the positions `tokens` of the declaration `node`: whether it is the operator of
+/// a prefix operator application (decision 0032, §12).
+fn operator_roles(input: &Input<'_>, node: &SyntaxNode, tokens: &[Unit]) -> Vec<bool> {
+    tokens
+        .iter()
+        .map(|unit| {
+            unit.kind == SyntaxKind::Punct
+                && unit_token(input, node, unit)
+                    .and_then(|token| token.parent())
+                    .is_some_and(|parent| parent.kind() == SyntaxKind::PrefixExpr)
+        })
+        .collect()
+}
+
+/// For each of the positions `tokens` of the declaration `node`: the outermost operator chain
+/// that starts at it (decision 0032, §17), outside class bodies and literals, which are laid
+/// out separately.
+fn chains(input: &Input<'_>, node: &SyntaxNode, tokens: &[Unit]) -> Vec<Option<Chain>> {
+    let mut chains = vec![None; tokens.len()];
+    let starts: Vec<usize> = tokens
+        .iter()
+        .filter_map(|unit| input.element(unit.first))
+        .map(Element::start)
+        .collect();
+    // The position of the unit that starts at the byte offset `offset`, or that contains it.
+    let position_at = |offset: usize| {
+        starts
+            .partition_point(|&start| start <= offset)
+            .checked_sub(1)
+    };
+    let environment = input.environment();
+    for root in node
+        .descendants()
+        .filter(|candidate| is_chain_root(candidate, node))
+    {
+        let Some(first) = position_at(usize::from(root.text_range().start())) else {
+            continue;
+        };
+        let end = usize::from(root.text_range().end());
+        let Some(last) = position_at(end.saturating_sub(1)) else {
+            continue;
+        };
+        let breaks = loosest_operators(&root, environment)
+            .into_iter()
+            .filter_map(&position_at)
+            .collect();
+        if let Some(slot) = chains.get_mut(first) {
+            *slot = Some(Chain { last, breaks });
+        }
+    }
+    chains
+}
+
+/// Whether `candidate`, a node of the declaration `declaration`, is the root of an outermost
+/// operator chain: an infix application that is not part of another chain (through prefix
+/// operators and `comptime`) and not inside parentheses, and not inside a class body or a
+/// literal of the declaration.
+fn is_chain_root(candidate: &SyntaxNode, declaration: &SyntaxNode) -> bool {
+    if candidate.kind() != SyntaxKind::InfixExpr {
+        return false;
+    }
+    let inside_unit = candidate
+        .ancestors()
+        .skip(1)
+        .take_while(|ancestor| ancestor != declaration)
+        .any(|ancestor| {
+            matches!(
+                ancestor.kind(),
+                SyntaxKind::ClassBody | SyntaxKind::TokenSequence
+            )
+        });
+    if inside_unit {
+        return false;
+    }
+    let above = candidate
+        .ancestors()
+        .skip(1)
+        .find(|ancestor| {
+            !matches!(
+                ancestor.kind(),
+                SyntaxKind::PrefixExpr | SyntaxKind::ComptimeExpr
+            )
+        })
+        .map(|ancestor| ancestor.kind());
+    !matches!(above, Some(SyntaxKind::InfixExpr | SyntaxKind::ParenExpr))
+}
+
+/// The byte offsets of the operators of the loosest group on the spine of the chain whose root
+/// is the infix application `root` (decision 0032, §17): the root's operator and, for a
+/// left-associative group, those of its left operands of the same group, for a
+/// right-associative group those of its right operands; in source order.
+fn loosest_operators(root: &SyntaxNode, environment: &OperatorEnvironment) -> Vec<usize> {
+    let operator = |node: &SyntaxNode| {
+        node.children_with_tokens()
+            .filter_map(backseat_syntax::SyntaxElement::into_token)
+            .find(|token| token.kind() == SyntaxKind::Punct)
+    };
+    let Some(root_operator) = operator(root) else {
+        return Vec::new();
+    };
+    let Some(root_info) = environment.infix(root_operator.text()) else {
+        return vec![usize::from(root_operator.text_range().start())];
+    };
+    let mut offsets = vec![usize::from(root_operator.text_range().start())];
+    let mut node = root.clone();
+    loop {
+        let operands: Vec<SyntaxNode> = node
+            .children()
+            .filter(|child| child.kind() != SyntaxKind::ErrorNode)
+            .collect();
+        let next = match root_info.associativity() {
+            Associativity::Left => operands.first().cloned(),
+            Associativity::Right => operands.last().cloned(),
+            Associativity::None => None,
+        };
+        let Some(next) = next.filter(|next| next.kind() == SyntaxKind::InfixExpr) else {
+            break;
+        };
+        let Some(next_operator) = operator(&next) else {
+            break;
+        };
+        let same_group = environment.infix(next_operator.text()).is_some_and(|info| {
+            environment.compare(info.group(), root_info.group()) == GroupOrder::Equal
+        });
+        if !same_group {
+            break;
+        }
+        offsets.push(usize::from(next_operator.text_range().start()));
+        node = next;
+    }
+    offsets.sort_unstable();
+    offsets
 }

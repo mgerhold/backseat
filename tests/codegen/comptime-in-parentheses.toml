@@ -1,0 +1,7 @@
+# `comptime` directly inside parentheses applies to their contents (decision 0032 §10).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42

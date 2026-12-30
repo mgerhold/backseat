@@ -6,7 +6,7 @@
 //! store.
 
 use backseat_base::Span;
-use backseat_syntax::SyntaxKind;
+use backseat_syntax::{Fixity, SyntaxKind};
 
 use crate::id::{
     AttributeId, BindingId, BlockId, ClassId, ExprId, ExternFunctionId, FunctionId, MemberId,
@@ -15,7 +15,8 @@ use crate::id::{
 use crate::int_value::IntValue;
 use crate::provenance::Provenance;
 
-/// An identifier that declares a name, with its own provenance.
+/// An identifier that declares a name, with its own provenance; also the
+/// symbol of an [operator application](Expr::Operator).
 ///
 /// Declared names need their own location because diagnostics point at
 /// them (for example a duplicate function definition), while the node that
@@ -1024,6 +1025,26 @@ pub enum Expr {
     /// An anonymous class expression `class { members }` (decision 0022,
     /// §2): the expression refers to its [`Class`] node.
     Class(ClassId),
+    /// A parenthesized expression `( inner )` (decision 0032, §11). It
+    /// keeps the written structure; semantic analysis treats it as its
+    /// contents.
+    Group {
+        /// The expression inside the parentheses.
+        inner: ExprId,
+    },
+    /// An operator application (decision 0032, §12), unresolved: the
+    /// symbol as written, its fixity and the operands in source order (two
+    /// for an infix operator, one for a prefix operator). Which declaration
+    /// it uses is decided later (decisions 0033, 0034).
+    Operator {
+        /// The operator's symbol, the text of its run (e.g. `+`), with the
+        /// provenance of the operator token.
+        symbol: Ident,
+        /// Whether the operator is infix or prefix.
+        fixity: Fixity,
+        /// The operands in source order.
+        operands: Vec<ExprId>,
+    },
     /// An expression that could not be lowered from erroneous source, for
     /// example a malformed integer literal. It has no value, and semantic
     /// analysis reports no further diagnostics for it.

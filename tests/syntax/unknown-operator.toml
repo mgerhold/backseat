@@ -1,0 +1,12 @@
+# With the empty operator environment, every run is an unknown operator (decision 0032 §3; the
+# operator sets of decision 0031 §20 come with a later task).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0024"
+message = "unknown operator `+`"
+line = 2
+column = 7

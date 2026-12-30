@@ -40,14 +40,15 @@ fn diagnostics_with(text: &str, environment: &OperatorEnvironment) -> Vec<Diagno
     diagnostics
 }
 
-/// Parses `text` with the core environment and returns its diagnostics.
+/// Parses `text` with the empty environment, as [`parse`] does, and returns
+/// its diagnostics.
 fn diagnostics(text: &str) -> Vec<Diagnostic> {
     let mut sources = SourceMap::new();
     let file = sources.add("test.bs", text).unwrap();
     let from_parse = parse(file, text).unwrap().diagnostics().as_slice().to_vec();
     assert_eq!(
         from_parse,
-        diagnostics_with(text, &OperatorEnvironment::core())
+        diagnostics_with(text, &OperatorEnvironment::new())
     );
     from_parse
 }
@@ -117,10 +118,19 @@ fn valid_inputs_have_no_diagnostics() {
 }
 
 #[test]
-fn unsupported_infix_operator() {
-    assert_single("1 + 2", "unsupported operator `+`", 2, "+");
-    assert_single("f(1 * 2)", "unsupported operator `*`", 4, "*");
-    assert_single("x`", "unsupported operator `` ` ``", 1, "`");
+fn unknown_infix_operator() {
+    // Decision 0032, §3: with the empty environment every run is unknown.
+    assert_single("1 + 2", "unknown operator `+`", 2, "+");
+    assert_single("f(1 * 2)", "unknown operator `*`", 4, "*");
+    let text = body("1 + 2");
+    let diagnostic = &diagnostics(&text)[0];
+    assert_eq!(
+        diagnostic.primary_label().unwrap().message(),
+        Some("not an active operator here")
+    );
+    assert_eq!(diagnostic.help(), Vec::<String>::new());
+    // A reserved character is an unexpected token.
+    assert_single("x`", "expected `;` or `}`, found `` ` ``", 1, "`");
 }
 
 #[test]
@@ -169,42 +179,32 @@ fn empty_statement() {
 }
 
 #[test]
-fn unsupported_prefix_operator() {
-    assert_single("-1", "unsupported operator `-`", 0, "-");
-    assert_single("f(1, !x)", "unsupported operator `!`", 5, "!");
+fn unknown_prefix_operator() {
+    assert_single("-1", "unknown operator `-`", 0, "-");
+    // A reserved character is an unexpected token (decision 0032, §3).
+    assert_single(
+        "f(1, !x)",
+        "expected an expression or `)`, found `!`",
+        5,
+        "!",
+    );
 }
 
 #[test]
-fn call_without_the_call_operator() {
-    // Decision 0005, §10: the call grammar comes from the environment.
+fn calls_and_paths_are_built_in() {
+    // Decision 0031: calls and paths are built-in postfix forms, also with
+    // the empty environment.
     let empty = OperatorEnvironment::new();
-    let diagnostics = diagnostics_with(REFERENCE_PROGRAM, &empty);
-    let start = REFERENCE_PROGRAM.rfind("answer()").unwrap() + "answer".len();
-    assert_single_in(
-        REFERENCE_PROGRAM,
-        &diagnostics,
-        "unsupported operator `(`",
-        start,
-        "(",
-    );
-    let text = body("42");
-    assert_eq!(diagnostics_with(&text, &empty), []);
+    assert_eq!(diagnostics_with(REFERENCE_PROGRAM, &empty), []);
+    assert_eq!(diagnostics_with(&body("Point::origin()"), &empty), []);
 }
 
 #[test]
 fn parenthesized_expression() {
-    assert_single(
-        "(42)",
-        "parenthesized expressions are not supported yet",
-        0,
-        "(",
-    );
-    assert_single(
-        "f(1, (2))",
-        "parenthesized expressions are not supported yet",
-        5,
-        "(",
-    );
+    // Decision 0032, §11: grouping parentheses are built in.
+    for contents in ["(42)", "f(1, (2))", "((f))(x)", "(comptime f)(x)", "(unit)"] {
+        assert_eq!(diagnostics(&body(contents)), [], "{contents:?}");
+    }
 }
 
 #[test]
@@ -353,7 +353,7 @@ fn every_body_reports_its_first_problem() {
     assert_eq!(
         summaries,
         [
-            "unsupported operator `+`",
+            "unknown operator `+`",
             "expected an expression or `)`, found `,`"
         ]
     );
@@ -411,7 +411,7 @@ fn diagnostics_of_all_stages_are_ordered_by_position() {
                 "0x".to_owned()
             ),
             (
-                "unsupported operator `+`".to_owned(),
+                "unknown operator `+`".to_owned(),
                 (offset("+"), offset("+") + 1),
                 "+".to_owned()
             ),
@@ -426,7 +426,6 @@ fn diagnostics_of_all_stages_are_ordered_by_position() {
 
 #[test]
 fn diagnostics_have_the_code_of_their_cause() {
-    let without_call = |text: &str| diagnostics_with(&body(text), &OperatorEnvironment::new());
     let cases = [
         // Unexpected token.
         (diagnostics(&body("1 2")), "E0021"),
@@ -448,7 +447,7 @@ fn diagnostics_have_the_code_of_their_cause() {
         (diagnostics(&body("`{ x")), "E0022"),
         (diagnostics(&body("`{ { x }`")), "E0022"),
         // Syntax not supported yet.
-        (diagnostics(&body("(1)")), "E0023"),
+        (diagnostics(&body("(1, 2)")), "E0023"),
         (diagnostics(&body("{ 1 }")), "E0023"),
         (diagnostics(&body("let x = 1;")), "E0023"),
         (diagnostics(&body("comptime { 1 }")), "E0023"),
@@ -460,10 +459,9 @@ fn diagnostics_have_the_code_of_their_cause() {
         ),
         (diagnostics(&body("unsafe putchar(1)")), "E0021"),
         (diagnostics(&body("unsafe { f }()")), "E0021"),
-        // Unsupported operator.
+        // An operator that is not in the operator environment.
         (diagnostics(&body("1 + 2")), "E0024"),
         (diagnostics(&body("-1")), "E0024"),
-        (without_call("f()"), "E0024"),
         // Expression nested too deeply.
         (
             diagnostics(&body(&format!("f{}", "()".repeat(256)))),
@@ -697,17 +695,12 @@ fn malformed_comptime_let() {
     );
     assert_single("comptime let x = 1", "expected `;`, found `}`", 19, "}");
     // Other problems of the initializer keep their messages.
+    assert_single("comptime let x = 1 + 2;", "unknown operator `+`", 19, "+");
     assert_single(
-        "comptime let x = 1 + 2;",
-        "unsupported operator `+`",
+        "comptime let x = (1, 2);",
+        "tuples are not supported yet",
         19,
-        "+",
-    );
-    assert_single(
-        "comptime let x = (1);",
-        "parenthesized expressions are not supported yet",
-        17,
-        "(",
+        ",",
     );
     assert_single(
         "comptime let x = f(1;);",
@@ -739,13 +732,8 @@ fn missing_operand_of_comptime() {
         10,
         ",",
     );
-    assert_single("comptime +1", "unsupported operator `+`", 9, "+");
-    assert_single(
-        "comptime (1)",
-        "parenthesized expressions are not supported yet",
-        9,
-        "(",
-    );
+    assert_single("comptime +1", "unknown operator `+`", 9, "+");
+    assert_single("comptime ()", "expected an expression, found `)`", 10, ")");
     // A `;` where the operand is expected (decision 0013, §7).
     assert_single("comptime ;", "expected an expression, found `;`", 9, ";");
 }
@@ -806,7 +794,9 @@ fn comptime_counts_as_a_level_of_the_depth_limit() {
         .help()
         .to_vec();
     assert!(
-        help[0].contains("each call and each `comptime` adds a level"),
+        help[0].contains(
+            "each call, each operator, each pair of parentheses and each `comptime` adds a level"
+        ),
         "{help:?}"
     );
 }
@@ -1038,11 +1028,6 @@ fn unsafe_block_takes_no_call_suffix() {
         21,
         "(",
     );
-    // Without a call operator, a `(` after an expression stays an
-    // unsupported operator.
-    let text = body("f()");
-    let diagnostics = diagnostics_with(&text, &OperatorEnvironment::new());
-    assert_single_in(&text, &diagnostics, "unsupported operator `(`", at(1), "(");
 }
 
 #[test]
@@ -1161,7 +1146,7 @@ fn problems_inside_an_unsafe_block() {
         9,
         "{",
     );
-    assert_single("unsafe { 1 + 2 }", "unsupported operator `+`", 11, "+");
+    assert_single("unsafe { 1 + 2 }", "unknown operator `+`", 11, "+");
     // The parser continues after the block without reporting more.
     assert_single(
         "unsafe { 1 2 }; 3 4",

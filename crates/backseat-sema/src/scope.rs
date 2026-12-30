@@ -1096,7 +1096,14 @@ impl BodyScopes {
                     Some(Expr::TokenSequence(tokens)) => {
                         self.resolve_marked(db, scope, id, tokens.marked_paths());
                     }
-                    Some(Expr::Call { .. } | Expr::IntLiteral(_) | Expr::Unit | Expr::Error)
+                    Some(
+                        Expr::Call { .. }
+                        | Expr::IntLiteral(_)
+                        | Expr::Unit
+                        | Expr::Group { .. }
+                        | Expr::Operator { .. }
+                        | Expr::Error,
+                    )
                     | None => {}
                 }
             }

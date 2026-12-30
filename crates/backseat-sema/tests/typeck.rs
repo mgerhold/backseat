@@ -540,3 +540,45 @@ fn compile_time_arguments_count_and_are_checked() {
     assert_eq!(analyzed.syntax_errors, 0);
     assert_eq!(analyzed.codes(), ["E0010", "E0005"]);
 }
+
+#[test]
+fn operator_nodes_are_not_supported_yet() {
+    // Decision 0031, §20 (#488): until operator uses are analyzed, an
+    // operator node that reaches sema is `E0023` (not supported yet),
+    // labeled on the operator; no source program reaches it with the empty
+    // environment, so the AST is built with an environment of its own.
+    let mut environment = backseat_syntax::OperatorEnvironment::new();
+    let additive = environment.add_group("Additive");
+    let negation = environment.add_group("Negation");
+    environment.add_relation(negation, additive).unwrap();
+    environment.add_infix("+", additive, backseat_syntax::Associativity::Left);
+    environment.add_prefix("-", negation);
+    for (text, operator) in [
+        ("function main() ~> I32 { 1 + 2 }", "+"),
+        ("function main() ~> I32 { -(1) }", "-"),
+        ("function main() ~> I32 { comptime 1 + 2 }", "+"),
+        (
+            "function f(x: I32) ~> I32 { x }\nfunction main() ~> I32 { f(-1) }",
+            "-",
+        ),
+    ] {
+        let mut sources = SourceMap::new();
+        let file = sources.add("test.bs", text).unwrap();
+        let parse = backseat_syntax::parse_with_environment(file, text, &environment).unwrap();
+        assert_eq!(parse.diagnostics().as_slice(), [], "{text}");
+        let db = Database::new(text, lower(&parse).unwrap(), parse.diagnostics().clone());
+        let diagnostics: Vec<Diagnostic> = db.diagnostics().unwrap().to_vec();
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected one diagnostic for {text}, got {diagnostics:#?}");
+        };
+        assert_eq!(diagnostic.message(), "operators are not supported yet");
+        assert_eq!(diagnostic.code().map(DiagnosticCode::as_str), Some("E0023"));
+        let label = diagnostic.primary_label().unwrap();
+        assert_eq!(label.message(), Some("not supported yet"));
+        assert_eq!(
+            usize::from(label.span().range().start()),
+            text.find(operator).unwrap(),
+            "{text}"
+        );
+    }
+}

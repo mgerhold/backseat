@@ -21,8 +21,8 @@ use backseat_base::{FileId, SourceMap, TextRange, TextSize};
 use backseat_diagnostics::Severity;
 use backseat_syntax::cst::{AstNode as _, Block, Expr};
 use backseat_syntax::{
-    OperatorEnvironment, Parse, SyntaxKind, SyntaxNode, lex, parse, parse_project_file,
-    parse_structure, parse_with_environment,
+    Associativity, OperatorEnvironment, Parse, SyntaxKind, SyntaxNode, lex, parse,
+    parse_project_file, parse_structure, parse_with_environment,
 };
 
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
@@ -571,6 +571,21 @@ function extern() ~> I32 { 0 }",
     "function main() ~> I32 { init { } } init { init { }; `{ init { } }`; }",
     "init { on_class_complete(f)",
     "comptime { inject(`{ init { } export init { } }`); }",
+    // Operators and parentheses (decision 0032).
+    // With bound names, marked paths and attributes (decisions 0035, 0036).
+    "[[a]] function main() ~> I32 { `{ #a + #b::c * (#d) $(x + -y) #+ #(1) }`; -(x) + #y }",
+    "[[a, b]] export function f() ~> I32 { [[c]] -1 + 2; (#x) * [[d]] }",
+    "class C { [[a]] x: Array(I32, 2 * -5); [[b]] function g() ~> I32 { -a ** b } }",
+    "function main() ~> I32 { -a * (b + c) - d |> f(x) ** -2 ** 3 }",
+    "function main() ~> I32 { (42) + ((f))(x) + (comptime f)(x); (1 + 2) * 3 }",
+    "function main() ~> I32 { a == b == c; a + b %% c; a %% b + c * d; - -x; --x; x*--y }",
+    "function main() ~> I32 { a <+ b + c; -a ** b; -a * b; -a + b }",
+    "function main() ~> I32 { (); (a, b); (1 }",
+    "function main() ~> I32 { (Point)::seen(); x * comptime y; -comptime f() }",
+    "function main() ~> I32 { 1 +; f(1 +, 2); f(1 + ); (1 + ) a = b; a : b; a => b }",
+    "function f() ~> I32 + 1 { 0 } function g(x: -I32, y: (I32)) ~> Array(I32, 2 * 5) { 0 }",
+    "class C { x: Array(I32, 2 * -5); y: (I32); z: *I32; }",
+    "function main() ~> I32 { `{ $(a + b) $(-(c)) }`; unsafe { -1 + 2 } }",
 ];
 
 /// Lexes `text` in `file` and checks every invariant of the result.
@@ -616,13 +631,49 @@ fn check(file: FileId, text: &str) {
     check_cst(file, text);
 }
 
+/// An environment with operators of every kind (decision 0032): the groups
+/// `Pipeline < Additive < Multiplicative < Negation < Power`, a
+/// non-associative `==` below `Additive`, an unrelated `%%`, a prefix `-`
+/// and `--`, and an operator `<+` of an error group.
+fn operators() -> OperatorEnvironment {
+    let mut environment = OperatorEnvironment::new();
+    let pipeline = environment.add_group("Pipeline");
+    let comparison = environment.add_group("Comparison");
+    let additive = environment.add_group("Additive");
+    let multiplicative = environment.add_group("Multiplicative");
+    let negation = environment.add_group("Negation");
+    let power = environment.add_group("Power");
+    let mixing = environment.add_group("Mixing");
+    let unknown = environment.add_error_group("Unknown");
+    for (higher, lower) in [
+        (comparison, pipeline),
+        (additive, comparison),
+        (multiplicative, additive),
+        (negation, multiplicative),
+        (power, negation),
+    ] {
+        environment.add_relation(higher, lower).unwrap();
+    }
+    environment.add_infix("|>", pipeline, Associativity::Left);
+    environment.add_infix("==", comparison, Associativity::None);
+    environment.add_infix("+", additive, Associativity::Left);
+    environment.add_infix("-", additive, Associativity::Left);
+    environment.add_infix("*", multiplicative, Associativity::Left);
+    environment.add_infix("**", power, Associativity::Right);
+    environment.add_infix("%%", mixing, Associativity::Left);
+    environment.add_infix("<+", unknown, Associativity::Left);
+    environment.add_prefix("-", negation);
+    environment.add_prefix("--", negation);
+    environment
+}
+
 /// The parsing entry points: the structural parser alone, both stages with
-/// the core environment and both stages without operators.
+/// the empty environment and both stages with [`operators`].
 fn parsers() -> [fn(FileId, &str) -> Parse; 3] {
     [
         |file, text| parse_structure(file, text).unwrap(),
         |file, text| parse(file, text).unwrap(),
-        |file, text| parse_with_environment(file, text, &OperatorEnvironment::new()).unwrap(),
+        |file, text| parse_with_environment(file, text, &operators()).unwrap(),
     ]
 }
 
@@ -637,11 +688,11 @@ const MAX_NODE_DEPTH: usize = 4 + 6 * 256;
 /// Parses `text` in `file` with every entry point and checks every invariant
 /// of the CSTs and the diagnostics.
 fn check_cst(file: FileId, text: &str) {
-    let [structure, full, no_operators] = parsers().map(|parser| parser(file, text));
-    for parse in [&structure, &full, &no_operators] {
+    let [structure, full, with_operators] = parsers().map(|parser| parser(file, text));
+    for parse in [&structure, &full, &with_operators] {
         check_parse(file, text, parse);
     }
-    for parse in [&full, &no_operators] {
+    for parse in [&full, &with_operators] {
         check_expressions(text, parse);
         // The expression stage adds diagnostics to those of the structural
         // parser, which keep their order.
@@ -654,7 +705,7 @@ fn check_cst(file: FileId, text: &str) {
     // Parsing is deterministic.
     for (parser, parse) in parsers()
         .into_iter()
-        .zip([&structure, &full, &no_operators])
+        .zip([&structure, &full, &with_operators])
     {
         let again = parser(file, text);
         assert_eq!(again.green(), parse.green());
@@ -743,6 +794,11 @@ fn check_expressions(text: &str, parse: &Parse) {
                 _ => false,
             };
             assert!(valid, "{kind:?} children {children:?} in {text:?}");
+        } else if matches!(
+            kind,
+            SyntaxKind::ParenExpr | SyntaxKind::InfixExpr | SyntaxKind::PrefixExpr
+        ) {
+            check_operator_node(text, kind, &children);
         } else if kind == SyntaxKind::ErrorNode {
             // Only attributes, which an error node of the structural parser
             // may hold (decision 0036, §6), are nodes inside an error node.
@@ -762,6 +818,20 @@ fn check_expressions(text: &str, parse: &Parse) {
         let depth = node.ancestors().count() - 1;
         assert!(depth <= MAX_NODE_DEPTH, "node too deep in {text:?}");
     }
+}
+
+/// Checks the children `children` of a parenthesized expression or an
+/// operator application of `kind` in the full CST of `text`: the operands or
+/// the contents, each possibly missing, and the error node of the rest of
+/// the body or of the parentheses.
+fn check_operator_node(text: &str, kind: SyntaxKind, children: &[SyntaxKind]) {
+    let operands = children
+        .iter()
+        .take_while(|&&child| Expr::can_cast(child))
+        .count();
+    let most = if kind == SyntaxKind::InfixExpr { 2 } else { 1 };
+    let valid = operands <= most && matches!(&children[operands..], [] | [SyntaxKind::ErrorNode]);
+    assert!(valid, "{kind:?} children {children:?} in {text:?}");
 }
 
 /// Checks the children `children` of a node of `kind` in the full CST of
@@ -836,10 +906,15 @@ fn check_milestone_3b_node(text: &str, kind: SyntaxKind, children: &[SyntaxKind]
         // Outside `project.bs`, only the three tokens (decision 0025, §1).
         assert_eq!(children, [], "{text:?}");
     } else if kind == SyntaxKind::Field {
-        // The type position, and the error node of the skipped rest.
+        // Its attributes (decision 0036), the type position, and the error
+        // node of the skipped rest.
         let is_type =
             |kind: SyntaxKind| matches!(kind, SyntaxKind::TypeName | SyntaxKind::TypeExpr);
-        let valid = match children {
+        let attributes = children
+            .iter()
+            .take_while(|&&kind| kind == SyntaxKind::Attribute)
+            .count();
+        let valid = match &children[attributes..] {
             [] | [SyntaxKind::ErrorNode] => true,
             [ty] | [ty, SyntaxKind::ErrorNode] => is_type(*ty),
             _ => false,
@@ -1542,6 +1617,61 @@ fn generated_expression_sequences() {
     }
 }
 
+/// Fragments of operator expressions (decision 0032), combined at random.
+const OPERATOR_FRAGMENTS: &[&str] = &[
+    "x",
+    "f",
+    "1",
+    "(",
+    "(",
+    ")",
+    ")",
+    ",",
+    " ",
+    "\n",
+    "// c\n",
+    "/* c */",
+    "+",
+    "-",
+    "--",
+    "*",
+    "**",
+    "|>",
+    "==",
+    "%%",
+    "<+",
+    "<>",
+    "=",
+    "!",
+    "::",
+    "comptime ",
+    "unit",
+    ";",
+    "`{ $(",
+    " }`",
+    "#",
+    "#x",
+    "[[a]] ",
+    "[[",
+    "]]",
+];
+
+#[test]
+fn generated_operator_sequences() {
+    let file = file_id();
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    for _ in 0..5_000 {
+        let len = rng.below(16);
+        let body: String = (0..len)
+            .map(|_| OPERATOR_FRAGMENTS[rng.below(OPERATOR_FRAGMENTS.len())])
+            .collect();
+        let text = format!("function main() ~> I32 {{ {body} }}");
+        check(file, &text);
+        check_trivia_independence(file, &text);
+        check(file, &format!("function main() ~> I32 {{ {body}"));
+    }
+}
+
 #[test]
 fn deeply_nested_expressions() {
     let file = file_id();
@@ -1568,6 +1698,20 @@ fn deeply_nested_expressions() {
         file,
         &format!("function main() ~> I32 {{ f({}) }}", ",".repeat(100_000)),
     );
+    // Operators and parentheses add a level each (decision 0032, §14).
+    for depth in [126, 127, 128, 254, 255, 256, 257, 20_000] {
+        let parens = format!("{}x{}", "(".repeat(depth), ")".repeat(depth));
+        check(file, &format!("function main() ~> I32 {{ {parens} }}"));
+        check(file, &format!("function main() ~> I32 {{ {parens}"));
+        let chain = format!("x{}", " + x".repeat(depth));
+        check(file, &format!("function main() ~> I32 {{ {chain} }}"));
+        let right = format!("x{}", " ** x".repeat(depth));
+        check(file, &format!("function main() ~> I32 {{ {right} }}"));
+        let prefixes = format!("{}x", "- ".repeat(depth));
+        check(file, &format!("function main() ~> I32 {{ {prefixes} }}"));
+        let mixed = format!("{}x{}", "-(x + ".repeat(depth), ")".repeat(depth));
+        check(file, &format!("function main() ~> I32 {{ {mixed} }}"));
+    }
     // Compile-time expressions add a level each (decision 0009, §3).
     for depth in [126, 127, 128, 255, 256, 257, 20_000] {
         let comptimes = "comptime ".repeat(depth);

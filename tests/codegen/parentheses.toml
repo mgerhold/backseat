@@ -1,0 +1,9 @@
+# Grouping parentheses (decision 0032 §11): a group is its contents, a call of a group calls the
+# contents through any number of groups, and `(comptime …)` evaluates only its contents at compile
+# time.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 42
