@@ -98,9 +98,9 @@ pub enum Symbol {
     Binding(BindingId),
     /// A module, by its path.
     Module(ModulePath),
-    /// A type of the built-in scope: `I32`, `Unit`, `TokenSequence` or `Type`.
+    /// A type of the prelude: `I32`, `Unit`, `TokenSequence` or `Type`.
     BuiltinType(Type),
-    /// An intrinsic of the built-in scope, e.g. `inject`.
+    /// An intrinsic of the prelude, e.g. `inject`.
     Intrinsic(Intrinsic),
 }
 
@@ -1079,7 +1079,9 @@ impl<'db> Names<'db> {
 /// other than whitespace stands before `start` on its line.
 fn documentation(text: &str, start: TextSize) -> Option<String> {
     let before = text.get(..usize::try_from(u32::from(start)).ok()?)?;
-    let line_start = before.rfind('\n').map_or(0, |index| index.saturating_add(1));
+    let line_start = before
+        .rfind('\n')
+        .map_or(0, |index| index.saturating_add(1));
     if !before.get(line_start..)?.trim().is_empty() {
         return None;
     }

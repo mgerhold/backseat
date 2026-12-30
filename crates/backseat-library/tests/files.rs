@@ -56,7 +56,12 @@ fn the_embedded_files_are_formatted() {
             file.path(),
             formatted.diagnostics()
         );
-        assert_eq!(formatted.text(), file.text(), "{} is not formatted", file.path());
+        assert_eq!(
+            formatted.text(),
+            file.text(),
+            "{} is not formatted",
+            file.path()
+        );
     }
 }
 

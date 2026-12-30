@@ -1,0 +1,27 @@
+# Intrinsic attributes belong to `core` (decision 0033 §3): before a class, a function and a
+# field of another module each is `E0080` (an intrinsic declaration outside `core`), labeled on
+# the attribute's path. The function's missing body adds no `E0081` (a function without a body).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0080"
+message = "intrinsic declarations are only allowed in the `core` library"
+line = 1
+column = 3
+
+[[diagnostics]]
+severity = "error"
+code = "E0080"
+message = "intrinsic declarations are only allowed in the `core` library"
+line = 4
+column = 3
+
+[[diagnostics]]
+severity = "error"
+code = "E0080"
+message = "intrinsic declarations are only allowed in the `core` library"
+line = 8
+column = 7

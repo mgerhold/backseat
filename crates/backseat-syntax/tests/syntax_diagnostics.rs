@@ -894,7 +894,10 @@ fn missing_body_of_a_function() {
     // Decision 0017, §11, amended by decision 0033-core-library-and-prelude, §3: a top-level
     // function that ends in `;` is no syntax error (semantic analysis reports `E0081`), but a
     // missing `{` before another token still is.
-    assert!(diagnostics("function f() ~> I32;\nfunction main() ~> I32 { 0 }").is_empty());
+    assert_eq!(
+        diagnostics("function f() ~> I32;\nfunction main() ~> I32 { 0 }").len(),
+        0
+    );
     assert_single(
         "function f() ~> I32 0 }\nfunction main() ~> I32 { 0 }",
         "expected `{`, found `0`",

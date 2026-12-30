@@ -158,10 +158,8 @@ fn a_literal_with_a_marker_and_no_splices_stays_a_constant() {
     analyzed.assert_builds();
     // `main` does not reach `emit` at runtime, so its checked BIR is asked for directly (decision
     // 0033-core-library-and-prelude, §14).
-    let CheckedFunctionBir::Built(emit) = analyzed
-        .db
-        .function_bir(analyzed.function("emit"))
-        .unwrap()
+    let CheckedFunctionBir::Built(emit) =
+        analyzed.db.function_bir(analyzed.function("emit")).unwrap()
     else {
         panic!("`emit` should have BIR");
     };

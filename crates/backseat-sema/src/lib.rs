@@ -212,7 +212,7 @@
 //! The file has a single namespace (decision 0005-milestone-1-grammar, §5). A
 //! name is looked up first among the functions and extern functions of the
 //! file (decision 0017-first-output-slice, §6) and its declared classes
-//! (decision 0020-classes-and-type-values, §1), then in the built-in scope. The functions are collected before any name is resolved,
+//! (decision 0020-classes-and-type-values, §1), then in the prelude (see [The core library and the prelude](#the-core-library-and-the-prelude)). The functions are collected before any name is resolved,
 //! so a call may precede the callee's definition. There is no overloading:
 //! the first declaration of a name declares it, later ones are duplicates,
 //! and a name always resolves to the first declaration, a function or an
@@ -240,7 +240,7 @@
 //! nor bindings are visible in other functions or in compile-time blocks. A
 //! name in a body is looked up first among the bindings in scope, the most
 //! recent first, then among the parameters, then among the functions of the
-//! file, then in the built-in scope ([`Database::resolve_name`]). A
+//! file, then in the prelude ([`Database::resolve_name`]). A
 //! parameter may therefore shadow a function or a built-in name, and a
 //! binding may shadow a parameter, a function, a built-in name and any
 //! earlier binding, also one of the same name in the same body. Signatures
@@ -269,7 +269,7 @@
 //! modules. "The file" above means the module of the code.
 //!
 //! - **Lookup** ([`Database::lookup_in`]): a name is looked up among the
-//!   module's imports, then its declarations, then in the built-in scope; a
+//!   module's imports, then its declarations, then in the prelude; a
 //!   body looks up its bindings and parameters first, as above. An import
 //!   always wins over a declaration of the same name, which is `E0004`
 //!   ("first imported here"), and over a built-in name. A name whose import
@@ -550,33 +550,60 @@
 //!   unaffected. [`Database::interpret`] reports such a run as
 //!   [`InterpretError::Failed`].
 //!
-//! # Built-in scope
+//! # The core library and the prelude
 //!
-//! The types `I32`, `Unit`, `TokenSequence` and `Type` and the intrinsics
-//! (`read_env`, `inject`, the reflection intrinsics, `Memoize` and
-//! `on_class_complete`) come from a **provisional built-in scope**, a bootstrap mechanism
-//! (architecture document §13) isolated in a private module: it contains
-//! only these four types (decision 0013-compile-time-blocks, §4,
-//! decision 0016-token-sequences-and-inject, §2, and decision
-//! 0020-classes-and-type-values, §6) and these intrinsics
-//! ([`Definition::Intrinsic`], decision 0015-capability-gate, §5) and will
-//! be replaced by the `core` library and the prelude. Since the file's
-//! functions are looked up first, a function named `I32`, `Unit` or
-//! `TokenSequence` (which returns `Type`, by the
-//! [naming convention](#naming-convention)) shadows the built-in type, and
-//! `~> I32`, `~> Unit` or `~> TokenSequence` then reports that the name is
-//! not a type; a function
-//! named `read_env`, `inject` or `on_class_complete` shadows the intrinsic.
+//! Every program mounts the core library `core` (decision
+//! 0033-core-library-and-prelude, §2) as a module of its own, in projects and
+//! in single-file mode: [`Database`] parses its embedded text
+//! (`backseat_library`), lowers it into the program store after the
+//! program's modules and checks it with them. Its file comes after the
+//! program's files in the source map (`<core>/core.bs`). Every lexical,
+//! syntax or semantic diagnostic of `core`'s sources is an internal compiler
+//! error (`E0034`).
+//!
+//! `core` declares the built-in types `I32`, `Unit`, `TokenSequence` and
+//! `Type` (`[[intrinsic::I32]] export class I32;`) and the intrinsics
+//! (`[[intrinsic::read_env]] export function read_env(name: TokenSequence)
+//! ~> I32;`; `Memoize` and `on_class_complete` without a signature), each
+//! once (§3). A private table of the compiler lists each intrinsic with its
+//! kind and, for a function with a signature, its parameter and return
+//! types; each intrinsic declaration of `core` is checked against it, and
+//! every failure is an internal compiler error (`E0034`). A valid
+//! declaration denotes its built-in type ([`Definition::BuiltinType`]) or
+//! intrinsic ([`Definition::Intrinsic`]); its identity is the built-in's, so
+//! `same_type(I32, core::I32)` is 1. An `intrinsic::` attribute in any other
+//! module is `E0080` (an intrinsic declaration outside `core`), and a
+//! function without a body that is no intrinsic declaration of `core` is
+//! `E0081` (a function without a body).
+//!
+//! **The prelude** (§4, §9): every module other than `core` sees `core`'s
+//! exported declarations after its own declarations and imports, so a
+//! declaration or an import shadows a prelude name silently; `core::I32` is
+//! always available as a path, and `core` is a top-level module for the
+//! first-segment rule in both modes (`E0068`, an ambiguous first segment),
+//! where a prelude name counts as a built-in name. An import from `core` is
+//! allowed in a single file. A built-in type prints plain where the
+//! prelude's name is visible and as `core::I32` where it is shadowed or not
+//! visible. `core` itself has no prelude: its own declarations are its
+//! names. A function named `I32`, `Unit` or `TokenSequence` (which returns
+//! `Type`, by the [naming convention](#naming-convention)) shadows the
+//! built-in type, and `~> I32` then reports that the name is not a type; a
+//! function named `read_env`, `inject` or `on_class_complete` shadows the
+//! intrinsic.
+//!
 //! A call of `on_class_complete` has type `Unit`; it registers a hook in an
 //! initialization or a module-level block (see [Hooks](#hooks)), and
-//! anywhere else it is `E0073`. Any other name is unresolved
-//! (`E0005`): there is no fallback that asks the host for an intrinsic it
-//! does not know (decision 0015, §5). The four arithmetic intrinsics
-//! `add_i32`, `sub_i32`, `mul_i32` and `neg_i32` are not in the scope:
-//! `core` declares them without `export` (decision
-//! 0033-core-library-and-prelude, §4), so a program cannot name them, and
+//! anywhere else it is `E0073`. There is no fallback that asks the host for
+//! an intrinsic it does not know (decision 0015, §5). The four arithmetic
+//! intrinsics `add_i32`, `sub_i32`, `mul_i32` and `neg_i32` are declared
+//! without `export` (§4), so they are not in the prelude, and
 //! `add_i32(1, 2)` is `E0005` unless the program declares such a name
 //! itself.
+//!
+//! **Lowering** (§14): [`Database::bir`] holds the runtime program, `main`
+//! and the functions it reaches; the functions that only compile-time code
+//! calls are [`Database::functions_called_at_compile_time`]. The intrinsics
+//! have no BIR.
 //!
 //! # Arithmetic overflow
 //!
@@ -943,7 +970,7 @@
 //! - **Resolution** (§3, §4, §5): the marked paths of a literal are resolved
 //!   when the body that holds the literal is checked, by the rules of the
 //!   same name or path written at the literal's position: bindings and
-//!   parameters, the module's declarations and imports, the built-in scope,
+//!   parameters, the module's declarations and imports, the prelude,
 //!   `Self` in a named class, module-qualified paths and the static
 //!   functions of a class. A name that is not found is `E0005` (an
 //!   undeclared name), never `E0006`, also if the literal never runs; a path
@@ -1613,7 +1640,9 @@
 //!
 //! [`Database::bir`] assembles the BIR program ([`backseat_ir::Program`])
 //! of a file without errors from the BIR of its functions, the input for
-//! LLVM lowering. Its result is a [`CheckedBir`]:
+//! LLVM lowering. Since decision 0033-core-library-and-prelude, §14, it is
+//! the runtime program: `main` and the functions it reaches, each under its
+//! ID; the intrinsics of `core` have no BIR. Its result is a [`CheckedBir`]:
 //!
 //! - [`CheckedBir::Built`]: the file has no errors, and this is its BIR.
 //! - [`CheckedBir::HasErrors`]: the file has errors, syntax or semantic
@@ -2035,7 +2064,7 @@ pub use backseat_interpreter::{
     CancellationFlag, Capability, EvaluationError, EvaluationErrorKind, ExecutionPolicy, FrameInfo,
     Refusal, TokenSequenceHandle, TypeHandle, Value,
 };
-pub use bir::{BirBuildError, CheckedBir, CheckedFunctionBir};
+pub use bir::{BirBuildError, CalledFunctions, CheckedBir, CheckedFunctionBir};
 pub use construct::{BlockFailure, BlockOutcome, BlockResult};
 pub use database::{Database, Definition, Frontend, FunctionSignature, Revision};
 pub use environment::Environment;

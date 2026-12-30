@@ -311,10 +311,8 @@ fn a_literal_in_an_injected_function_gets_a_handle_after_those_of_the_input() {
     // `tokens0` is the literal of the block; the injected literal is `tokens1`. `main` does not
     // reach `make` at runtime, so its BIR is not part of the runtime program (decision
     // 0033-core-library-and-prelude, §14).
-    let CheckedFunctionBir::Built(make) = analyzed
-        .db
-        .function_bir(analyzed.function("make"))
-        .unwrap()
+    let CheckedFunctionBir::Built(make) =
+        analyzed.db.function_bir(analyzed.function("make")).unwrap()
     else {
         panic!("`make` should have BIR");
     };

@@ -1418,7 +1418,7 @@ impl Scope<'_, '_> {
     /// What `name` at the node `at` denotes: `Self` inside a class (the
     /// innermost class around `at`, an anonymous one included), then the
     /// bindings, then the parameters, then the namespace of the module of
-    /// `at` and the built-in scope; `None` if nothing declares it.
+    /// `at` and the prelude; `None` if nothing declares it.
     fn resolve(&self, db: &Database, name: &str, at: NodeId) -> Option<Definition> {
         // A bound name of injected code denotes its referent, without a
         // lookup (decision 0035-hygiene-bound-names, §6).
@@ -1446,7 +1446,7 @@ impl Scope<'_, '_> {
     /// the first segment of a path (decision
     /// 0025-modules-imports-and-the-scheduler, §7): a binding or parameter
     /// in scope, an import or a declaration of the module of `at` (an
-    /// unresolved import included), or a name of the built-in scope.
+    /// unresolved import included), or a name of the prelude.
     pub(crate) fn candidate(&self, db: &Database, name: &str, at: NodeId) -> Option<Candidate> {
         if let Some(&binding) = self.bindings.get(name) {
             return Some(Candidate::Local(binding.into(), "compile-time binding"));
@@ -1477,7 +1477,7 @@ impl Scope<'_, '_> {
 /// What `name` names among the names of the module `module`, for the first
 /// segment of a path (decision 0025-modules-imports-and-the-scheduler, §7):
 /// an import or a declaration of the module (an unresolved import
-/// included), or a name of the built-in scope.
+/// included), or a name of the prelude.
 pub(crate) fn module_candidate(
     db: &Database,
     module: Option<ModuleId>,

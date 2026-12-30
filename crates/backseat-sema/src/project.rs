@@ -78,6 +78,9 @@ pub struct Project {
     core_file: Option<FileId>,
     /// Whether the core library is mounted.
     mounted: bool,
+    /// The text mounted as the core library: the embedded one, except in
+    /// the crate's tests of `core`'s checks.
+    core_text: &'static str,
 }
 
 /// One module of a [`Project`]: its path, the file ID of its source file,
@@ -155,6 +158,7 @@ impl Project {
             single_file: false,
             core_file: None,
             mounted: false,
+            core_text: backseat_library::core_text(),
         }
     }
 
@@ -168,6 +172,14 @@ impl Project {
     #[must_use]
     pub const fn with_core_file(mut self, file: FileId) -> Self {
         self.core_file = Some(file);
+        self
+    }
+
+    /// The project with `text` mounted as the core library instead of the
+    /// embedded text, for the tests of `core`'s checks.
+    #[cfg(test)]
+    pub(crate) const fn with_core_text(mut self, text: &'static str) -> Self {
+        self.core_text = text;
         self
     }
 
@@ -202,11 +214,13 @@ impl Project {
         self.single_file = self.is_single_file();
         self.mounted = true;
         let Some(file) = self.core_file.or_else(|| self.next_file()) else {
-            self.file_diagnostics
-                .push(crate::library::internal_error("there is no file ID left for `core`", None));
+            self.file_diagnostics.push(crate::library::internal_error(
+                "there is no file ID left for `core`",
+                None,
+            ));
             return;
         };
-        let parse = match backseat_library::parse_core(file) {
+        let parse = match backseat_syntax::parse(file, self.core_text) {
             Ok(parse) => parse,
             Err(error) => {
                 self.file_diagnostics
@@ -227,7 +241,7 @@ impl Project {
             .map(crate::library::as_internal_error)
             .collect();
         self.modules.retain(|module| module.path != path);
-        let module = ProjectModule::new(path, file, backseat_library::core_text(), diagnostics);
+        let module = ProjectModule::new(path, file, self.core_text, diagnostics);
         let position = self
             .modules
             .partition_point(|known| known.path < module.path);
@@ -474,8 +488,12 @@ impl ModuleTree {
 }
 
 /// The display path of the module `path` in notes:
-/// `src/shapes.bs`, or `src/geometry/` for an empty module.
+/// `src/shapes.bs`, or `src/geometry/` for an empty module, and the source
+/// name `<core>/core.bs` for the core library.
 pub(crate) fn module_file_name(path: &ModulePath, has_file: bool) -> String {
+    if *path == crate::library::core_path() {
+        return backseat_library::CORE_SOURCE_NAME.to_owned();
+    }
     let joined = path.segments().join("/");
     if has_file {
         format!("src/{joined}.bs")

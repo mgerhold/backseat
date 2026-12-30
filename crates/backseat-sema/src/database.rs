@@ -19,7 +19,9 @@ use backseat_interpreter::{
 };
 use backseat_ir::{FuncId, Function, Intrinsic, Program};
 
-use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, ProgramTable};
+use crate::bir::{
+    self, BirBuildError, CalledFunctions, CheckedBir, CheckedFunctionBir, ProgramTable,
+};
 use crate::class;
 use crate::construct::FieldRecord;
 use crate::construct::{self, BlockOutcome, Construction};
@@ -79,14 +81,15 @@ pub enum Definition {
     /// 0017-first-output-slice, §3, §6). It shares the namespace with the
     /// other functions; a call of it requires an unsafe context.
     ExternFunction(ExternFunctionId),
-    /// A type from the provisional built-in scope (see the
-    /// [crate documentation](crate#built-in-scope)). Used as an expression,
-    /// it is a value of type [`Type::Type`].
+    /// A built-in type, which an intrinsic declaration of the core library
+    /// `core` declares (see the
+    /// [crate documentation](crate#the-core-library-and-the-prelude)). Used
+    /// as an expression, it is a value of type [`Type::Type`].
     BuiltinType(Type),
     /// A class declared in the file (decision 0020-classes-and-type-values,
     /// §1): the class itself, which a name of it or `Self` inside it
     /// denotes (§5). It shares the namespace with the functions and extern
-    /// functions and takes precedence over the built-in scope. Used as an
+    /// functions and takes precedence over the prelude. Used as an
     /// expression, it is a value of type [`Type::Type`].
     Class(ClassId),
     /// A compile-time-only binding introduced by a `comptime let` of the
@@ -96,8 +99,8 @@ pub enum Definition {
     /// 0017-first-output-slice, §2). It is a runtime value: using it in a
     /// compile-time context is an error.
     Param(ParamId),
-    /// A compiler intrinsic from the provisional built-in scope (decision
-    /// 0015-capability-gate, §5). It is no value: its name may only be the
+    /// A compiler intrinsic, which an intrinsic declaration of the core
+    /// library `core` declares (decision 0015-capability-gate, §5). It is no value: its name may only be the
     /// callee of a call.
     Intrinsic(Intrinsic),
     /// `Self` inside the anonymous class expression `ClassId` (decision
@@ -112,7 +115,7 @@ impl Definition {
     /// is a value of type [`Type::Type`] (decision
     /// 0020-classes-and-type-values, §6).
     ///
-    /// The types of the built-in scope and the declared classes are types.
+    /// The types of the prelude and the declared classes are types.
     #[must_use]
     pub const fn is_type(&self) -> bool {
         match self {
@@ -959,13 +962,14 @@ impl Database {
     /// Looks up `name` in the namespace of the module `module` (decision
     /// 0025-modules-imports-and-the-scheduler, §7): first among its imports
     /// and its declared functions, extern functions and classes, then in
-    /// the provisional built-in scope (decision 0005-milestone-1-grammar,
-    /// §5; decision 0017-first-output-slice, §6).
+    /// the prelude (decision 0005-milestone-1-grammar,
+    /// §5; decision 0017-first-output-slice, §6; decision
+    /// 0033-core-library-and-prelude, §9).
     ///
     /// The inner result is `None` if the name is not declared, and also if
     /// an import of the module adds the name but does not resolve (an
     /// import with an error, or any import of a single file): such a name
-    /// has the error type, and the built-in scope is not consulted for it.
+    /// has the error type, and the prelude is not consulted for it.
     /// The parameters and the compile-time-only bindings of a body are not
     /// part of the namespace; a name in a body is resolved with
     /// [`resolve_name`](Self::resolve_name), which considers them first.
@@ -1743,11 +1747,15 @@ impl Database {
     /// The result is [`CheckedBir::HasErrors`] if the file has any error,
     /// syntax or semantic ([`has_errors`](Self::has_errors)); the errors are
     /// reported by [`diagnostics`](Self::diagnostics). Otherwise it is
-    /// [`CheckedBir::Built`] with the program, which has one function per
-    /// function and extern function of the file, in declaration order and
-    /// with the same names
-    /// (see the [crate documentation](crate#bir-construction) for the
-    /// mapping), and always passes [`Program::validate`]. If BIR
+    /// [`CheckedBir::Built`] with the runtime program (decision
+    /// 0033-core-library-and-prelude, §14): `main` and the functions and
+    /// extern functions that it reaches through calls and function
+    /// constants, each under its ID in the whole program (so the IDs can
+    /// have gaps) and with its name (see the
+    /// [crate documentation](crate#bir-construction) for the mapping); the
+    /// functions that only compile-time code calls are
+    /// [`functions_called_at_compile_time`](Self::functions_called_at_compile_time).
+    /// The program always passes [`Program::validate`]. If BIR
     /// construction finds a violated invariant, such as a problem that
     /// semantic analysis should have reported or BIR that does not pass the
     /// validator, the result is [`CheckedBir::InternalError`]: a compiler
@@ -1795,7 +1803,7 @@ impl Database {
     /// [`bir`](Self::bir).
     pub fn functions_called_at_compile_time(
         &self,
-    ) -> Result<Result<Vec<(FuncId, Rc<Function>)>, BirBuildError>, Canceled> {
+    ) -> Result<Result<CalledFunctions, BirBuildError>, Canceled> {
         if self.has_errors()? {
             return Ok(Ok(Vec::new()));
         }

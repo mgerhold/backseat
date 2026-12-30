@@ -1,0 +1,6 @@
+import core::I32;
+import core::same_type;
+
+function main() ~> core::I32 {
+    comptime same_type(I32, core::I32)
+}

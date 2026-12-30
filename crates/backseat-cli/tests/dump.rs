@@ -1088,7 +1088,11 @@ fn dumps_bir_of_a_factory_with_dependent_paths() {
     // `PerCall` (decision 0029-parameter-dependent-paths, §8). The factory runs only at compile
     // time, so its BIR follows the evaluation units (decision 0033-core-library-and-prelude,
     // §14).
-    let dump = dump_program("dependent.bs", DEPENDENT_PATH_PROGRAM, &["bir", "--comptime"]);
+    let dump = dump_program(
+        "dependent.bs",
+        DEPENDENT_PATH_PROGRAM,
+        &["bir", "--comptime"],
+    );
     insta::assert_snapshot!(dump);
     for expected in [
         "%3 = path_call copy %1::Make() on_return bb1",

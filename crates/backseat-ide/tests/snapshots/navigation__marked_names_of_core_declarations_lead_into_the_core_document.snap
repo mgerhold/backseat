@@ -1,0 +1,54 @@
+---
+source: crates/backseat-ide/tests/navigation.rs
+expression: session.at_cursors()
+---
+## bound.bs:2:9
+hover on `I32`:
+```backseat
+export class I32
+```
+type, in module `core`, [<core>/core.bs:7:14](backseat-core:/core.bs#L7,14)
+
+A 32-bit signed integer in two's complement. There are no negative literals: the smallest
+value is written `-2147483647 - 1`.
+definition: backseat-core:/core.bs:7:14 `I32`
+
+## bound.bs:2:14
+hover on `inject`:
+```backseat
+export function inject(tokens: TokenSequence) ~> Unit
+```
+in module `core`, [<core>/core.bs:30:17](backseat-core:/core.bs#L30,17)
+
+Injects the declarations of `tokens` at the position of the running compile-time block or
+hook. Compile-time only.
+definition: backseat-core:/core.bs:30:17 `inject`
+
+## bound.bs:2:22
+hover on `core`:
+```backseat
+module core
+```
+[<core>/core.bs](backseat-core:/core.bs)
+definition: backseat-core:/core.bs:1:1 ``
+
+## bound.bs:2:28
+hover on `Unit`:
+```backseat
+export class Unit
+```
+type, in module `core`, [<core>/core.bs:11:14](backseat-core:/core.bs#L11,14)
+
+The type of `unit`, the value of a body without a tail expression.
+definition: backseat-core:/core.bs:11:14 `Unit`
+
+## bound.bs:5:20
+hover on `I32`:
+```backseat
+export class I32
+```
+type, in module `core`, [<core>/core.bs:7:14](backseat-core:/core.bs#L7,14)
+
+A 32-bit signed integer in two's complement. There are no negative literals: the smallest
+value is written `-2147483647 - 1`.
+definition: backseat-core:/core.bs:7:14 `I32`

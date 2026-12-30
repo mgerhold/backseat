@@ -1,0 +1,13 @@
+function add_tag(T: Type) ~> Unit {
+    inject(`{ function tag() ~> I32 { 7 } }`);
+}
+
+comptime {
+    on_class_complete(add_tag);
+}
+
+class Marker;
+
+function main() ~> I32 {
+    Marker::tag()
+}

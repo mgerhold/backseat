@@ -635,7 +635,7 @@ fn duplicate_problem(message: String, span: Span, first: First, call: Span) -> I
 /// 0017-first-output-slice, §6; decision 0021-reflection, §13): each one
 /// whose name a function, extern function or class attached to the root of
 /// the module `module` of `ast`, the module of the injecting block, declares, or an earlier one of the same call; and the
-/// duplicate members of each injected class. Names of the built-in scope
+/// duplicate members of each injected class. Names of the prelude
 /// are no duplicates. A function that collides with a class is reported
 /// with the neutral message of owner preference 3 on #333. A name without
 /// a span is labeled on the `inject` call `call`.

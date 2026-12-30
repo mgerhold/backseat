@@ -109,7 +109,9 @@ pub(crate) fn as_internal_error(diagnostic: Diagnostic) -> Diagnostic {
         .map_or_else(String::new, |code| format!(" ({})", code.as_str()));
     internal_error(
         &format!("{}{code}", diagnostic.message()),
-        diagnostic.primary_label().map(|label| label.span()),
+        diagnostic
+            .primary_label()
+            .map(backseat_diagnostics::PrimaryLabel::span),
     )
 }
 
@@ -237,9 +239,7 @@ pub(crate) fn entry(name: &str) -> Option<&'static Entry> {
 /// The entry of the table that a valid declaration denotes as `definition`,
 /// a built-in type or an intrinsic.
 pub(crate) fn entry_of(definition: &Definition) -> Option<&'static Entry> {
-    TABLE
-        .iter()
-        .find(|entry| &entry.definition() == definition)
+    TABLE.iter().find(|entry| &entry.definition() == definition)
 }
 
 /// Whether `module` of `ast` is the module of the core library.
@@ -327,7 +327,10 @@ fn check_decl(ast: &Ast, decl: DeclId) -> Result<&'static Entry, String> {
     }
     match (&entry.kind, decl) {
         (Kind::Type(_), DeclId::Class(class)) => {
-            if !ast.class(class).is_some_and(backseat_ast::Class::is_shorthand) {
+            if !ast
+                .class(class)
+                .is_some_and(backseat_ast::Class::is_shorthand)
+            {
                 return Err(format!(
                     "the intrinsic type `{}` is not declared `class {};`",
                     entry.name, entry.name
@@ -354,8 +357,7 @@ fn check_decl(ast: &Ast, decl: DeclId) -> Result<&'static Entry, String> {
                 })
                 .unwrap_or_default();
             let expected: Vec<Option<Type>> = params.iter().cloned().map(Some).collect();
-            if written != expected || table_type(ast, node.return_type()).as_ref() != Some(result)
-            {
+            if written != expected || table_type(ast, node.return_type()).as_ref() != Some(result) {
                 return Err(format!(
                     "the signature of the intrinsic `{}` does not match the table",
                     entry.name
@@ -386,7 +388,11 @@ fn check_decl(ast: &Ast, decl: DeclId) -> Result<&'static Entry, String> {
 /// The built-in type or intrinsic that the module-level declaration `decl`
 /// of the module `module` of `ast` denotes, if it is a valid intrinsic
 /// declaration of `core`.
-pub(crate) fn intrinsic_definition(ast: &Ast, module: ModuleId, decl: DeclId) -> Option<Definition> {
+pub(crate) fn intrinsic_definition(
+    ast: &Ast,
+    module: ModuleId,
+    decl: DeclId,
+) -> Option<Definition> {
     if !is_core(ast, module) || intrinsic_attributes(ast, decl_attributes(ast, decl)).is_empty() {
         return None;
     }
@@ -419,10 +425,9 @@ fn path_span(ast: &Ast, attribute: AttributeId) -> Option<Span> {
     let first = node.path().first()?.provenance().span();
     let last = node.path().last()?.provenance().span();
     match (first, last) {
-        (Some(first), Some(last)) if first.file() == last.file() => Some(Span::new(
-            first.file(),
-            first.range().cover(last.range()),
-        )),
+        (Some(first), Some(last)) if first.file() == last.file() => {
+            Some(Span::new(first.file(), first.range().cover(last.range())))
+        }
         _ => ast.provenance(attribute).and_then(|provenance| {
             provenance
                 .span()
@@ -446,7 +451,10 @@ pub(crate) fn core_diagnostics(db: &Database) -> Vec<Diagnostic> {
     let span_of = |decl: DeclId| {
         ast.decl_name(decl)
             .and_then(|name| name.provenance().span())
-            .or_else(|| ast.provenance(decl).and_then(backseat_ast::Provenance::span))
+            .or_else(|| {
+                ast.provenance(decl)
+                    .and_then(backseat_ast::Provenance::span)
+            })
     };
     for decl in ast.decls(core) {
         let attributes = decl_attributes(ast, decl);
@@ -508,11 +516,12 @@ pub(crate) fn outside_core(db: &Database, attribute: AttributeId) -> Option<Diag
     {
         return None;
     }
-    let diagnostic = Diagnostic::error(
-        "intrinsic declarations are only allowed in the `core` library",
-    )
-    .with_code(INTRINSIC_OUTSIDE_CORE)
-    .with_note("attributes in `intrinsic::` mark the compiler's built-in types and functions");
+    let diagnostic =
+        Diagnostic::error("intrinsic declarations are only allowed in the `core` library")
+            .with_code(INTRINSIC_OUTSIDE_CORE)
+            .with_note(
+                "attributes in `intrinsic::` mark the compiler's built-in types and functions",
+            );
     Some(match path_span(ast, attribute) {
         Some(span) => diagnostic.with_primary_label_message(span, "outside `core`"),
         None => diagnostic,
@@ -556,6 +565,261 @@ pub(crate) fn without_body(db: &Database) -> Vec<Diagnostic> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Project;
+
+    /// The internal compiler errors (`E0034`) of a program that mounts
+    /// `core` as the core library, one line per error: its message and the
+    /// text of its primary label.
+    fn core_errors(core: String) -> Vec<String> {
+        let text = "function main() ~> I32 {\n    0\n}\n";
+        let parse = backseat_syntax::parse(backseat_base::FileId::FIRST, text).unwrap();
+        let ast = backseat_ast::lower(&parse).unwrap();
+        let project = Project::single_file(text, ast, parse.diagnostics().clone())
+            .with_core_text(core.leak());
+        let db = Database::from_project(project);
+        let core_text = db
+            .project()
+            .core_module()
+            .map(|module| module.text().to_owned());
+        db.diagnostics()
+            .unwrap()
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic
+                    .code()
+                    .is_some_and(|code| code.as_str() == INTERNAL_COMPILER_ERROR)
+            })
+            .map(|diagnostic| {
+                let label = diagnostic.primary_label().map_or(String::new(), |label| {
+                    let range = label.span().range();
+                    let text = core_text.as_deref().unwrap();
+                    let labeled = text
+                        .get(usize::from(range.start())..usize::from(range.end()))
+                        .unwrap();
+                    format!(" at `{labeled}`")
+                });
+                format!("{}{label}", diagnostic.message())
+            })
+            .collect()
+    }
+
+    /// The embedded text of `core` with `from` replaced by `to`, which must
+    /// occur in it.
+    fn core_with(from: &str, to: &str) -> String {
+        let text = backseat_library::core_text();
+        assert!(text.contains(from), "{from}");
+        text.replace(from, to)
+    }
+
+    /// The prefix of the message of every internal compiler error of `core`.
+    const PREFIX: &str = "internal compiler error in the `core` library: ";
+
+    #[test]
+    fn the_embedded_core_library_passes_its_checks() {
+        assert_eq!(
+            core_errors(backseat_library::core_text().to_owned()),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn lexical_and_syntax_errors_of_core_are_internal_compiler_errors() {
+        let errors = core_errors(format!("{}\nfunction {{\n", backseat_library::core_text()));
+        assert_ne!(errors.len(), 0);
+        for error in &errors {
+            assert!(error.starts_with(PREFIX), "{error}");
+            assert!(error.contains("(E00"), "the original code is kept: {error}");
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one table of cases, one per failing check"
+    )]
+    fn each_failing_intrinsic_declaration_is_an_internal_compiler_error() {
+        let cases = [
+            // A wrong name: the entry is then missing as well.
+            (
+                core_with("[[intrinsic::I32]]", "[[intrinsic::I64]]"),
+                vec![
+                    "`intrinsic::I64` names no intrinsic at `I32`",
+                    "the intrinsic `I32` is not declared",
+                ],
+            ),
+            (
+                core_with("[[intrinsic::Unit]]", "[[intrinsic::Unit::x]]"),
+                vec![
+                    "`intrinsic::Unit::x` names no intrinsic at `Unit`",
+                    "the intrinsic `Unit` is not declared",
+                ],
+            ),
+            // The declared name differs from the intrinsic's.
+            (
+                core_with("[[intrinsic::Type]]", "[[intrinsic::TokenSequence]]"),
+                vec![
+                    "the intrinsic `TokenSequence` is declared with the name `Type` at `Type`",
+                    "the intrinsic `Type` is not declared",
+                ],
+            ),
+            // Kind mismatches: a type as a function, a function as a type, a function
+            // with a signature without one and the other way around, a type with a body.
+            (
+                core_with(
+                    "export function read_env(name: TokenSequence) ~> I32;",
+                    "export class read_env;",
+                ),
+                vec![
+                    "class `read_env` must start with an uppercase letter (E0055) at `read_env`",
+                    "the intrinsic `read_env` is declared as the wrong kind of declaration \
+                     at `read_env`",
+                    "the intrinsic `read_env` is not declared",
+                ],
+            ),
+            (
+                core_with("export class Unit;", "export function Unit;"),
+                vec![
+                    "the intrinsic `Unit` is declared as the wrong kind of declaration at `Unit`",
+                    "the intrinsic `Unit` is not declared",
+                ],
+            ),
+            (
+                core_with(
+                    "export function inject(tokens: TokenSequence) ~> Unit;",
+                    "export function inject;",
+                ),
+                vec![
+                    "the intrinsic `inject` is not declared with a signature and without a \
+                     body at `inject`",
+                    "the intrinsic `inject` is not declared",
+                ],
+            ),
+            (
+                core_with(
+                    "export function Memoize;",
+                    "export function Memoize() ~> Type;",
+                ),
+                vec![
+                    "the intrinsic `Memoize` is not declared without a signature and a body \
+                     at `Memoize`",
+                    "the intrinsic `Memoize` is not declared",
+                ],
+            ),
+            (
+                core_with(
+                    "export class TokenSequence;",
+                    "export class TokenSequence {}",
+                ),
+                vec![
+                    "the intrinsic type `TokenSequence` is not declared `class TokenSequence;` \
+                     at `TokenSequence`",
+                    "the intrinsic `TokenSequence` is not declared",
+                ],
+            ),
+            // Signature mismatches: a parameter type, the return type, the arity.
+            (
+                core_with(
+                    "field_count(T: Type) ~> I32;",
+                    "field_count(T: I32) ~> I32;",
+                ),
+                vec![
+                    "the signature of the intrinsic `field_count` does not match the table \
+                     at `field_count`",
+                    "parameter `T` must start with a lowercase letter (E0055) at `T`",
+                    "the intrinsic `field_count` is not declared",
+                ],
+            ),
+            (
+                core_with(
+                    "same_type(T: Type, U: Type) ~> I32;",
+                    "same_type(T: Type, U: Type) ~> Type;",
+                ),
+                vec![
+                    "function `same_type` must start with an uppercase letter (E0055) at `same_type`",
+                    "the signature of the intrinsic `same_type` does not match the table \
+                     at `same_type`",
+                    "the intrinsic `same_type` is not declared",
+                ],
+            ),
+            (
+                core_with(
+                    "neg_i32(operand: I32) ~> I32;",
+                    "neg_i32(operand: I32, extra: I32) ~> I32;",
+                ),
+                vec![
+                    "the signature of the intrinsic `neg_i32` does not match the table \
+                     at `neg_i32`",
+                    "the intrinsic `neg_i32` is not declared",
+                ],
+            ),
+            // A missing and a duplicate declaration.
+            (
+                core_with(
+                    "[[intrinsic::field_name]]\nexport function field_name(T: Type, index: I32) \
+                     ~> TokenSequence;\n",
+                    "",
+                ),
+                vec!["the intrinsic `field_name` is not declared"],
+            ),
+            (
+                core_with(
+                    "[[intrinsic::sub_i32]]\n",
+                    "[[intrinsic::sub_i32]]\nfunction sub_i32(lhs: I32, rhs: I32) ~> I32;\n\n\
+                     [[intrinsic::sub_i32]]\n",
+                ),
+                vec!["the intrinsic `sub_i32` is declared more than once at `sub_i32`"],
+            ),
+            // An intrinsic attribute with a handler attribute, with arguments, twice and on a
+            // field.
+            (
+                core_with("[[intrinsic::I32]]", "[[derive::tag]]\n[[intrinsic::I32]]"),
+                vec![
+                    "attribute handlers are not supported yet (E0023) at `[[derive::tag]]`",
+                    "an intrinsic attribute is combined with another attribute at `I32`",
+                    "the intrinsic `I32` is not declared",
+                ],
+            ),
+            (
+                core_with("[[intrinsic::I32]]", "[[intrinsic::I32(1)]]"),
+                vec![
+                    "attribute arguments are not supported yet (E0023) at `(1)`",
+                    "an intrinsic attribute has arguments at `I32`",
+                    "the intrinsic `I32` is not declared",
+                ],
+            ),
+            (
+                core_with(
+                    "[[intrinsic::I32]]",
+                    "[[intrinsic::I32]]\n[[intrinsic::I32]]",
+                ),
+                vec![
+                    "a declaration has more than one intrinsic attribute at `I32`",
+                    "the intrinsic `I32` is not declared",
+                ],
+            ),
+            (
+                format!(
+                    "{}\nclass Holder {{\n    [[intrinsic::I32]]\n    value: I32;\n}}\n",
+                    backseat_library::core_text()
+                ),
+                vec![
+                    "an intrinsic attribute stands before a member of a class at `intrinsic::I32`",
+                ],
+            ),
+        ];
+        let mut failures = Vec::new();
+        for (core, expected) in cases {
+            let expected: Vec<String> = expected
+                .into_iter()
+                .map(|message| format!("{PREFIX}{message}"))
+                .collect();
+            let errors = core_errors(core);
+            if errors != expected {
+                failures.push(format!("expected {expected:#?}\ngot {errors:#?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
 
     #[test]
     fn the_table_holds_each_intrinsic_once_and_the_four_types() {
@@ -578,7 +842,10 @@ mod tests {
             .map(Entry::name)
             .collect();
         assert_eq!(types, ["I32", "Unit", "TokenSequence", "Type"]);
-        assert_eq!(entry("I32").map(Entry::definition), Some(Definition::BuiltinType(Type::I32)));
+        assert_eq!(
+            entry("I32").map(Entry::definition),
+            Some(Definition::BuiltinType(Type::I32))
+        );
         assert_eq!(
             entry_of(&Definition::Intrinsic(Intrinsic::Memoize)).map(Entry::name),
             Some("Memoize")

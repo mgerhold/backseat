@@ -79,9 +79,11 @@ pub fn lower_project<'parse>(
 }
 
 /// Lowers the parse of one more module into the store `ast`, as a module
-/// root with the path `path`, and returns it: the core library, which is
-/// mounted into every program after its own modules have been lowered
-/// (decision 0033-core-library-and-prelude, §2).
+/// root with the path `path`, and returns it.
+///
+/// This lowers the core library, which is mounted into every program after
+/// its own modules have been lowered (decision
+/// 0033-core-library-and-prelude, §2).
 ///
 /// The store keeps its modules in module-path order whatever the order of
 /// lowering, so the new module takes its place among them; the IDs of the

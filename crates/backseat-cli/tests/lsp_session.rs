@@ -785,7 +785,10 @@ fn the_core_document_is_served_by_request_and_never_analyzed() {
             "contentChanges": [{ "text": "garbage" }],
         }),
     );
-    session.notify("textDocument/didClose", json!({ "textDocument": { "uri": core } }));
+    session.notify(
+        "textDocument/didClose",
+        json!({ "textDocument": { "uri": core } }),
+    );
     assert!(session.quiet(), "no diagnostics for the virtual document");
     session.shutdown_and_exit();
 }

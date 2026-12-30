@@ -698,3 +698,47 @@ fn the_hygiene_example_dumps_the_bound_name_and_renders_the_help() {
     let error = assert_failure(&workspace.backseat(&["check", variant]));
     insta::assert_snapshot!(format!("check_{variant}"), error);
 }
+
+#[test]
+fn core_and_intrinsic_are_reserved_module_names() {
+    // Decision 0031 §6 and decision 0033 §2: `src/core.bs`, `src/intrinsic.bs` and the
+    // directories of the same names are `E0064` (an invalid module name), with a note on what
+    // the name is reserved for; below the top level the names are free.
+    let workspace = Workspace::with_files(&[
+        ("demo/project.bs", "project demo;\n"),
+        ("demo/src/main.bs", "function main() ~> I32 {\n    0\n}\n"),
+        (
+            "demo/src/core.bs",
+            "export function f() ~> I32 {\n    1\n}\n",
+        ),
+        (
+            "demo/src/intrinsic.bs",
+            "export function g() ~> I32 {\n    1\n}\n",
+        ),
+        (
+            "demo/src/core/inner.bs",
+            "export function h() ~> I32 {\n    1\n}\n",
+        ),
+        (
+            "demo/src/intrinsic/inner.bs",
+            "export function k() ~> I32 {\n    1\n}\n",
+        ),
+        (
+            "demo/src/util/core.bs",
+            "export function m() ~> I32 {\n    1\n}\n",
+        ),
+    ]);
+    let output = workspace.backseat(&["check", "demo"]);
+    assert_eq!(
+        assert_failure(&output),
+        "[E0064] Error: the directory name `core` is not a valid module name\n  Note: reserved \
+         for the core library\n\
+         [E0064] Error: the file name `core.bs` is not a valid module name\n  Note: reserved for \
+         the core library\n\
+         [E0064] Error: the directory name `intrinsic` is not a valid module name\n  Note: \
+         reserved for intrinsic attributes\n\
+         [E0064] Error: the file name `intrinsic.bs` is not a valid module name\n  Note: \
+         reserved for intrinsic attributes\n\
+         Error: could not compile `demo` due to 4 errors\n"
+    );
+}

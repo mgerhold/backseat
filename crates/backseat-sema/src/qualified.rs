@@ -5,7 +5,7 @@
 //! A path `a::b::c` is a chain of [`Expr::Path`] nodes whose left sides are
 //! type positions: the innermost path's left side is the name of the first
 //! segment. The **first segment** is looked up both among the names of the
-//! file (its declarations and imports, the built-in scope, and the
+//! file (its declarations and imports, the prelude, and the
 //! parameters, bindings and `Self` in scope) and among the top-level
 //! modules:
 //!
@@ -66,7 +66,7 @@ pub(crate) enum Candidate {
     Decl(DeclId),
     /// An import of the file.
     Import(ImportId),
-    /// A name of the built-in scope: a type or an intrinsic.
+    /// A name of the prelude: a type or an intrinsic.
     Builtin(&'static str),
     /// A parameter or a compile-time binding in scope, with its node.
     Local(NodeId, &'static str),

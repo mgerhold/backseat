@@ -690,7 +690,10 @@ function called() ~> I32 { 3 }
     assert_eq!(runtime.validate(), Ok(()));
     let ids: Vec<String> = runtime.entries().map(|(id, _)| id.to_string()).collect();
     assert_eq!(ids, ["fn1", "fn4", "fn5"]);
-    assert_eq!(runtime.extern_function(FuncId::new(1)).unwrap().name(), "putchar");
+    assert_eq!(
+        runtime.extern_function(FuncId::new(1)).unwrap().name(),
+        "putchar"
+    );
     assert_eq!(runtime.function(FuncId::new(4)).unwrap().name(), "main");
     assert_eq!(runtime.function(FuncId::new(5)).unwrap().name(), "called");
     assert!(runtime.function(FuncId::new(3)).is_none());

@@ -241,7 +241,12 @@ impl Program {
     /// or an extern function, or `None` if it does not exist.
     #[must_use]
     pub fn signature(&self, id: FuncId) -> Option<Signature> {
-        Some(self.entries.get(position(id.index())?)?.as_ref()?.signature())
+        Some(
+            self.entries
+                .get(position(id.index())?)?
+                .as_ref()?
+                .signature(),
+        )
     }
 
     /// All entries with their IDs, in ID order: the functions with a body

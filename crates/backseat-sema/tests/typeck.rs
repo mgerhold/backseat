@@ -3,6 +3,8 @@
 //! built by parsing and lowering source text.
 #![cfg(test)]
 
+use std::fmt::Write as _;
+
 use backseat_ast::{Block, ExprId, FunctionId, lower};
 use backseat_base::{SourceMap, Span};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Severity};
@@ -498,10 +500,12 @@ fn diagnostics_of_a_body_are_in_source_order() {
 /// database also holds the `core` library (decision 0033-core-library-and-prelude, §2), whose
 /// nodes follow the program's, so a smaller program's store has the low IDs of `core`.
 fn padded(text: &str) -> String {
-    let padding: String = (0..40)
-        .map(|index| format!("function pad{index}() ~> I32 {{ 0 }}\n"))
-        .collect();
-    format!("{padding}{text}")
+    let mut padded = String::new();
+    for index in 0..40 {
+        writeln!(padded, "function pad{index}() ~> I32 {{ 0 }}").unwrap();
+    }
+    padded.push_str(text);
+    padded
 }
 
 #[test]
@@ -594,4 +598,3 @@ fn operator_nodes_are_not_supported_yet() {
         );
     }
 }
-

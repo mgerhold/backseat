@@ -6,7 +6,7 @@
 //!   its literal is resolved ([`BodyScopes`](crate::scope::BodyScopes)), by
 //!   the rules of the same name or path written at the literal's position:
 //!   the names in scope there (`Self`, bindings and parameters), the
-//!   module's declarations and imports, the built-in scope and
+//!   module's declarations and imports, the prelude and
 //!   module-qualified paths (decision 0025-modules-imports-and-the-scheduler,
 //!   §7), whose `export` is checked at the literal's site (§5). The names
 //!   after the first are looked up among the static functions of a class.
@@ -143,8 +143,7 @@ pub(crate) fn resolve(
         }
         None if db.is_unresolved_import(db.module_of_node(at), name) => Outcome::Unresolved,
         // A top-level module named alone cannot be bound (`E0086`).
-        None if segments.len() == 1 && tree.has_child(&ModulePath::empty(), name) =>
-        {
+        None if segments.len() == 1 && tree.has_child(&ModulePath::empty(), name) => {
             let module = ModulePath::new([name]);
             if let Some(target) = targets.first_mut() {
                 *target = Some(Target::Module(module.clone()));

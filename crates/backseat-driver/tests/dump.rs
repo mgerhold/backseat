@@ -72,7 +72,10 @@ fn dumps_come_from_the_owning_crates() {
         dump(&compilation, DumpStage::Cst),
         compilation.parse().dump()
     );
-    assert_eq!(dump(&compilation, DumpStage::Ast), program_ast(&compilation));
+    assert_eq!(
+        dump(&compilation, DumpStage::Ast),
+        program_ast(&compilation)
+    );
     let bir = dump(&compilation, DumpStage::Bir);
     assert!(bir.contains("function fn0 answer() ~> I32 {"), "{bir}");
     assert!(bir.contains("function fn1 main() ~> I32 {"), "{bir}");
@@ -112,7 +115,10 @@ fn syntax_stages_are_dumped_for_files_with_errors() {
         dump(&compilation, DumpStage::Cst),
         compilation.parse().dump()
     );
-    assert_eq!(dump(&compilation, DumpStage::Ast), program_ast(&compilation));
+    assert_eq!(
+        dump(&compilation, DumpStage::Ast),
+        program_ast(&compilation)
+    );
     assert!(dump(&compilation, DumpStage::Ast).contains("missing"));
 }
 

@@ -26,9 +26,10 @@
 //!
 //! # Dependencies
 //!
-//! The crate depends only on `backseat-base`, `backseat-diagnostics` and `backseat-syntax`
+//! The crate may depend only on `backseat-base`, `backseat-diagnostics` and `backseat-syntax`
 //! (decision 0033, §12; development guide §2.2), never on LLVM, `backseat-sema` or
-//! `backseat-interpreter`, so the formatter may use it; a test checks this with `cargo tree`.
+//! `backseat-interpreter`, so the formatter may use it; it needs only `backseat-base` and
+//! `backseat-syntax` so far. A test checks this with `cargo tree`.
 //!
 //! ```
 //! use backseat_base::SourceMap;

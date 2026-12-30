@@ -1,0 +1,7 @@
+function core() ~> I32 {
+    0
+}
+
+function main() ~> I32 {
+    comptime same_type(core::I32, I32)
+}

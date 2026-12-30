@@ -1,0 +1,9 @@
+# The core library is the module `core` in a single file too (decision 0033 §2): an import from
+# it is no `E0065` (an import in a single file), and `core::I32` names the same type as the
+# prelude's `I32`.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

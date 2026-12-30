@@ -1,0 +1,19 @@
+# `class;` is no type (decision 0033 §3): in a type position it is `E0021` (an unexpected token).
+# The parser then reads `class;` as a nested class without a name, `E0023` (not supported yet).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected a type name, found `class`"
+line = 2
+column = 11
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "nested classes are not supported yet"
+line = 2
+column = 12

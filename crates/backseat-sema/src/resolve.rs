@@ -428,8 +428,13 @@ pub(crate) fn check_name(
     };
     // A module's declarations and its child modules share one namespace
     // (decision 0025-modules-imports-and-the-scheduler, §3, owner R9.9).
+    // The core library is no child of a single file, whose module is the
+    // root: a declaration named `core` makes the first segment `core`
+    // ambiguous instead (`E0068`; decision 0033-core-library-and-prelude,
+    // §2).
     if let Some(path) = db.ast().module_path(module)
         && db.tree().has_child(path, name.text())
+        && path.child(name.text()) != crate::library::core_path()
     {
         let kind = crate::imports::decl_kind(decl);
         diagnostics.push(

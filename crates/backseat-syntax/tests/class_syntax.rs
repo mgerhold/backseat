@@ -10,9 +10,7 @@ use std::fmt::Write as _;
 
 use backseat_base::{FileId, SourceMap, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
-use backseat_syntax::cst::{
-    self, ArgumentList, AstNode as _, Expr, Member, TokenSequence, Type,
-};
+use backseat_syntax::cst::{self, ArgumentList, AstNode as _, Expr, Member, TokenSequence, Type};
 use backseat_syntax::{Fragment, Parse, SyntaxKind, lex, parse, parse_members, parse_with_splices};
 
 /// The reference program of Milestone 3b, `examples/reflect.bs` (decision
@@ -508,7 +506,13 @@ fn a_top_level_function_ends_in_a_semicolon_without_a_body() {
     assert_eq!(functions.len(), 2);
     for function in &functions {
         assert!(function.body().is_none());
-        assert_eq!(function.semicolon().map(|token| token.text().to_owned()).as_deref(), Some(";"));
+        assert_eq!(
+            function
+                .semicolon()
+                .map(|token| token.text().to_owned())
+                .as_deref(),
+            Some(";")
+        );
         assert_eq!(function.attributes().count(), 1);
     }
     assert!(functions[0].return_type().is_some());
@@ -521,8 +525,7 @@ fn a_class_ends_in_a_semicolon_without_a_body() {
     // `class Name;` is `class Name {}` at the top level; in a class body it is a nested class,
     // which is not supported yet, and the `;` belongs to it; `class;` in a type position stays a
     // syntax error (decision 0033-core-library-and-prelude, §3).
-    let text =
-        "[[intrinsic::I32]]\nexport class I32;\nclass Marker;\nclass P {\n    class Inner;\n    x: I32;\n}\n";
+    let text = "[[intrinsic::I32]]\nexport class I32;\nclass Marker;\nclass P {\n    class Inner;\n    x: I32;\n}\n";
     let (_, parse) = parsed(text);
     let classes: Vec<_> = parse
         .source_file()
@@ -539,7 +542,12 @@ fn a_class_ends_in_a_semicolon_without_a_body() {
     insta::assert_snapshot!(report(text));
     let (_, parse) = parsed("function f() ~> class; { 0 }\n");
     let first = parse.diagnostics().iter().next().unwrap();
-    assert_eq!(first.code().map(|code| code.as_str()), Some("E0021"));
+    assert_eq!(
+        first
+            .code()
+            .map(backseat_diagnostics::DiagnosticCode::as_str),
+        Some("E0021")
+    );
 }
 
 #[test]
@@ -694,10 +702,7 @@ fn assert_unclosed_anonymous_class(text: &str) {
         .descendants()
         .find(|node| node.kind() == SyntaxKind::ClassExpr)
         .unwrap();
-    let body = class
-        .children()
-        .find_map(cst::ClassBody::cast)
-        .unwrap();
+    let body = class.children().find_map(cst::ClassBody::cast).unwrap();
     assert!(body.r_brace().is_none(), "{text:?}");
     let names: Vec<_> = body
         .members()

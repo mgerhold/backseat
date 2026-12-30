@@ -1,0 +1,7 @@
+class Holder {
+    inner: class;
+}
+
+function main() ~> I32 {
+    0
+}

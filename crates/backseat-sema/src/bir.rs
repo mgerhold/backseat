@@ -86,6 +86,14 @@ use backseat_ir::{
 
 use crate::dependent::CheckSite;
 
+/// The functions that compile-time evaluation called and the runtime
+/// program does not contain.
+///
+/// Each comes with its BIR function ID and its BIR
+/// (decision 0033-core-library-and-prelude, §14; see
+/// [`Database::functions_called_at_compile_time`]).
+pub type CalledFunctions = Vec<(FuncId, Rc<Function>)>;
+
 use crate::construct::{BlockFailure, BlockResult, block_name};
 use crate::database::{Database, Definition, qualified_name};
 use crate::evaluation::{self, Canceled, EvaluationInternalError, EvaluationSite};
@@ -966,7 +974,7 @@ fn built_functions(
 pub(crate) fn compile_time_functions(
     db: &Database,
     called: &std::collections::BTreeSet<FuncId>,
-) -> Result<Result<Vec<(FuncId, Rc<Function>)>, BirBuildError>, Canceled> {
+) -> Result<Result<CalledFunctions, BirBuildError>, Canceled> {
     let built = match built_functions(db)? {
         Ok(built) => built,
         Err(error) => return Ok(Err(error)),
@@ -1119,9 +1127,12 @@ fn callees(function: &Function) -> Vec<FuncId> {
     }
     operands
         .into_iter()
-        .filter_map(|operand| match operand {
-            Operand::Constant(Constant::Function(id) | Constant::Memoized(id)) => Some(*id),
-            _ => None,
+        .filter_map(|operand| {
+            if let Operand::Constant(Constant::Function(id) | Constant::Memoized(id)) = operand {
+                Some(*id)
+            } else {
+                None
+            }
         })
         .collect()
 }
