@@ -90,6 +90,8 @@ fn malformed_integer_literals() {
     insta::assert_snapshot!(render(text));
 }
 
+/// The run characters form maximal runs, the other symbol characters are
+/// one token each (decision 0032, §1).
 #[test]
 fn identifiers_keywords_and_punctuation() {
     let text = "function functions function_ Function _ _answer __x _1 I32 let\n\
@@ -100,7 +102,8 @@ fn identifiers_keywords_and_punctuation() {
 #[test]
 fn compile_time_keywords_and_semicolon() {
     // Decision 0009, §1 and §2: `comptime` and `let` are keywords only as
-    // whole tokens, `;` is a `Semicolon` and `=` stays a `Punct`.
+    // whole tokens, `;` is a `Semicolon` and `=` stays a `Punct`; `==` is
+    // one run (decision 0032, §1).
     let text = "comptime let comptimes let_ lets Let mutable ; ;; = == =;";
     insta::assert_snapshot!(render(text));
 }

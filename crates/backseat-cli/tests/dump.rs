@@ -195,6 +195,14 @@ fn dumps_tokens_of_reference_program() {
 }
 
 #[test]
+fn dumps_a_run_as_one_token() {
+    // Decision 0032, §1: a maximal run of run characters is one `Punct` token. The token dump
+    // succeeds, since the run is no lexical error.
+    let dump = dump_program("run.bs", "a1 <> b\n", &["tokens"]);
+    assert!(dump.contains("Punct@3..5 \"<>\"\n"), "{dump}");
+}
+
+#[test]
 fn dumps_cst_of_reference_program() {
     insta::assert_snapshot!(dump_reference_program("cst"));
 }

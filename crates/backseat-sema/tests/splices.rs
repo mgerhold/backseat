@@ -359,6 +359,35 @@ function main() ~> I32 {
 }
 
 #[test]
+fn tokens_that_splices_place_next_to_each_other_are_no_run() {
+    // Decision 0032, §1: a `-` from one splice next to a `-` from another stays two tokens,
+    // while the written `--` is one run.
+    let analyzed = analyze(
+        "function make() ~> TokenSequence {
+    `{ -- $(`{ - }`)$(`{ - }`) }`
+}
+
+function main() ~> I32 {
+    comptime let tokens = make();
+    0
+}
+",
+    );
+    let [statement] = statements(&analyzed, "main")[..] else {
+        panic!("expected one statement");
+    };
+    let tokens = tokens(&analyzed, handle(binding_value(&analyzed, statement)));
+    assert_eq!(
+        significant(&tokens),
+        [
+            (SyntaxKind::Punct, "--"),
+            (SyntaxKind::Punct, "-"),
+            (SyntaxKind::Punct, "-"),
+        ]
+    );
+}
+
+#[test]
 fn tokens_taken_over_keep_their_origins_through_several_splices() {
     let analyzed = analyze(
         "function inner() ~> TokenSequence {

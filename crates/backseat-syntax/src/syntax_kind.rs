@@ -84,8 +84,11 @@ pub enum SyntaxKind {
     /// `$(`, a `$` directly followed by `(`, which opens a splice inside a
     /// token-sequence literal (decision 0021, §3).
     SpliceOpen,
-    /// A single ASCII symbol character without a meaning of its own, e.g.
-    /// `+` or `=`.
+    /// A symbol token without a kind of its own (decision 0032, §1): a
+    /// maximal run of the run characters `+ - * / % < > = & | ^ ~ :`, e.g.
+    /// `+`, `=` or `<>`, or one of the other ASCII symbol characters, e.g.
+    /// `!` or `#`, which are never combined. Whether it is a run is decided
+    /// by its first character.
     Punct,
     /// A maximal run of unexpected characters, a lone `\r` (not followed
     /// by `\n`) or a byte order mark at the start of the file.

@@ -191,6 +191,29 @@ fn a_taken_over_token_keeps_its_span_and_records_its_splice() {
 }
 
 #[test]
+fn tokens_that_splices_place_next_to_each_other_stay_separate_tokens() {
+    // Decision 0032, §1: a `-` from one splice next to a `-` from another is never the run
+    // `--`; the tokens are not lexed again.
+    let file = Fixture::new();
+    let origin = TokenOrigin::created(file.splice(), file.literals[0].0);
+    let minus = (SyntaxKind::Punct, "-".to_owned(), origin);
+    let parse = file.parse(&file.spliced(vec![minus.clone(), minus]), 0);
+    let operators: Vec<_> = parse
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(SyntaxElement::into_token)
+        .filter(|token| token.kind() == SyntaxKind::Punct)
+        .map(|token| token.text().to_owned())
+        .collect();
+    assert_eq!(operators, ["-", "-"]);
+    let [(message, labeled, _)] = &file.diagnostics(&parse)[..] else {
+        panic!("expected one diagnostic: {:?}", parse.diagnostics());
+    };
+    assert_eq!(message, "unsupported operator `-`");
+    assert_eq!(labeled, "$(x)");
+}
+
+#[test]
 fn a_created_token_has_the_span_of_its_splice() {
     let file = Fixture::new();
     let origin = TokenOrigin::created(file.splice(), file.literals[0].0);
