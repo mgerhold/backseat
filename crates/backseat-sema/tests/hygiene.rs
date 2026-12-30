@@ -1,13 +1,75 @@
 //! Hygiene (decision 0035-hygiene-bound-names): the labels, notes and helps of the errors in
-//! marked names, which the fixtures under `tests/hygiene/` cannot pin, and the literal with a
-//! marker and no splices, which stays a constant of the BIR.
+//! marked names, which the fixtures under `tests/hygiene/` cannot pin, the paths that a marked
+//! name can take, bound built-in names, and the literal with a marker and no splices, which
+//! stays a constant of the BIR.
 #![cfg(test)]
 
 #[expect(dead_code, reason = "these tests use only some of the shared helpers")]
 mod common;
 
-use backseat_sema::CheckedBir;
+use backseat_base::{ModulePath, SourceMap};
+use backseat_diagnostics::{Diagnostic, DiagnosticCode};
+use backseat_sema::{CheckedBir, Database, Project, ProjectModule};
 use common::Analyzed;
+
+/// The code, message and labeled text of each diagnostic of `diagnostics`, whose
+/// files `sources` holds.
+fn reported(sources: &SourceMap, diagnostics: &[Diagnostic]) -> Vec<(String, String, String)> {
+    diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let labeled = diagnostic
+                .primary_label()
+                .and_then(|label| sources.resolve(label.span()).ok())
+                .unwrap_or_default();
+            (
+                diagnostic
+                    .code()
+                    .map_or("", DiagnosticCode::as_str)
+                    .to_owned(),
+                diagnostic.message().to_owned(),
+                labeled.to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// The [`reported`] diagnostics of the project with the modules `modules`, each a module
+/// path written as `a::b` and its text.
+fn project(modules: &[(&str, &str)]) -> Vec<(String, String, String)> {
+    let mut sources = SourceMap::new();
+    let mut parses = Vec::new();
+    for &(path, text) in modules {
+        let path = ModulePath::new(path.split("::"));
+        let name = format!("src/{}.bs", path.segments().join("/"));
+        let file = sources.add(name, text).unwrap();
+        let parse = backseat_syntax::parse(file, text).unwrap();
+        assert_eq!(parse.diagnostics().as_slice(), [], "{text}");
+        parses.push((path, text, parse));
+    }
+    let ast =
+        backseat_ast::lower_project(parses.iter().map(|(path, _, parse)| (path.clone(), parse)))
+            .unwrap();
+    let mut project = Project::new(ast);
+    for (path, text, parse) in &parses {
+        project = project.with_module(ProjectModule::new(
+            path.clone(),
+            parse.file(),
+            *text,
+            parse.diagnostics().clone(),
+        ));
+    }
+    let db = Database::from_project(project);
+    reported(&sources, db.diagnostics().unwrap())
+}
+
+/// The expected [`reported`] diagnostics `expected`.
+fn expect(expected: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
+    expected
+        .iter()
+        .map(|&(code, message, labeled)| (code.to_owned(), message.to_owned(), labeled.to_owned()))
+        .collect()
+}
 
 #[test]
 fn a_marked_parameter_is_e0086_with_its_label_note_and_help() {
@@ -100,4 +162,80 @@ fn a_literal_with_a_marker_and_no_splices_stays_a_constant() {
     let dump = program.dump();
     assert!(dump.contains("const tokens0"), "{dump}");
     assert!(!dump.contains("splice"), "{dump}");
+}
+
+#[test]
+fn a_path_on_a_built_in_type_a_function_or_an_intrinsic_is_reported_as_written() {
+    // §3: the same errors as the same path written at the literal's position.
+    let analyzed = Analyzed::parse(
+        "hygiene.bs",
+        "function wrap() ~> I32 {\n    0\n}\n\n\
+         function emit() ~> TokenSequence {\n    `{ #I32::x #wrap::x #field_count::x }`\n}\n\n\
+         function main() ~> I32 {\n    0\n}\n",
+    );
+    assert_eq!(
+        reported(&analyzed.sources, analyzed.db.diagnostics().unwrap()),
+        expect(&[
+            ("E0059", "type `I32` has no static functions", "x"),
+            ("E0007", "expected a type, found function `wrap`", "wrap"),
+            (
+                "E0007",
+                "expected a type, found intrinsic `field_count`",
+                "field_count"
+            ),
+        ])
+    );
+}
+
+#[test]
+fn bound_built_in_types_and_classes_denote_their_referents() {
+    // §6: `#Type`, `#Unit` and `#TokenSequence` in injected types; a bound class as a callee
+    // is named by its referent in the message (§7).
+    let analyzed = Analyzed::parse(
+        "hygiene.bs",
+        "class Point {\n    x: I32;\n}\n\n\
+         comptime {\n    inject(`{ function f(T: #Type) ~> #Unit { } \
+         function g() ~> #TokenSequence { `{ }` } function h() ~> I32 { #Point() } }`);\n}\n\n\
+         function main() ~> I32 {\n    0\n}\n",
+    );
+    assert_eq!(
+        reported(&analyzed.sources, analyzed.db.diagnostics().unwrap()),
+        expect(&[("E0011", "`Point` of type `Type` is not callable", "#Point")])
+    );
+}
+
+#[test]
+fn module_qualified_marked_paths_are_resolved_as_written() {
+    // §3, §5: a nested module path names a declaration; a path that ends at a module, a
+    // missing module, a relative path and a path through the literal's own module; a name of
+    // an unresolved import reports only the import's error.
+    let reported = project(&[
+        ("main", "function main() ~> I32 {\n    0\n}\n"),
+        (
+            "tools",
+            "import missing::thing;\n\n\
+             function helper() ~> I32 {\n    1\n}\n\n\
+             function emit() ~> TokenSequence {\n    \
+             `{ #geometry::shapes::Point #geometry::shapes #geometry::nothing::x #self::x \
+             #tools::helper #thing }`\n}\n",
+        ),
+        ("geometry::shapes", "export class Point {\n    x: I32;\n}\n"),
+    ]);
+    assert_eq!(
+        reported,
+        expect(&[
+            ("E0066", "no module `missing` in this project", "missing"),
+            (
+                "E0086",
+                "the module `geometry::shapes` cannot be bound",
+                "#geometry::shapes"
+            ),
+            (
+                "E0066",
+                "no module `geometry::nothing` in this project",
+                "nothing"
+            ),
+            ("E0023", "relative paths are not supported yet", "self"),
+        ])
+    );
 }
