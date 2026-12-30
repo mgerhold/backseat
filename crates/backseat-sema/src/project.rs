@@ -70,8 +70,14 @@ pub struct Project {
     modules: Vec<ProjectModule>,
     /// The program store with one root per module.
     ast: Ast,
-    /// Whether the input was made by [`Project::single_file`].
+    /// Whether the input was made by [`Project::single_file`], or was a
+    /// single file when the core library was mounted.
     single_file: bool,
+    /// The file ID of the core library's file in the caller's source map,
+    /// or `None` to take the ID after the program's last file.
+    core_file: Option<FileId>,
+    /// Whether the core library is mounted.
+    mounted: bool,
 }
 
 /// One module of a [`Project`]: its path, the file ID of its source file,
@@ -147,7 +153,104 @@ impl Project {
             modules: Vec::new(),
             ast,
             single_file: false,
+            core_file: None,
+            mounted: false,
         }
+    }
+
+    /// The project with the file ID `file` for the core library, which the
+    /// caller added to its source map after the program's own files
+    /// (`backseat_library::add_core`; decision 0033-core-library-and-prelude,
+    /// §2, §13), so that the locations of `core`'s declarations and the
+    /// diagnostics in it render from its source map. Without it, the core
+    /// library gets the ID after the program's last file, the one that the
+    /// source map gives the next file added.
+    #[must_use]
+    pub const fn with_core_file(mut self, file: FileId) -> Self {
+        self.core_file = Some(file);
+        self
+    }
+
+    /// The file ID of the core library's file once it is mounted (see
+    /// [`with_core_file`](Self::with_core_file)), or `None` before.
+    #[must_use]
+    pub fn core_file(&self) -> Option<FileId> {
+        self.core_module().map(ProjectModule::file)
+    }
+
+    /// The module of the core library once it is mounted, `None` before.
+    pub(crate) fn core_module(&self) -> Option<&ProjectModule> {
+        if !self.mounted {
+            return None;
+        }
+        let path = crate::library::core_path();
+        self.modules.iter().find(|module| module.path == path)
+    }
+
+    /// Mounts the core library as the module `core` of the project
+    /// (decision 0033-core-library-and-prelude, §2): parses its embedded
+    /// text as its file, lowers it into the program store, where it takes
+    /// its place in module-path order without changing the IDs of the
+    /// program's nodes, and adds it to the modules. Its lexical and syntax
+    /// diagnostics are internal compiler errors (`E0034`). Mounting twice
+    /// changes nothing; a store that already has a module `core` keeps it,
+    /// and an internal compiler error is reported.
+    pub(crate) fn mount_core(&mut self) {
+        if self.mounted {
+            return;
+        }
+        self.single_file = self.is_single_file();
+        self.mounted = true;
+        let Some(file) = self.core_file.or_else(|| self.next_file()) else {
+            self.file_diagnostics
+                .push(crate::library::internal_error("there is no file ID left for `core`", None));
+            return;
+        };
+        let parse = match backseat_library::parse_core(file) {
+            Ok(parse) => parse,
+            Err(error) => {
+                self.file_diagnostics
+                    .push(crate::library::internal_error(&error.to_string(), None));
+                return;
+            }
+        };
+        let path = crate::library::core_path();
+        if let Err(error) = backseat_ast::lower_into(&mut self.ast, path.clone(), &parse) {
+            self.file_diagnostics
+                .push(crate::library::internal_error(&error.to_string(), None));
+            return;
+        }
+        let diagnostics: Diagnostics = parse
+            .diagnostics()
+            .iter()
+            .cloned()
+            .map(crate::library::as_internal_error)
+            .collect();
+        self.modules.retain(|module| module.path != path);
+        let module = ProjectModule::new(path, file, backseat_library::core_text(), diagnostics);
+        let position = self
+            .modules
+            .partition_point(|known| known.path < module.path);
+        self.modules.insert(position, module);
+    }
+
+    /// The file ID after the program's last file: the file of a module, of
+    /// the project declaration or of a module root of the store; the first
+    /// ID without any file.
+    fn next_file(&self) -> Option<FileId> {
+        let modules = self.modules.iter().map(ProjectModule::file);
+        let declaration = self.declaration.map(Span::file);
+        let roots = self.ast.modules().filter_map(|module| {
+            self.ast
+                .provenance(module)
+                .and_then(backseat_ast::Provenance::span)
+                .map(Span::file)
+        });
+        modules
+            .chain(declaration)
+            .chain(roots)
+            .max()
+            .map_or(Some(FileId::FIRST), FileId::next)
     }
 
     /// The input of a single source file: the text `text`, the AST `ast`
@@ -328,13 +431,13 @@ impl ModuleTree {
     }
 
     /// Whether `parent` has the child module `segment`; the empty path has
-    /// the top-level modules as children. A single file has no modules.
+    /// the top-level modules as children. A single file has no modules but
+    /// the core library's, `core`, a top-level module in both modes
+    /// (decision 0033-core-library-and-prelude, §2).
     pub(crate) fn has_child(&self, parent: &ModulePath, segment: &str) -> bool {
-        !self.single_file
-            && self
-                .children
-                .get(parent)
-                .is_some_and(|children| children.contains(segment))
+        self.children
+            .get(parent)
+            .is_some_and(|children| children.contains(segment))
     }
 
     /// The module root of the module `path`, or `None` for an empty module

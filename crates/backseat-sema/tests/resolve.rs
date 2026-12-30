@@ -450,18 +450,30 @@ fn diagnostics_are_in_source_order() {
     assert!(starts.is_sorted(), "{starts:?}");
 }
 
+/// Forty functions placed before a program whose node IDs must not exist in a smaller one: every
+/// database also holds the `core` library (decision 0033-core-library-and-prelude, §2), whose
+/// nodes follow the program's, so a smaller program's store has the low IDs of `core`.
+fn padded(text: &str) -> String {
+    let padding: String = (0..40)
+        .map(|index| format!("function pad{index}() ~> I32 {{ 0 }}\n"))
+        .collect();
+    format!("{padding}{text}")
+}
+
 #[test]
 fn queries_on_ids_of_other_nodes_return_nothing() {
     // IDs that do not exist in the input, or name the wrong kind of
     // expression, resolve to nothing.
-    let large = Analyzed::new("function a() ~> I32 { b(c(d), 1) }\nfunction b() ~> I32 { 1 }");
+    let large = Analyzed::new(&padded(
+        "function a() ~> I32 { b(c(d), 1) }\nfunction b() ~> I32 { 1 }",
+    ));
     let small = Analyzed::new("function a() ~> I32 { 1 }");
     let a = large.function("a");
     let b = large.function("b");
     let ast = large.db.ast();
-    let types: Vec<_> = ast
-        .functions(ast.modules().next().unwrap())
-        .map(|(_, function)| function.return_type())
+    let types: Vec<_> = [a, b]
+        .into_iter()
+        .map(|function| ast.function(function).unwrap().return_type())
         .collect();
     let call = ast
         .block(ast.function(a).unwrap().body())

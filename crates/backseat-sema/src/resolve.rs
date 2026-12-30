@@ -14,7 +14,6 @@ use backseat_ast::{
 use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
 
-use crate::builtins::{self, Builtin};
 use crate::database::{Database, Definition, type_name};
 use crate::path::{SELF_OUTSIDE_CLASS, unknown_type};
 use crate::runtime::in_compile_time_only;
@@ -573,7 +572,10 @@ pub(crate) fn check_type(db: &Database, type_expr: TypeExprId, diagnostics: &mut
                 diagnostic = diagnostic
                     .with_secondary_label(span, format!("`{name}` is declared here as a function"));
             }
-            if let Some(Builtin::Type(_)) = builtins::lookup(&name) {
+            if let Some(Definition::BuiltinType(_)) = db
+                .module_of_node(type_expr)
+                .and_then(|module| db.prelude_now(module, &name))
+            {
                 diagnostic = diagnostic.with_note(format!(
                     "the function `{name}` shadows the built-in type `{name}`"
                 ));
@@ -969,7 +971,7 @@ mod tests {
 
         let ast = db.program_now();
         let (_, function) = crate::module::AllModules::all_functions(ast)
-            .next()
+            .find(|(_, function)| function.has_body())
             .unwrap();
         let mut call = ast.block(function.body()).unwrap().tail().unwrap();
         let mut callees = Vec::new();
@@ -982,8 +984,10 @@ mod tests {
         for &callee in &callees {
             assert!(modules.knows(callee));
         }
-        // The expressions, the body block, the function and its header.
-        let nodes = 2 * DEPTH + 10;
+        // The expressions, the body block, the function, its header and
+        // its return type, whose `I32` is found in the prelude of the
+        // function's module.
+        let nodes = 2 * DEPTH + 11;
         assert!(
             modules.steps() <= nodes,
             "{} steps for {nodes} nodes",

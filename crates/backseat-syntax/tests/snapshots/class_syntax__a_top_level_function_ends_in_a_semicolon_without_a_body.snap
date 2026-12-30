@@ -1,0 +1,54 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: parse.dump()
+---
+SourceFile@0..126
+  Function@0..77
+    Attribute@0..23
+      Punct@0..1 "["
+      Punct@1..2 "["
+      Ident@2..11 "intrinsic"
+      ColonColon@11..13 "::"
+      Ident@13..21 "read_env"
+      Punct@21..22 "]"
+      Punct@22..23 "]"
+    Whitespace@23..24 "\n"
+    ExportKw@24..30 "export"
+    Whitespace@30..31 " "
+    FunctionKw@31..39 "function"
+    Whitespace@39..40 " "
+    Ident@40..48 "read_env"
+    ParameterList@48..69
+      LParen@48..49 "("
+      Parameter@49..68
+        Ident@49..53 "name"
+        Punct@53..54 ":"
+        Whitespace@54..55 " "
+        TypeName@55..68
+          Ident@55..68 "TokenSequence"
+      RParen@68..69 ")"
+    Whitespace@69..70 " "
+    ReturnType@70..76
+      Arrow@70..72 "~>"
+      Whitespace@72..73 " "
+      TypeName@73..76
+        Ident@73..76 "I32"
+    Semicolon@76..77 ";"
+  Whitespace@77..78 "\n"
+  Function@78..125
+    Attribute@78..100
+      Punct@78..79 "["
+      Punct@79..80 "["
+      Ident@80..89 "intrinsic"
+      ColonColon@89..91 "::"
+      Ident@91..98 "Memoize"
+      Punct@98..99 "]"
+      Punct@99..100 "]"
+    Whitespace@100..101 "\n"
+    ExportKw@101..107 "export"
+    Whitespace@107..108 " "
+    FunctionKw@108..116 "function"
+    Whitespace@116..117 " "
+    Ident@117..124 "Memoize"
+    Semicolon@124..125 ";"
+  Whitespace@125..126 "\n"

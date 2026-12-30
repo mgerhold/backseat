@@ -35,9 +35,9 @@ file @ file #0 0..137
               token: Whitespace "\n        " @ 115..124
               token: RBrace "}" @ 124..125
               token: Whitespace "\n    " @ 125..130
-  function: fn1 @ 74..125 injected by comptime@5:1 at 6:5
+  function: fn13 @ 74..125 injected by comptime@5:1 at 6:5
     name: "answer" @ 83..89
-    params: params1 @ 89..91
-    return type: type1 name "I32" @ 95..98
-    body: block2 @ 99..125
-      tail: expr5 int 42 @ 113..115
+    params: params13 @ 89..91
+    return type: type29 name "I32" @ 95..98
+    body: block14 @ 99..125
+      tail: expr17 int 42 @ 113..115

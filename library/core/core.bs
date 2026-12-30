@@ -1,0 +1,75 @@
+// The core library of Backseat (decision 0033): the built-in types and the compiler intrinsics,
+// which every module reaches through the prelude.
+
+/// A 32-bit signed integer in two's complement. There are no negative literals: the smallest
+/// value is written `-2147483647 - 1`.
+[[intrinsic::I32]]
+export class I32;
+
+/// The type of `unit`, the value of a body without a tail expression.
+[[intrinsic::Unit]]
+export class Unit;
+
+/// A sequence of tokens, written as a token-sequence literal `` `{ … }` ``. Compile-time only.
+[[intrinsic::TokenSequence]]
+export class TokenSequence;
+
+/// The type of types: a class, a built-in type or a created type used as a value. Compile-time
+/// only.
+[[intrinsic::Type]]
+export class Type;
+
+/// The value of the environment variable `name`, given as a single identifier, if the execution
+/// policy grants reading it. Compile-time only.
+[[intrinsic::read_env]]
+export function read_env(name: TokenSequence) ~> I32;
+
+/// Injects the declarations of `tokens` at the position of the running compile-time block or
+/// hook. Compile-time only.
+[[intrinsic::inject]]
+export function inject(tokens: TokenSequence) ~> Unit;
+
+/// The number of fields of the type `T` introduced so far. Compile-time only.
+[[intrinsic::field_count]]
+export function field_count(T: Type) ~> I32;
+
+/// The type of the field with the index `index` of the type `T`. Compile-time only.
+[[intrinsic::FieldType]]
+export function FieldType(T: Type, index: I32) ~> Type;
+
+/// The name of the field with the index `index` of the type `T`, as a token sequence of one
+/// identifier. Compile-time only.
+[[intrinsic::field_name]]
+export function field_name(T: Type, index: I32) ~> TokenSequence;
+
+/// `1` if `T` and `U` are the same type, else `0`. Compile-time only.
+[[intrinsic::same_type]]
+export function same_type(T: Type, U: Type) ~> I32;
+
+/// Memoizes the factory function written as its argument, `Memoize(Box)`: the result is a
+/// factory that creates its type once per distinct argument. Compile-time only.
+[[intrinsic::Memoize]]
+export function Memoize;
+
+/// Registers the function written as its argument as a hook of the module: it runs with each
+/// class of the module that becomes complete after the registration. Only in `init` and in the
+/// module-level compile-time blocks.
+[[intrinsic::on_class_complete]]
+export function on_class_complete;
+
+/// `lhs + rhs`; an overflow is a program error at compile time and a trap at runtime.
+[[intrinsic::add_i32]]
+function add_i32(lhs: I32, rhs: I32) ~> I32;
+
+/// `lhs - rhs`; an overflow is a program error at compile time and a trap at runtime.
+[[intrinsic::sub_i32]]
+function sub_i32(lhs: I32, rhs: I32) ~> I32;
+
+/// `lhs * rhs`; an overflow is a program error at compile time and a trap at runtime.
+[[intrinsic::mul_i32]]
+function mul_i32(lhs: I32, rhs: I32) ~> I32;
+
+/// `-operand`; overflows only for `-2147483647 - 1`, a program error at compile time and a trap
+/// at runtime.
+[[intrinsic::neg_i32]]
+function neg_i32(operand: I32) ~> I32;

@@ -1,0 +1,13 @@
+# Only the intrinsic declarations of `core` have no body (decision 0033 §3): the parser accepts a
+# top-level function that ends in `;`, and sema reports `E0081` (a function without a body) at
+# the `;`, with the help to add a body.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0081"
+message = "function `answer` has no body"
+line = 1
+column = 25

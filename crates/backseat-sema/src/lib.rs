@@ -1993,7 +1993,6 @@
 
 mod attributes;
 mod bir;
-mod builtins;
 mod chain;
 mod class;
 mod construct;
@@ -2013,6 +2012,7 @@ mod inject;
 mod instance;
 mod intrinsics;
 mod kept;
+mod library;
 mod memo;
 mod memoize;
 mod module;

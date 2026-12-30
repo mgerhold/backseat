@@ -721,9 +721,14 @@ fn step_of_walk(db: &Database, step: Step) -> Result<(), Canceled> {
 /// written field fixed and each class-level block run, and then its event
 /// "class complete" raised (decision
 /// 0026-initialization-hooks-and-edit-ownership, §6); functions and
-/// extern declarations are skipped.
+/// extern declarations are skipped. The `core` library has no steps: it
+/// declares the intrinsic types and functions only, which are complete
+/// from the start.
 pub(crate) fn steps(ast: &Ast, module: ModuleId) -> Vec<Step> {
     let mut steps = Vec::new();
+    if crate::library::is_core(ast, module) {
+        return steps;
+    }
     for decl in ast.decls(module) {
         match decl {
             DeclId::ComptimeBlock(block) => steps.push(Step::Block(block)),
@@ -1300,7 +1305,14 @@ mod tests {
         assert_eq!(db.program().map(|_| ()), Err(Canceled));
         assert_eq!(db.construction().runs(), [b1, b2]);
         db.execution_policy().cancellation.reset();
-        assert_eq!(db.program().unwrap().all_decls().count(), 7);
+        let program = db.program().unwrap();
+        let core = crate::library::core_module(program);
+        let own = program
+            .modules()
+            .filter(|&module| Some(module) != core)
+            .flat_map(|module| program.decls(module))
+            .count();
+        assert_eq!(own, 7);
         assert_eq!(db.construction().runs(), [b1, b2, b3]);
     }
 

@@ -1,0 +1,19 @@
+[package]
+name = "backseat-library"
+description = "The libraries embedded in the Backseat compiler: the sources of `core`"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+backseat-base = { path = "../backseat-base" }
+backseat-syntax = { path = "../backseat-syntax" }
+
+[dev-dependencies]
+backseat-fmt = { path = "../backseat-fmt" }
+
+[lints]
+workspace = true

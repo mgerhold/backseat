@@ -727,9 +727,6 @@ impl Database {
     /// declaration at its end.
     fn import_symbol(&self, import: ImportId, index: usize) -> Option<Symbol> {
         let tree = self.tree();
-        if tree.is_single_file() {
-            return None;
-        }
         let input = self.ast();
         let segments = input.import(import)?.segments();
         let mut at = ModulePath::empty();
@@ -737,7 +734,7 @@ impl Database {
             match imports::segment(tree, input, &at, segment.text()) {
                 Step::Module(path) => at = path,
                 Step::Decl(decl) if position == index => {
-                    return imports::definition(decl).map(Symbol::of);
+                    return imports::definition(input, decl).map(Symbol::of);
                 }
                 Step::Decl(_) | Step::Missing => return None,
             }

@@ -78,6 +78,24 @@ pub fn lower_project<'parse>(
     Ok(ast)
 }
 
+/// Lowers the parse of one more module into the store `ast`, as a module
+/// root with the path `path`, and returns it: the core library, which is
+/// mounted into every program after its own modules have been lowered
+/// (decision 0033-core-library-and-prelude, §2).
+///
+/// The store keeps its modules in module-path order whatever the order of
+/// lowering, so the new module takes its place among them; the IDs of the
+/// nodes already in the store do not change.
+///
+/// # Errors
+///
+/// Returns [`AstError::ModuleExists`] if the store has a module with the
+/// path, [`AstError::TransactionActive`] inside a transaction and
+/// [`AstError::TooManyNodes`] if an arena is full, as for [`lower`].
+pub fn lower_into(ast: &mut Ast, path: ModulePath, parse: &Parse) -> Result<ModuleId, AstError> {
+    lower_module(ast, path, parse)
+}
+
 /// Adds a module root with the path `path` to `ast` and lowers the CST of
 /// its file into it: its imports, its initializations and its declarations,
 /// in source order.
@@ -501,8 +519,14 @@ impl Lowerer<'_> {
         };
 
         let attributes = self.attributes(function.attributes())?;
-        let function = Function::new(name, params, return_type, body).with_attributes(attributes);
-        Ok((function, self.source(syntax.text_range())))
+        let mut node = Function::new(name, params, return_type, body).with_attributes(attributes);
+        if let Some(semicolon) = function.semicolon() {
+            node = node.without_body(
+                self.source(semicolon.text_range()),
+                function.parameter_list().is_some(),
+            );
+        }
+        Ok((node, self.source(syntax.text_range())))
     }
 
     /// Lowers an extern declaration (decision 0017, §3) with its `export`
@@ -574,9 +598,12 @@ impl Lowerer<'_> {
             .map(|token| Ident::new(token.text(), self.source(token.text_range())));
         let attributes = self.attributes(class.attributes())?;
         let members = self.class_members(class.body().as_ref(), true)?;
-        let node = Class::declared(name, members)
+        let mut node = Class::declared(name, members)
             .with_export(self.export_span(class.export_kw()))
             .with_attributes(attributes);
+        if class.semicolon().is_some() && class.body().is_none() {
+            node = node.with_shorthand();
+        }
         let provenance = self.source(class.syntax().text_range());
         match self.origin {
             Lowering::Source { module } => {

@@ -420,7 +420,18 @@
 //! [`Parse`](backseat_syntax::Parse). The errors are a full node arena
 //! ([`AstError::TooManyNodes`]) and, for [`lower_project`], two modules
 //! with one path ([`AstError::ModuleExists`]). The project file
-//! `project.bs` has no node in the AST.
+//! `project.bs` has no node in the AST. [`lower_into`] lowers one more
+//! module into an existing store, the core library that semantic analysis
+//! mounts into every program (decision 0033-core-library-and-prelude, §2);
+//! it takes its place in module-path order without changing the IDs of the
+//! nodes already in the store.
+//!
+//! A top-level function may end in `;` instead of a body (decision
+//! 0033-core-library-and-prelude, §3): its node records the `;`
+//! ([`Function::has_body`]) and whether it has a signature, and its body is
+//! an empty block with an error tail. A class declaration written `class
+//! Name;` is `class Name {}`, marked as written that way
+//! ([`Class::is_shorthand`]).
 //!
 //! ## Injected declarations
 //!
@@ -958,7 +969,7 @@ pub use id::{
     ParamListId, StmtId, TypeExprId,
 };
 pub use int_value::{IntValue, ParseIntValueError};
-pub use lower::{lower, lower_injected, lower_members, lower_project};
+pub use lower::{lower, lower_injected, lower_into, lower_members, lower_project};
 pub use node::{
     ArgumentList, Attribute, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field,
     Function, Ident, Import, Init, MarkedPath, Param, ParamList, Referent, Splice, Stmt, Token,

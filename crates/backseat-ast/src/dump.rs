@@ -73,10 +73,26 @@ impl Ast {
         notes: impl Fn(NodeId) -> Option<String>,
         hooks: impl Fn(ClassId) -> Vec<String>,
     ) -> String {
+        self.dump_modules_with_notes(|_| true, lines, notes, hooks)
+    }
+
+    /// Returns the [dump](Ast::dump_with_notes) of the modules of the AST
+    /// for which `shown` returns `true`, in module-path order. The driver
+    /// leaves out the module of the embedded `core` library, which the
+    /// compiler mounts beside the program's modules.
+    #[must_use]
+    pub fn dump_modules_with_notes(
+        &self,
+        shown: impl Fn(ModuleId) -> bool,
+        lines: &LineIndex,
+        notes: impl Fn(NodeId) -> Option<String>,
+        hooks: impl Fn(ClassId) -> Vec<String>,
+    ) -> String {
         Dump {
             ast: self,
             sections: self
                 .modules()
+                .filter(|&module| shown(module))
                 .map(|module| Section {
                     module,
                     heading: false,
@@ -116,10 +132,25 @@ impl Ast {
         notes: impl Fn(NodeId) -> Option<String>,
         hooks: impl Fn(ClassId) -> Vec<String>,
     ) -> String {
+        self.dump_project_modules(|_| true, modules, notes, hooks)
+    }
+
+    /// Returns the [dump of the project](Ast::dump_project) with the
+    /// modules for which `shown` returns `true` only, like
+    /// [`Ast::dump_modules_with_notes`].
+    #[must_use]
+    pub fn dump_project_modules<'a>(
+        &self,
+        shown: impl Fn(ModuleId) -> bool,
+        modules: impl Fn(ModuleId) -> Option<ModuleDisplay<'a>>,
+        notes: impl Fn(NodeId) -> Option<String>,
+        hooks: impl Fn(ClassId) -> Vec<String>,
+    ) -> String {
         Dump {
             ast: self,
             sections: self
                 .modules()
+                .filter(|&module| shown(module))
                 .map(|module| Section {
                     module,
                     heading: true,
@@ -695,7 +726,10 @@ impl<'ast> Dump<'ast> {
     /// order and returns its provenance.
     ///
     /// The children of a function are its name, its parameter list, its
-    /// return type and its body; those of an extern declaration its
+    /// return type and its body; a function that ends in `;` is marked
+    /// `without body` and has no body child, and without a signature
+    /// (`function Memoize;`) neither a parameter list nor a return type
+    /// (decision 0033-core-library-and-prelude, §3); those of an extern declaration its
     /// `unsafe`, if present,
     /// its name, its parameter list and its return type; those of a
     /// parameter list its parameters; those of a parameter its name and its
@@ -714,11 +748,18 @@ impl<'ast> Dump<'ast> {
                     if function.is_exported() {
                         f.write_str(" export")?;
                     }
+                    if !function.has_body() {
+                        f.write_str(" without body")?;
+                    }
                     children.extend(attribute_children(function.attributes()));
                     children.push(("name", Node::Name(function.name())));
-                    children.push(("params", Node::ParamList(function.params())));
-                    children.push(("return type", Node::TypeExpr(function.return_type())));
-                    children.push(("body", Node::Block(function.body())));
+                    if function.has_signature() {
+                        children.push(("params", Node::ParamList(function.params())));
+                        children.push(("return type", Node::TypeExpr(function.return_type())));
+                    }
+                    if function.has_body() {
+                        children.push(("body", Node::Block(function.body())));
+                    }
                 }
             }
             NodeId::ExternFunction(id) => {

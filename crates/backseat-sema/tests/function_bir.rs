@@ -282,10 +282,22 @@ function g() ~> I32 { 3 }
     );
 }
 
+/// Forty functions placed before a program whose node IDs must not exist in a smaller one: every
+/// database also holds the `core` library (decision 0033-core-library-and-prelude, §2), whose
+/// nodes follow the program's, so a smaller program's store has the low IDs of `core`.
+fn padded(text: &str) -> String {
+    let padding: String = (0..40)
+        .map(|index| format!("function pad{index}() ~> I32 {{ 0 }}\n"))
+        .collect();
+    format!("{padding}{text}")
+}
+
 #[test]
 fn functions_that_do_not_exist_are_internal_errors() {
-    let other = database("function f() ~> I32 { 1 }\nfunction main() ~> I32 { 2 }");
-    let missing = functions(&other)[1];
+    let other = database(&padded(
+        "function f() ~> I32 { 1 }\nfunction main() ~> I32 { 2 }",
+    ));
+    let missing = *functions(&other).last().unwrap();
     let db = database("function main() ~> I32 { 1 }");
     assert_eq!(
         db.function_bir(missing).unwrap(),

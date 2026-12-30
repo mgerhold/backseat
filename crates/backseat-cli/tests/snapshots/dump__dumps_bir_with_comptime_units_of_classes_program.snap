@@ -17,20 +17,6 @@ function fn1 Point::helper() ~> I32 {
         return
 }
 
-function fn2 Point::Me() ~> Type {
-    local %0: Type // return place
-    bb0:
-        %0 = const Point: Type
-        return
-}
-
-function fn3 Point::Size() ~> Type {
-    local %0: Type // return place
-    bb0:
-        %0 = const I32: Type
-        return
-}
-
 function fn4 Point::main() ~> I32 {
     local %0: I32 // return place
     bb0:
@@ -49,11 +35,14 @@ function fn5 f(%1: I32) ~> I32 {
 function fn6 main() ~> I32 {
     local %0: I32 // return place
     local %1: I32
+    local %2: I32
     bb0:
         %1 = call const fn5(const 41: I32) on_return bb1
     bb1:
-        %0 = call const fn0() on_return bb2
+        %2 = call const fn4() on_return bb2
     bb2:
+        %0 = call const fn0() on_return bb3
+    bb3:
         return
 }
 
@@ -80,5 +69,21 @@ function comptime@32:7() ~> I32 {
     bb0:
         %0 = call const fn0() on_return bb1
     bb1:
+        return
+}
+
+// functions called at compile time
+
+function fn2 Point::Me() ~> Type {
+    local %0: Type // return place
+    bb0:
+        %0 = const Point: Type
+        return
+}
+
+function fn3 Point::Size() ~> Type {
+    local %0: Type // return place
+    bb0:
+        %0 = const I32: Type
         return
 }

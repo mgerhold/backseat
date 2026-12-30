@@ -78,7 +78,8 @@ pub enum Query {
         /// The byte range; an empty range at the cursor matches the diagnostics that touch it.
         range: TextRange,
     },
-    /// The module paths of the analyzed project, in module-path order (tests only).
+    /// The module paths of the analyzed project, in module-path order, without `core` (tests
+    /// only).
     #[cfg(any(test, feature = "test-hooks"))]
     ModulePaths,
 }
@@ -362,11 +363,13 @@ fn answer(analysis: &Analysis, file: Option<&FileKey>, query: Query) -> Option<A
                 .unwrap_or_default(),
         )),
         #[cfg(any(test, feature = "test-hooks"))]
+        // The program's modules, without the embedded `core` library.
         Query::ModulePaths => Some(Answer::ModulePaths(
             database
                 .project()
                 .modules()
                 .iter()
+                .filter(|module| Some(module.file()) != database.project().core_file())
                 .map(|module| module.path().to_string())
                 .collect(),
         )),

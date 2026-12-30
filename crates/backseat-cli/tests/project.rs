@@ -343,13 +343,16 @@ fn the_legal_circular_import_example_holds_the_qualified_symbols() {
     for expected in [
         "; ModuleID = 'shapes_demo'\n",
         "source_filename = \"shapes_demo\"\n",
-        "define internal i32 @\"census::count\"()",
         "define internal i32 @\"shapes::Point::seen\"()",
-        "define internal i32 @\"shapes::total\"()",
         "define internal i32 @backseat.main()",
         "define i32 @main()",
     ] {
         assert!(ir.contains(expected), "{expected}\n{ir}");
+    }
+    // `main` does not reach the exported `census::count` and `shapes::total` at runtime, so they
+    // are not lowered (decision 0033-core-library-and-prelude, §14).
+    for unreached in ["census::count", "shapes::total"] {
+        assert!(!ir.contains(unreached), "{unreached}\n{ir}");
     }
 }
 
@@ -665,7 +668,9 @@ fn the_hygiene_example_dumps_the_bound_name_and_renders_the_help() {
     }
     let ast = stdout(&workspace.backseat(&["dump", "ast", project]));
     assert!(
-        ast.contains("callee: expr9 name #helper → derive::helper @ file #1 103..110"),
+        // The placeholder bodies of `core`'s body-less functions (decision
+        // 0033-core-library-and-prelude, §2) precede the injected code in the store.
+        ast.contains("callee: expr21 name #helper → derive::helper @ file #1 103..110"),
         "{ast}"
     );
     let bir = stdout(&workspace.backseat(&["dump", "bir", project]));

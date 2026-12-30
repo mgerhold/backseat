@@ -200,7 +200,9 @@ fn plan_level(
                 elements: first..=last,
                 members,
             }),
-            None if overlapping.is_empty() && node.kind() != SyntaxKind::Class => {
+            None if overlapping.is_empty()
+                && (node.kind() != SyntaxKind::Class || is_shorthand_class(node)) =>
+            {
                 valid.push(Declaration {
                     node: node.clone(),
                     elements: first..=last,
@@ -248,6 +250,17 @@ fn plan_level(
         }
     }
     Plan { items, claimed }
+}
+
+/// Whether `class` is written `class Name;`, the shorthand of `class Name {}` (decision
+/// 0033-core-library-and-prelude, §3, §15): it has no body and ends in `;`.
+fn is_shorthand_class(class: &SyntaxNode) -> bool {
+    class
+        .children_with_tokens()
+        .any(|element| element.kind() == SyntaxKind::Semicolon)
+        && !class
+            .children()
+            .any(|node| node.kind() == SyntaxKind::ClassBody)
 }
 
 /// The plan of the members of the class `class`, given the labels `labels` that overlap it, or

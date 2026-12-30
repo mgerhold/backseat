@@ -10,7 +10,9 @@ use std::fmt::Write as _;
 
 use backseat_base::{FileId, SourceMap, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
-use backseat_syntax::cst::{ArgumentList, AstNode as _, Expr, Member, TokenSequence, Type};
+use backseat_syntax::cst::{
+    self, ArgumentList, AstNode as _, Expr, Member, TokenSequence, Type,
+};
 use backseat_syntax::{Fragment, Parse, SyntaxKind, lex, parse, parse_members, parse_with_splices};
 
 /// The reference program of Milestone 3b, `examples/reflect.bs` (decision
@@ -472,32 +474,72 @@ fn member_entry_point_reports_invalid_members() {
 }
 
 #[test]
-fn a_static_function_without_a_body_gets_no_extern_help() {
-    // An extern declaration in a class is not supported yet, so the help to declare an extern
-    // function applies only among the declarations of a file (#373).
-    let (_, parse) = parsed("class P {\n    function f() ~> I32;\n}\nfunction g() ~> I32;\n");
+fn a_static_function_without_a_body_stays_a_syntax_error() {
+    // At the top level, a function may end in `;` instead of a body, which semantic analysis
+    // reports unless it is an intrinsic declaration of `core` (`E0081`); in a class, a static
+    // function without a body stays `E0021`, without the help to declare an extern function
+    // (#373; decision 0033-core-library-and-prelude, §3).
+    let text = "class P {\n    function f() ~> I32;\n}\nfunction g() ~> I32;\nfunction h();\n\
+                function k;\n";
+    let (_, parse) = parsed(text);
     let helps: Vec<(&str, Vec<String>)> = parse
         .diagnostics()
         .iter()
         .map(|diagnostic| (diagnostic.message(), diagnostic.help().to_vec()))
         .collect();
-    assert_eq!(
-        helps,
-        [
-            ("expected `{`, found `;`", Vec::new()),
-            (
-                "expected `{`, found `;`",
-                vec![
-                    "only extern functions are declared without a body: \
-                     `unsafe extern function …;`"
-                        .to_owned()
-                ]
-            ),
-        ]
-    );
-    insta::assert_snapshot!(report(
-        "class P {\n    function f() ~> I32;\n}\nfunction g() ~> I32;\n"
-    ));
+    assert_eq!(helps, [("expected `{`, found `;`", Vec::new())]);
+    insta::assert_snapshot!(report(text));
+}
+
+#[test]
+fn a_top_level_function_ends_in_a_semicolon_without_a_body() {
+    // With or without a signature, with attributes before it (decision
+    // 0033-core-library-and-prelude, §3, Grammar).
+    let text = "[[intrinsic::read_env]]\nexport function read_env(name: TokenSequence) ~> I32;\n\
+                [[intrinsic::Memoize]]\nexport function Memoize;\n";
+    let (_, parse) = parsed(text);
+    assert!(parse.diagnostics().is_empty(), "{:?}", parse.diagnostics());
+    let functions: Vec<_> = parse
+        .source_file()
+        .syntax()
+        .children()
+        .filter_map(cst::Function::cast)
+        .collect();
+    assert_eq!(functions.len(), 2);
+    for function in &functions {
+        assert!(function.body().is_none());
+        assert_eq!(function.semicolon().map(|token| token.text().to_owned()).as_deref(), Some(";"));
+        assert_eq!(function.attributes().count(), 1);
+    }
+    assert!(functions[0].return_type().is_some());
+    assert!(functions[1].parameter_list().is_none());
+    insta::assert_snapshot!(parse.dump());
+}
+
+#[test]
+fn a_class_ends_in_a_semicolon_without_a_body() {
+    // `class Name;` is `class Name {}` at the top level; in a class body it is a nested class,
+    // which is not supported yet, and the `;` belongs to it; `class;` in a type position stays a
+    // syntax error (decision 0033-core-library-and-prelude, §3).
+    let text =
+        "[[intrinsic::I32]]\nexport class I32;\nclass Marker;\nclass P {\n    class Inner;\n    x: I32;\n}\n";
+    let (_, parse) = parsed(text);
+    let classes: Vec<_> = parse
+        .source_file()
+        .syntax()
+        .children()
+        .filter_map(cst::Class::cast)
+        .collect();
+    assert_eq!(classes.len(), 3);
+    assert!(classes[0].body().is_none());
+    assert!(classes[0].semicolon().is_some());
+    assert!(classes[1].semicolon().is_some());
+    assert!(classes[2].semicolon().is_none());
+    assert_eq!(classes[2].body().unwrap().members().count(), 1);
+    insta::assert_snapshot!(report(text));
+    let (_, parse) = parsed("function f() ~> class; { 0 }\n");
+    let first = parse.diagnostics().iter().next().unwrap();
+    assert_eq!(first.code().map(|code| code.as_str()), Some("E0021"));
 }
 
 #[test]
@@ -654,7 +696,7 @@ fn assert_unclosed_anonymous_class(text: &str) {
         .unwrap();
     let body = class
         .children()
-        .find_map(backseat_syntax::cst::ClassBody::cast)
+        .find_map(cst::ClassBody::cast)
         .unwrap();
     assert!(body.r_brace().is_none(), "{text:?}");
     let names: Vec<_> = body

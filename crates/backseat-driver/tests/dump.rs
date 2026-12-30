@@ -49,6 +49,20 @@ const STAGES: [DumpStage; 6] = [
     DumpStage::LlvmIr,
 ];
 
+/// The dump of the AST of the program's own module, without the embedded `core` library that
+/// the database also holds (decision 0033-core-library-and-prelude, §14).
+fn program_ast(compilation: &Compilation) -> String {
+    let database = compilation.database();
+    let core = database.core_module();
+    assert!(core.is_some());
+    database.ast().dump_modules_with_notes(
+        |module| Some(module) != core,
+        &LineIndex::new(database.source_text()).unwrap(),
+        |_| None,
+        |_| Vec::new(),
+    )
+}
+
 #[test]
 fn dumps_come_from_the_owning_crates() {
     let (_dir, compilation) = load("answer.bs", REFERENCE_PROGRAM);
@@ -58,13 +72,7 @@ fn dumps_come_from_the_owning_crates() {
         dump(&compilation, DumpStage::Cst),
         compilation.parse().dump()
     );
-    assert_eq!(
-        dump(&compilation, DumpStage::Ast),
-        compilation
-            .database()
-            .ast()
-            .dump(&LineIndex::new(compilation.database().source_text()).unwrap())
-    );
+    assert_eq!(dump(&compilation, DumpStage::Ast), program_ast(&compilation));
     let bir = dump(&compilation, DumpStage::Bir);
     assert!(bir.contains("function fn0 answer() ~> I32 {"), "{bir}");
     assert!(bir.contains("function fn1 main() ~> I32 {"), "{bir}");
@@ -104,13 +112,7 @@ fn syntax_stages_are_dumped_for_files_with_errors() {
         dump(&compilation, DumpStage::Cst),
         compilation.parse().dump()
     );
-    assert_eq!(
-        dump(&compilation, DumpStage::Ast),
-        compilation
-            .database()
-            .ast()
-            .dump(&LineIndex::new(compilation.database().source_text()).unwrap())
-    );
+    assert_eq!(dump(&compilation, DumpStage::Ast), program_ast(&compilation));
     assert!(dump(&compilation, DumpStage::Ast).contains("missing"));
 }
 
@@ -161,8 +163,12 @@ fn bir_with_comptime_appends_the_evaluation_units_to_the_bir() {
     assert_eq!(units.len(), 2);
     assert_eq!(
         dump(&compilation, DumpStage::BirWithComptime),
+        // `answer` ran at compile time only, so its BIR follows the units (decision
+        // 0033-core-library-and-prelude, §14).
         format!(
-            "{}\n// compile-time evaluation units\n\n{}\n{}",
+            "{}\n// compile-time evaluation units\n\n{}\n{}\n// functions called at compile time\n\n\
+             function fn0 answer() ~> I32 {{\n    local %0: I32 // return place\n    bb0:\n        \
+             %0 = const 42: I32\n        return\n}}\n",
             dump(&compilation, DumpStage::Bir),
             units[0],
             units[1]
@@ -304,7 +310,9 @@ fn the_ast_dump_shows_the_injection_of_a_committed_block() {
         .iter()
         .position(|line| line.ends_with("injected by comptime@5:1 at 6:5"))
         .unwrap();
-    assert!(lines[answer].starts_with("  function: fn2 @ "), "{ast}");
+    // The twelve functions of `core` (decision 0033-core-library-and-prelude, §2) are `fn2`–`fn13`
+    // in the store.
+    assert!(lines[answer].starts_with("  function: fn14 @ "), "{ast}");
     let main = lines
         .iter()
         .position(|line| line.contains("\"main\""))
@@ -316,14 +324,18 @@ fn the_ast_dump_shows_the_injection_of_a_committed_block() {
         0
     );
 
-    let bir = dump(&compilation, DumpStage::Bir);
+    let bir = dump(&compilation, DumpStage::BirWithComptime);
     // The BIR numbers the functions in the order of the constructed program.
     assert!(
         bir.contains("function fn1 answer() ~> I32 { // injected by comptime@5:1 at 6:5\n"),
         "{bir}"
     );
-    // Functions written in the source have no comment.
-    assert!(bir.contains("function fn0 port() ~> I32 {\n"), "{bir}");
+    // Functions written in the source have no comment; `port` ran at compile time only, so it
+    // follows the evaluation units (decision 0033-core-library-and-prelude, §14).
+    let (_, called) = bir
+        .split_once("// functions called at compile time\n")
+        .unwrap();
+    assert!(called.contains("function fn0 port() ~> I32 {\n"), "{bir}");
 }
 
 #[test]
@@ -401,7 +413,8 @@ function main() ~> I32 {
     let (_, point) = ast.split_once("class: class0 \"Point\"").unwrap();
     // In a single file, the note names no file.
     assert!(
-        point.contains("    function: fn4 @ 242..269 injected by Point::hook@4:5 at 16:5\n"),
+        // The functions of `core` precede the injected one in the store.
+        point.contains("    function: fn16 @ 242..269 injected by Point::hook@4:5 at 16:5\n"),
         "{ast}"
     );
     assert!(

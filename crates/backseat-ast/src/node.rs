@@ -313,6 +313,14 @@ pub struct Function {
     export: Option<Span>,
     /// The attributes, in written order (decision 0036, §7).
     attributes: Vec<AttributeId>,
+    /// The `;` that ends a top-level function without a body (decision
+    /// 0033-core-library-and-prelude, §3), or `None` for a function with a
+    /// body.
+    semicolon: Option<Provenance>,
+    /// Whether the function is written with a signature: a parameter list,
+    /// in erroneous source also without its return type. Only a function
+    /// without a body can lack one (`function Memoize;`).
+    signature: bool,
 }
 
 impl Function {
@@ -334,7 +342,45 @@ impl Function {
             body,
             export: None,
             attributes: Vec::new(),
+            semicolon: None,
+            signature: true,
         }
+    }
+
+    /// The function without a body, ending in the `;` at `semicolon`, and
+    /// written with a signature if `signature` (decision
+    /// 0033-core-library-and-prelude, §3): `function f() ~> I32;` or
+    /// `function Memoize;`. Its [`body`](Self::body) is then an empty block
+    /// with an error tail, so that checking it reports nothing.
+    #[must_use]
+    pub fn without_body(self, semicolon: Provenance, signature: bool) -> Self {
+        Self {
+            semicolon: Some(semicolon),
+            signature,
+            ..self
+        }
+    }
+
+    /// Whether the function has a body; a top-level function may end in
+    /// `;` instead (decision 0033-core-library-and-prelude, §3).
+    #[must_use]
+    pub const fn has_body(&self) -> bool {
+        self.semicolon.is_none()
+    }
+
+    /// The provenance of the `;` that ends a function without a body, or
+    /// `None` for a function with a body.
+    #[must_use]
+    pub const fn semicolon(&self) -> Option<&Provenance> {
+        self.semicolon.as_ref()
+    }
+
+    /// Whether the function is written with a signature; only a function
+    /// without a body can lack one (`function Memoize;`, decision
+    /// 0033-core-library-and-prelude, §3).
+    #[must_use]
+    pub const fn has_signature(&self) -> bool {
+        self.signature
     }
 
     /// The function with the span of its `export` keyword, `None` for a
@@ -569,6 +615,9 @@ pub struct Class {
     /// The attributes of a class declaration, in written order (decision
     /// 0036, §7).
     attributes: Vec<AttributeId>,
+    /// Whether the declaration is written `class Name;`, the shorthand of
+    /// `class Name {}` (decision 0033-core-library-and-prelude, §3).
+    shorthand: bool,
 }
 
 impl Class {
@@ -585,6 +634,7 @@ impl Class {
             anonymous: false,
             export: None,
             attributes: Vec::new(),
+            shorthand: false,
         }
     }
 
@@ -598,7 +648,24 @@ impl Class {
             anonymous: true,
             export: None,
             attributes: Vec::new(),
+            shorthand: false,
         }
+    }
+
+    /// The class declaration written `class Name;`, the shorthand of `class
+    /// Name {}` (decision 0033-core-library-and-prelude, §3); it has no
+    /// members as written. An anonymous class keeps its braces.
+    #[must_use]
+    pub fn with_shorthand(self) -> Self {
+        let shorthand = !self.anonymous;
+        Self { shorthand, ..self }
+    }
+
+    /// Whether the declaration is written `class Name;` (decision
+    /// 0033-core-library-and-prelude, §3).
+    #[must_use]
+    pub const fn is_shorthand(&self) -> bool {
+        self.shorthand
     }
 
     /// The class with the span of its `export` keyword, `None` for a class

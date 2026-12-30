@@ -891,12 +891,15 @@ fn body_after_an_extern_header() {
 
 #[test]
 fn missing_body_of_a_function() {
-    // Decision 0017, §11.
-    let text = "function f() ~> I32;\nfunction main() ~> I32 { 0 }";
-    assert_single(text, "expected `{`, found `;`", 19, ";");
-    assert_eq!(
-        diagnostics(text)[0].help(),
-        ["only extern functions are declared without a body: `unsafe extern function …;`"]
+    // Decision 0017, §11, amended by decision 0033-core-library-and-prelude, §3: a top-level
+    // function that ends in `;` is no syntax error (semantic analysis reports `E0081`), but a
+    // missing `{` before another token still is.
+    assert!(diagnostics("function f() ~> I32;\nfunction main() ~> I32 { 0 }").is_empty());
+    assert_single(
+        "function f() ~> I32 0 }\nfunction main() ~> I32 { 0 }",
+        "expected `{`, found `0`",
+        20,
+        "0",
     );
     // A missing `;` of an extern declaration.
     assert_single(

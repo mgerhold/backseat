@@ -408,9 +408,19 @@ fn a_canceled_build_of_the_entry_is_canceled() {
     assert_eq!(analyzed.db.diagnostics(), Ok(&[][..]));
 }
 
+/// Forty functions placed before a program whose node IDs must not exist in a smaller one: every
+/// database also holds the `core` library (decision 0033-core-library-and-prelude, §2), whose
+/// nodes follow the program's, so a smaller program's store has the low IDs of `core`.
+fn padded(text: &str) -> String {
+    let padding: String = (0..40)
+        .map(|index| format!("function pad{index}() ~> I32 {{ 0 }}\n"))
+        .collect();
+    format!("{padding}{text}")
+}
+
 #[test]
 fn a_function_that_is_not_in_the_input_is_an_internal_error() {
-    let other = Analyzed::new(ANSWER);
+    let other = Analyzed::new(&padded(ANSWER));
     let analyzed = Analyzed::new("function main() ~> I32 { 0 }\n");
     let foreign = other.function("main");
     assert!(analyzed.db.ast().function(foreign).is_none());

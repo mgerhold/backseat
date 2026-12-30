@@ -12,7 +12,6 @@ use backseat_ast::{
     TypeExprId,
 };
 
-use crate::builtins;
 use crate::database::{Database, Definition};
 use crate::evaluation::EvaluationSite;
 use crate::hygiene::Resolution;
@@ -49,8 +48,13 @@ pub(crate) struct FileScope {
     /// The declaring function, extern function or class of each name of
     /// each module.
     by_name: HashMap<ModuleId, HashMap<String, Definition>>,
+    /// The declaration of each name of each module: for an intrinsic
+    /// declaration of `core`, which denotes a built-in type or an
+    /// intrinsic, the declaration as written.
+    decls: HashMap<ModuleId, HashMap<String, DeclId>>,
     /// The declaring functions in module-path order, each module's in
-    /// source order, without extern functions.
+    /// source order, without extern functions and the intrinsic functions
+    /// of `core`.
     declared: Vec<FunctionId>,
     /// The members of each declared class of a module root.
     members: HashMap<ClassId, Members>,
@@ -94,12 +98,21 @@ impl FileScope {
                 DeclId::Class(id) => Definition::Class(id),
                 DeclId::ComptimeBlock(_) => continue,
             };
+            // An intrinsic declaration of `core` denotes the built-in type
+            // or intrinsic (decision 0033-core-library-and-prelude, §3).
+            let definition =
+                crate::library::intrinsic_definition(ast, module, decl).unwrap_or(definition);
             let names = scope.by_name.entry(module).or_default();
             if !names.contains_key(name.text()) {
                 if let Definition::Function(id) = definition {
                     scope.declared.push(id);
                 }
                 names.insert(name.text().to_owned(), definition);
+                scope
+                    .decls
+                    .entry(module)
+                    .or_default()
+                    .insert(name.text().to_owned(), decl);
             }
         }
         scope
@@ -156,6 +169,12 @@ impl FileScope {
     /// declares `name`, if any.
     pub(crate) fn declaration(&self, module: ModuleId, name: &str) -> Option<Definition> {
         self.by_name.get(&module)?.get(name).cloned()
+    }
+
+    /// The declaration of the module `module` that declares `name`, if any,
+    /// as written: also an intrinsic declaration of `core`.
+    pub(crate) fn declaration_decl(&self, module: ModuleId, name: &str) -> Option<DeclId> {
+        self.decls.get(&module)?.get(name).copied()
     }
 
     /// The declaring functions in module-path order.
@@ -297,8 +316,12 @@ pub(crate) fn block_class(ast: &Ast, block: ComptimeBlockId) -> Option<ClassId> 
 /// declared class at the class's position, in member order.
 pub(crate) fn program_functions(ast: &Ast) -> Vec<FunctionId> {
     let mut functions = Vec::new();
-    for decl in ast.all_decls() {
+    for (module, decl) in ast.module_decls() {
         match decl {
+            // The intrinsic functions of `core` have no body to check
+            // (decision 0033-core-library-and-prelude, §3).
+            DeclId::Function(_)
+                if crate::library::intrinsic_definition(ast, module, decl).is_some() => {}
             DeclId::Function(id) => functions.push(id),
             DeclId::Class(id) => functions.extend(static_functions(ast, id)),
             DeclId::ExternFunction(_) | DeclId::ComptimeBlock(_) => {}
@@ -1466,12 +1489,18 @@ pub(crate) fn module_candidate(
     if let Some(decl) = module.and_then(|module| db.declaration_now(module, name)) {
         return Some(Candidate::Decl(decl));
     }
-    builtins::lookup(name).map(|builtin| {
-        Candidate::Builtin(match builtin {
-            builtins::Builtin::Type(_) => "type",
-            builtins::Builtin::Intrinsic(_) => "intrinsic",
-        })
-    })
+    // A prelude name is a built-in name of the first-segment rule (decision
+    // 0033-core-library-and-prelude, §9).
+    match db.prelude_now(module?, name)? {
+        Definition::BuiltinType(_) => Some(Candidate::Builtin("type")),
+        Definition::Intrinsic(_) => Some(Candidate::Builtin("intrinsic")),
+        Definition::Function(_)
+        | Definition::ExternFunction(_)
+        | Definition::Class(_)
+        | Definition::Binding(_)
+        | Definition::Param(_)
+        | Definition::AnonymousSelf(_) => None,
+    }
 }
 
 /// The parameters of `function` in `ast` by name; of two parameters with

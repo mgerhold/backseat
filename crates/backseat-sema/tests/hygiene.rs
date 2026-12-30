@@ -9,7 +9,7 @@ mod common;
 
 use backseat_base::{ModulePath, SourceMap};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode};
-use backseat_sema::{CheckedBir, Database, Project, ProjectModule};
+use backseat_sema::{CheckedFunctionBir, Database, Project, ProjectModule};
 use common::Analyzed;
 
 /// The code, message and labeled text of each diagnostic of `diagnostics`, whose
@@ -156,10 +156,16 @@ fn a_literal_with_a_marker_and_no_splices_stays_a_constant() {
          function main() ~> I32 {\n    0\n}\n",
     );
     analyzed.assert_builds();
-    let CheckedBir::Built(program) = analyzed.db.bir().unwrap() else {
-        panic!("the program should build");
+    // `main` does not reach `emit` at runtime, so its checked BIR is asked for directly (decision
+    // 0033-core-library-and-prelude, §14).
+    let CheckedFunctionBir::Built(emit) = analyzed
+        .db
+        .function_bir(analyzed.function("emit"))
+        .unwrap()
+    else {
+        panic!("`emit` should have BIR");
     };
-    let dump = program.dump();
+    let dump = emit.dump();
     assert!(dump.contains("const tokens0"), "{dump}");
     assert!(!dump.contains("splice"), "{dump}");
 }
@@ -263,7 +269,9 @@ fn a_bound_attribute_path_is_parsed_and_resolved() {
     let ast = analyzed.db.program().unwrap();
     let dump = ast.dump(&backseat_base::LineIndex::new(analyzed.db.source_text()).unwrap());
     assert!(
-        dump.contains("attribute: attr0 #add_fields → add_fields @ 67..82"),
+        // The attributes of `core` (decision 0033-core-library-and-prelude, §2) are
+        // `attr0`–`attr15`; the injected attribute follows them.
+        dump.contains("attribute: attr16 #add_fields → add_fields @ 67..82"),
         "{dump}"
     );
 }

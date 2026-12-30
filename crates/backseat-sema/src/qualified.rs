@@ -109,11 +109,14 @@ pub(crate) fn resolve(
     candidate: &dyn Fn(&str, NodeId) -> Option<Candidate>,
 ) -> Option<Vec<(ExprId, Qualified)>> {
     let tree = db.tree();
-    if tree.is_single_file() {
-        return None;
-    }
     let ast = db.program_now();
     let (chain, first, first_node) = chain(ast, outer)?;
+    // In a single file, `::` keeps its meaning of decision
+    // 0020-classes-and-type-values, except after `core`, a top-level module
+    // in both modes (decision 0033-core-library-and-prelude, §2).
+    if tree.is_single_file() && !tree.has_child(&ModulePath::empty(), first) {
+        return None;
+    }
     let first_span = ast
         .provenance(first_node)
         .and_then(backseat_ast::Provenance::span);
@@ -178,7 +181,7 @@ pub(crate) fn resolve(
             }
             Step::Decl(decl) => {
                 let checked = Some(&at) == own_path.as_ref() || is_exported(db.ast(), decl);
-                let Some(definition) = definition(decl).filter(|_| checked) else {
+                let Some(definition) = definition(db.ast(), decl).filter(|_| checked) else {
                     poison(
                         &mut resolved,
                         index,

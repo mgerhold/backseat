@@ -404,7 +404,15 @@ impl ProgramTable {
         // file root, with the static functions of each declared class at the
         // class's position, in member order (decision
         // 0020-classes-and-type-values, §4).
-        let callables = ast.all_decls().flat_map(|decl| match decl {
+        let callables = ast.module_decls().flat_map(|(module, decl)| match decl {
+            // The intrinsic functions of `core` are no callables of the
+            // program: their calls are intrinsic calls (decision
+            // 0033-core-library-and-prelude, §3).
+            DeclId::Function(_)
+                if crate::library::intrinsic_definition(ast, module, decl).is_some() =>
+            {
+                Vec::new()
+            }
             DeclId::Function(id) => vec![Callable::Function(id)],
             DeclId::ExternFunction(id) => vec![Callable::Extern(id)],
             DeclId::Class(id) => static_functions(ast, id)
@@ -909,10 +917,32 @@ pub(crate) fn program(db: &Database) -> Result<Result<Program, BirBuildError>, C
             HookResult::Committed | HookResult::NotPerformed => {}
         }
     }
-    let mut built = Vec::new();
+    let built = match built_functions(db)? {
+        Ok(built) => built,
+        Err(error) => return Ok(Err(error)),
+    };
+    let reachable = match reachable(db, &built)? {
+        Ok(reachable) => reachable,
+        Err(error) => return Ok(Err(error)),
+    };
+    Ok(assemble(db, &built, &reachable))
+}
+
+/// The checked BIR of every function of the program, by function.
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if building a function's BIR is canceled; the inner
+/// error is that of a function with errors or an internal error.
+fn built_functions(
+    db: &Database,
+) -> Result<Result<HashMap<FunctionId, Rc<Function>>, BirBuildError>, Canceled> {
+    let mut built = HashMap::new();
     for id in program_functions(db.program_now()) {
         match db.function_bir(id)? {
-            CheckedFunctionBir::Built(function) => built.push(function),
+            CheckedFunctionBir::Built(function) => {
+                built.insert(id, function);
+            }
             CheckedFunctionBir::HasErrors => {
                 return Ok(Err(BirBuildError::UnexpectedFunctionErrors {
                     function: id,
@@ -921,53 +951,130 @@ pub(crate) fn program(db: &Database) -> Result<Result<Program, BirBuildError>, C
             CheckedFunctionBir::InternalError(error) => return Ok(Err(error)),
         }
     }
-    let created = match lowered_created_functions(db, &built)? {
-        Ok(created) => created,
-        Err(error) => return Ok(Err(error)),
-    };
-    Ok(assemble(db, &built, &created))
+    Ok(Ok(built))
 }
 
-/// The static functions of created types that the BIR program lowers
-/// (decision 0022-factories-and-identity, §6): those that the functions
-/// `built` call at runtime, directly or through other such functions, in
-/// the order of their `FuncId`s: by their types in the fixed order of §9,
-/// then in member order.
+/// The functions of `called`, the BIR function IDs that compile-time
+/// evaluations called, that the runtime program does not lower (see
+/// [`Reachable`]), in ID order, each with its checked BIR (see
+/// [`Database::functions_called_at_compile_time`]).
 ///
 /// # Errors
 ///
-/// Returns [`Canceled`] if building the BIR of such a function is canceled;
-/// the inner error is that of a function with errors or an internal error.
-fn lowered_created_functions(
+/// Returns [`Canceled`] if building a function's BIR is canceled; the inner
+/// error is that of a function with errors or an internal error.
+pub(crate) fn compile_time_functions(
     db: &Database,
-    built: &[Rc<Function>],
-) -> Result<Result<Vec<(FunctionId, TypeHandle)>, BirBuildError>, Canceled> {
-    let mut created: Vec<(FunctionId, TypeHandle)> = Vec::new();
-    let mut pending: Vec<FuncId> = built
-        .iter()
-        .flat_map(|function| callees(function))
-        .collect();
-    while let Some(id) = pending.pop() {
-        let Some((function, handle)) = db.created_function(id) else {
-            continue;
-        };
-        if created.contains(&(function, handle)) {
-            continue;
-        }
-        created.push((function, handle));
-        match evaluation::created_bir(db, function, handle)? {
-            CheckedFunctionBir::Built(bir) => pending.extend(callees(&bir)),
-            CheckedFunctionBir::HasErrors => {
-                return Ok(Err(BirBuildError::UnexpectedFunctionErrors { function }));
+    called: &std::collections::BTreeSet<FuncId>,
+) -> Result<Result<Vec<(FuncId, Rc<Function>)>, BirBuildError>, Canceled> {
+    let built = match built_functions(db)? {
+        Ok(built) => built,
+        Err(error) => return Ok(Err(error)),
+    };
+    let reachable = match reachable(db, &built)? {
+        Ok(reachable) => reachable,
+        Err(error) => return Ok(Err(error)),
+    };
+    let mut functions = Vec::new();
+    for &id in called {
+        let bir = match db.callable_of_now(id) {
+            Some(Callable::Function(function)) if !reachable.ids.contains(&id) => {
+                built.get(&function).cloned()
             }
-            CheckedFunctionBir::InternalError(error) => return Ok(Err(error)),
+            Some(Callable::Created(function, handle))
+                if !reachable.created.contains(&(function, handle)) =>
+            {
+                match evaluation::created_bir(db, function, handle)? {
+                    CheckedFunctionBir::Built(bir) => Some(bir),
+                    CheckedFunctionBir::HasErrors => {
+                        return Ok(Err(BirBuildError::UnexpectedFunctionErrors { function }));
+                    }
+                    CheckedFunctionBir::InternalError(error) => return Ok(Err(error)),
+                }
+            }
+            _ => None,
+        };
+        functions.extend(bir.map(|bir| (id, bir)));
+    }
+    Ok(Ok(functions))
+}
+
+/// The functions that the BIR program lowers (decision
+/// 0033-core-library-and-prelude, §14): `main` and the functions it reaches
+/// at runtime, through the calls of their checked BIR, for every module.
+#[derive(Default, Debug)]
+pub(crate) struct Reachable {
+    /// The functions and extern functions of the program table, by their
+    /// IDs of the analysis.
+    ids: std::collections::BTreeSet<FuncId>,
+    /// The static functions of created types (decision
+    /// 0022-factories-and-identity, §6), in the order of their `FuncId`s:
+    /// by their types in the fixed order of §9, then in member order.
+    created: Vec<(FunctionId, TypeHandle)>,
+}
+
+/// The functions that `main` reaches at runtime (see [`Reachable`]), from
+/// the checked BIR `built` of every function of the program: comptime code
+/// has been evaluated into constants, so the calls of a function's BIR are
+/// its runtime calls. A program without `main` lowers nothing.
+///
+/// # Errors
+///
+/// Returns [`Canceled`] if building the BIR of a static function of a
+/// created type is canceled; the inner error is that of a function with
+/// errors or an internal error.
+fn reachable(
+    db: &Database,
+    built: &HashMap<FunctionId, Rc<Function>>,
+) -> Result<Result<Reachable, BirBuildError>, Canceled> {
+    let table = match db.program_table() {
+        Ok(table) => table,
+        Err(error) => return Ok(Err(error.clone())),
+    };
+    let mut reached = Reachable::default();
+    let mut pending: Vec<FuncId> = Vec::new();
+    if let Some(main) = db.entry_function_now() {
+        match table.func_id(main) {
+            Ok(id) => pending.push(id),
+            Err(error) => return Ok(Err(error)),
         }
     }
-    let mut handles: Vec<TypeHandle> = created.iter().map(|&(_, handle)| handle).collect();
+    while let Some(id) = pending.pop() {
+        match table.entry(id) {
+            Some(Callable::Function(function)) => {
+                if !reached.ids.insert(id) {
+                    continue;
+                }
+                if let Some(bir) = built.get(&function) {
+                    pending.extend(callees(bir));
+                }
+            }
+            Some(Callable::Extern(_)) => {
+                reached.ids.insert(id);
+            }
+            Some(Callable::Created(..)) | None => {
+                let Some((function, handle)) = db.created_function(id) else {
+                    continue;
+                };
+                if reached.created.contains(&(function, handle)) {
+                    continue;
+                }
+                reached.created.push((function, handle));
+                match evaluation::created_bir(db, function, handle)? {
+                    CheckedFunctionBir::Built(bir) => pending.extend(callees(&bir)),
+                    CheckedFunctionBir::HasErrors => {
+                        return Ok(Err(BirBuildError::UnexpectedFunctionErrors { function }));
+                    }
+                    CheckedFunctionBir::InternalError(error) => return Ok(Err(error)),
+                }
+            }
+        }
+    }
+    let mut handles: Vec<TypeHandle> = reached.created.iter().map(|&(_, handle)| handle).collect();
     handles.dedup();
     db.creations().sort_by_order(db, &mut handles);
     let ast = db.program_now();
-    created.sort_by_key(|&(function, handle)| {
+    reached.created.sort_by_key(|&(function, handle)| {
         let member = db.creations().class_of(handle).and_then(|class| {
             ast.class(class)?
                 .members()
@@ -976,29 +1083,54 @@ fn lowered_created_functions(
         });
         (handles.iter().position(|&known| known == handle), member)
     });
-    Ok(Ok(created))
+    Ok(Ok(reached))
 }
 
-/// The BIR functions that the calls of `function` call.
+/// The BIR functions that `function` refers to: those it calls and those
+/// it names as values (an extern function named without a call, decision
+/// 0017-first-output-slice, §7), which the runtime program must hold for
+/// the validator.
 fn callees(function: &Function) -> Vec<FuncId> {
-    function
-        .blocks()
-        .filter_map(|(_, block)| {
-            match block.terminator.as_ref().map(|terminator| &terminator.kind) {
-                Some(TerminatorKind::Call {
-                    callee: Operand::Constant(Constant::Function(id)),
-                    ..
-                }) => Some(*id),
-                _ => None,
+    let mut operands: Vec<&Operand> = Vec::new();
+    for (_, block) in function.blocks() {
+        for statement in &block.statements {
+            match &statement.kind {
+                StatementKind::Assign { value, .. } | StatementKind::Check { value, .. } => {
+                    operands.push(value);
+                }
             }
+        }
+        match block.terminator.as_ref().map(|terminator| &terminator.kind) {
+            Some(TerminatorKind::Call { callee, args, .. }) => {
+                operands.push(callee);
+                operands.extend(args);
+            }
+            Some(TerminatorKind::PathCall { left, args, .. }) => {
+                operands.push(left);
+                operands.extend(args);
+            }
+            Some(
+                TerminatorKind::Intrinsic { args, .. }
+                | TerminatorKind::Splice { args, .. }
+                | TerminatorKind::Class { args, .. },
+            ) => operands.extend(args),
+            Some(TerminatorKind::Return) | None => {}
+        }
+    }
+    operands
+        .into_iter()
+        .filter_map(|operand| match operand {
+            Operand::Constant(Constant::Function(id) | Constant::Memoized(id)) => Some(*id),
+            _ => None,
         })
         .collect()
 }
 
-/// Assembles the BIR program from the checked BIR of the functions of the
-/// program `built`, in the order of [`program_functions`], its extern
-/// functions and the lowered static functions of created types `created`,
-/// and validates it.
+/// Assembles the BIR program from the checked BIR `built` of the functions
+/// of the program: the functions and extern functions of `reachable` with
+/// the IDs of the analysis, gaps between them (decision
+/// 0033-core-library-and-prelude, §14), and the lowered static functions of
+/// created types after them, and validates it.
 ///
 /// Without static functions of created types, the program consists of the
 /// memoized BIR. Otherwise every function is built again with the table of
@@ -1008,9 +1140,10 @@ fn callees(function: &Function) -> Vec<FuncId> {
 /// (decision 0022-factories-and-identity, §9).
 fn assemble(
     db: &Database,
-    built: &[Rc<Function>],
-    created: &[(FunctionId, TypeHandle)],
+    built: &HashMap<FunctionId, Rc<Function>>,
+    reachable: &Reachable,
 ) -> Result<Program, BirBuildError> {
+    let created = &reachable.created;
     let analysis_table = db.program_table().as_ref().map_err(Clone::clone)?;
     let table = analysis_table.lowering(created)?;
     let rebuild = |id: FunctionId| -> Result<Function, BirBuildError> {
@@ -1022,39 +1155,31 @@ fn assemble(
         })
     };
     let mut program = Program::new();
-    let mut functions = built.iter();
-    for decl in db.program_now().all_decls() {
-        let ids = match decl {
-            DeclId::Function(id) => vec![id],
-            // Nothing of a class but its static functions is lowered
-            // (decision 0020-classes-and-type-values, §4).
-            DeclId::Class(id) => static_functions(db.program_now(), id),
-            DeclId::ExternFunction(id) => {
-                // A declaration merged into an earlier one of the same C
-                // function has no entry of its own (decision
-                // 0025-modules-imports-and-the-scheduler, §9).
-                let func_id = table.callable_id(Callable::Extern(id))?;
-                if table.entry(func_id) == Some(Callable::Extern(id)) {
-                    program.add_extern_function(extern_function(db, id)?)?;
-                }
-                continue;
+    for &id in &reachable.ids {
+        match table.entry(id) {
+            Some(Callable::Function(function)) => {
+                let lowered = if created.is_empty() {
+                    let memoized = built.get(&function).ok_or_else(|| missing_node(function))?;
+                    Function::clone(memoized)
+                } else {
+                    rebuild(function)?
+                };
+                program.insert_function(id, lowered)?;
             }
-            DeclId::ComptimeBlock(_) => continue,
-        };
-        for id in ids {
-            let memoized = functions.next().ok_or_else(|| missing_node(id))?;
-            let function = if created.is_empty() {
-                Function::clone(memoized)
-            } else {
-                rebuild(id)?
-            };
-            program.add_function(function)?;
+            // A declaration merged into an earlier one of the same C
+            // function has no entry of its own (decision
+            // 0025-modules-imports-and-the-scheduler, §9).
+            Some(Callable::Extern(function)) => {
+                program.insert_extern_function(id, extern_function(db, function)?)?;
+            }
+            Some(Callable::Created(..)) | None => {}
         }
     }
     for &(function, handle) in created {
+        let id = table.callable_id_in(db, Callable::Created(function, handle))?;
         let mut lowered = db.with_instance(Some(handle), || rebuild(function))?;
         lowered.set_name(symbol_name(db, function, handle).ok_or_else(|| artifact(function))?);
-        program.add_function(lowered)?;
+        program.insert_function(id, lowered)?;
     }
     // The entry function, which native code generation calls from the C
     // `main` wrapper (decision 0025-modules-imports-and-the-scheduler, §9).
@@ -1081,11 +1206,14 @@ fn assemble(
 /// its class has no name.
 fn function_symbol(db: &Database, function: FunctionId) -> Option<String> {
     let name = qualified_name(db.program_now(), function)?;
-    if db.tree().is_single_file() {
+    let module = db.module_of_node(function);
+    // `core`'s functions are qualified in both modes (decision
+    // 0033-core-library-and-prelude, §2).
+    let in_core = module.is_some_and(|module| crate::library::is_core(db.program_now(), module));
+    if db.tree().is_single_file() && !in_core {
         return Some(name);
     }
-    let path = db
-        .module_of_node(function)
+    let path = module
         .and_then(|module| db.program_now().module_path(module))
         .filter(|path| !path.segments().is_empty());
     Some(path.map_or_else(

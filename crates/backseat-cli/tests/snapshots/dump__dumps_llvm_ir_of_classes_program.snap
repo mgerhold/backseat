@@ -33,18 +33,6 @@ bb0:                                              ; preds = %start
   ret i32 %result
 }
 
-define internal void @"Point::Me"() {
-start:
-  call void @llvm.trap()
-  unreachable
-}
-
-define internal void @"Point::Size"() {
-start:
-  call void @llvm.trap()
-  unreachable
-}
-
 define internal i32 @"Point::main"() {
 start:
   %_0 = alloca i32, align 4
@@ -74,6 +62,7 @@ define internal i32 @backseat.main() {
 start:
   %_0 = alloca i32, align 4
   %_1 = alloca i32, align 4
+  %_2 = alloca i32, align 4
   br label %bb0
 
 bb0:                                              ; preds = %start
@@ -82,22 +71,22 @@ bb0:                                              ; preds = %start
   br label %bb1
 
 bb1:                                              ; preds = %bb0
-  %call1 = call i32 @"Point::seen"()
-  store i32 %call1, ptr %_0, align 4
+  %call1 = call i32 @"Point::main"()
+  store i32 %call1, ptr %_2, align 4
   br label %bb2
 
 bb2:                                              ; preds = %bb1
+  %call2 = call i32 @"Point::seen"()
+  store i32 %call2, ptr %_0, align 4
+  br label %bb3
+
+bb3:                                              ; preds = %bb2
   %result = load i32, ptr %_0, align 4
   ret i32 %result
 }
-
-; Function Attrs: cold noreturn nounwind memory(inaccessiblemem: write)
-declare void @llvm.trap() #0
 
 define i32 @main() {
 start:
   %result = call i32 @backseat.main()
   ret i32 %result
 }
-
-attributes #0 = { cold noreturn nounwind memory(inaccessiblemem: write) }

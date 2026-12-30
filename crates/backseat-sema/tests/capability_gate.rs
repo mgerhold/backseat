@@ -722,8 +722,9 @@ function main() ~> I32 {
     let CheckedBir::Built(program) = analyzed.db.bir().unwrap() else {
         panic!("expected BIR");
     };
-    // `unused` stays part of the program; code generation lowers it as a trap.
-    assert_eq!(program.functions().count(), 2);
+    // `unused` is checked, but `main` does not reach it at runtime, so it is not lowered
+    // (decision 0033-core-library-and-prelude, §14).
+    assert_eq!(program.functions().count(), 1);
 }
 
 // --- Names and types -----------------------------------------------------------------------
