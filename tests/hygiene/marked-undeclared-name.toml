@@ -1,0 +1,12 @@
+# The example of `E0005` (an undeclared name) of decision 0035 §16: `#helpr` is not found where
+# the literal is written, labeled on the marked path, also though the function is never called.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `helpr` in this file"
+line = 2
+column = 8

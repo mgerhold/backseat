@@ -1,0 +1,8 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "report(\"[[a]] [[b c]] [[d e]] function f() ~> I32 { 0 }\\n\")"
+---
+[E0023] attributes on functions are not supported yet @ 1:1 "[[a]]"
+  label: not supported yet
+[E0021] expected `]`, found `c` @ 1:11 "c"
+  label: expected `]`

@@ -131,7 +131,9 @@ fn helps_in_injected_tokens_do_not_suggest_a_compile_time_block() {
     assert_eq!(
         helps("comptime { inject(`{ 42 }`); }"),
         [vec![
-            "a declaration starts with `function`, `unsafe extern function` or `class`".to_owned()
+            "a declaration starts with `function`, `unsafe extern function`, `class` or an \
+             attribute `[[…]]`"
+                .to_owned()
         ]]
     );
     assert_eq!(
@@ -150,8 +152,8 @@ fn helps_in_injected_tokens_do_not_suggest_a_compile_time_block() {
         file_helps,
         [
             vec![
-                "a declaration starts with `function`, `unsafe extern function`, `class` or \
-                 `comptime`"
+                "a declaration starts with `function`, `unsafe extern function`, `class`, \
+                 `comptime` or an attribute `[[…]]`"
                     .to_owned()
             ],
             vec![

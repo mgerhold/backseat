@@ -17,6 +17,8 @@ expression: error
    │                       ───┬───  
    │                          ╰───── injected by this hook into `Point`
    │ 
+   │ Help: bind it where the literal is written: `#helper`
+   │ 
    │ Note: these tokens come from module `derive`; injected code is resolved in module `shapes`, where it is inserted
 ───╯
 Error: could not compile `handler_module_name_private` due to 1 error

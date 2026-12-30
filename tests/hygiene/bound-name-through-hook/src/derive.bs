@@ -1,0 +1,7 @@
+export function add_answer(T: Type) ~> Unit {
+    inject(`{ function answer() ~> I32 { #helper() } }`);
+}
+
+function helper() ~> I32 {
+    5
+}

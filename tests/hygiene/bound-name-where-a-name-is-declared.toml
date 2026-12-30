@@ -1,0 +1,42 @@
+# "A bound name where a name is declared" (decision 0035 §6, §16): a bound token as a function
+# name, a parameter name, in an import path and after `::` is `E0021` (an unexpected token),
+# ``expected a name, found the bound name `#helper` ``, labeled at the bound token's origin with
+# "these tokens are injected here"; the injected import is also `E0023` (not supported yet).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected a name, found the bound name `#helper`"
+line = 12
+column = 24
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected a name, found the bound name `#helper`"
+line = 16
+column = 26
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "imports in injected code are not supported yet"
+line = 20
+column = 15
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected a name, found the bound name `#helper`"
+line = 20
+column = 22
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected a name, found the bound name `#helper`"
+line = 24
+column = 44

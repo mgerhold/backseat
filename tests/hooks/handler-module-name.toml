@@ -1,6 +1,7 @@
 # A name of the handler's module in hook-injected code (decision 0026 §11): the code is resolved
 # in `shapes`, where it is inserted, so `helper` is `E0005` (a name that is not declared) in
-# `src/derive.bs`, with the note on the module of the tokens and the help to name it by its path.
+# `src/derive.bs`, with the note on the module of the tokens and the help to bind it where the literal is written
+# (decision 0035 §11).
 
 [compile]
 outcome = "failure"

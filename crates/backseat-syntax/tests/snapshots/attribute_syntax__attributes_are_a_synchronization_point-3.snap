@@ -1,0 +1,8 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "report(\"class P {\\n    x: ? [[a]] y: I32;\\n}\\n\")"
+---
+[E0021] expected a type name, found `?` @ 2:8 "?"
+  label: expected a type name
+[E0023] attributes on fields are not supported yet @ 2:10 "[[a]]"
+  label: not supported yet

@@ -1,0 +1,16 @@
+# The variant of `shadowing-name-at-insertion-site` without the marker and without the
+# `helper` of `main`: `E0005` (an undeclared name) at `helper` in the literal, with the note on
+# the module of the tokens and the help ``bind it where the literal is written: `#helper` ``,
+# also for the non-exported `derive::helper` (decision 0035 §11; the note and help are pinned by
+# `backseat-cli/tests/project.rs`).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `helper` in this file"
+file = "src/derive.bs"
+line = 4
+column = 13

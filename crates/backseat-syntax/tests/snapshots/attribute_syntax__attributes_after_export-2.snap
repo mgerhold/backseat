@@ -1,0 +1,10 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "report(\"[[a]] export [[b]]  [[c::d]]\\n  class P { }\\n\")"
+---
+[E0021] attributes must come before `export` @ 1:14 "[[b]]  [[c::d]]"
+  label: after `export`
+  help: move `[[b]] [[c::d]]` before `export`
+  suggestion: move `[[b]] [[c::d]]` before `export`
+    replace "" at 6..6 with "[[b]] [[c::d]] "
+    replace "[[b]]  [[c::d]]\n  " at 13..31 with ""

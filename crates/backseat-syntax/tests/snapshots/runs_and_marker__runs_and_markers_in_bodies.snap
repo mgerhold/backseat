@@ -35,5 +35,3 @@ function f5() ~> I32 {
 [E0021] unexpected `#` @ 14:5 "#"
   label: not inside a token sequence
   help: a bound name `#name` is only allowed inside a token-sequence literal
-[E0023] bound names are not supported yet @ 17:10 "#"
-  label: not supported yet

@@ -24,4 +24,4 @@ expression: "report(&format!(\"class A {{ x: I32; y: I32 }}\\nclass B {{ x }}\\n
   help: to close a block, write `}` without a backtick
 [E0021] expected a declaration, found `}` @ 8:21 "}"
   label: expected a declaration
-  help: a declaration starts with `function`, `unsafe extern function`, `class` or `comptime`
+  help: a declaration starts with `function`, `unsafe extern function`, `class`, `comptime` or an attribute `[[…]]`

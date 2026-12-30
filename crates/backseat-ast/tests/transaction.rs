@@ -925,6 +925,7 @@ impl Known {
                 NodeId::Class(id) => Some(id.into()),
                 NodeId::ComptimeBlock(id) => Some(id.into()),
                 NodeId::Field(_)
+                | NodeId::Attribute(_)
                 | NodeId::Module(_)
                 | NodeId::Import(_)
                 | NodeId::Init(_)
@@ -953,6 +954,7 @@ impl Known {
                 | NodeId::ComptimeBlock(_)
                 | NodeId::Class(_)
                 | NodeId::Field(_)
+                | NodeId::Attribute(_)
                 | NodeId::ParamList(_)
                 | NodeId::Param(_)
                 | NodeId::TypeExpr(_)
@@ -976,6 +978,7 @@ impl Known {
                 | NodeId::ComptimeBlock(_)
                 | NodeId::Class(_)
                 | NodeId::Field(_)
+                | NodeId::Attribute(_)
                 | NodeId::ParamList(_)
                 | NodeId::Param(_)
                 | NodeId::TypeExpr(_)
@@ -1001,6 +1004,7 @@ impl Known {
                 | NodeId::ComptimeBlock(_)
                 | NodeId::Class(_)
                 | NodeId::Field(_)
+                | NodeId::Attribute(_)
                 | NodeId::ParamList(_)
                 | NodeId::Param(_)
                 | NodeId::TypeExpr(_)
@@ -1025,6 +1029,7 @@ impl Known {
                 | NodeId::ComptimeBlock(_)
                 | NodeId::Class(_)
                 | NodeId::Field(_)
+                | NodeId::Attribute(_)
                 | NodeId::ParamList(_)
                 | NodeId::Param(_)
                 | NodeId::TypeExpr(_)
@@ -1049,6 +1054,7 @@ impl Known {
                 | NodeId::ComptimeBlock(_)
                 | NodeId::Class(_)
                 | NodeId::Field(_)
+                | NodeId::Attribute(_)
                 | NodeId::ParamList(_)
                 | NodeId::Param(_)
                 | NodeId::Block(_)
@@ -1072,6 +1078,7 @@ impl Known {
                 | NodeId::ComptimeBlock(_)
                 | NodeId::Class(_)
                 | NodeId::Field(_)
+                | NodeId::Attribute(_)
                 | NodeId::ParamList(_)
                 | NodeId::Param(_)
                 | NodeId::TypeExpr(_)
@@ -1186,15 +1193,25 @@ fn children(ast: &Ast, node: NodeId) -> Vec<NodeId> {
     match node {
         NodeId::Function(id) => {
             let function = ast.function(id).unwrap();
-            vec![
-                function.params().into(),
-                function.return_type().into(),
-                function.body().into(),
-            ]
+            function
+                .attributes()
+                .iter()
+                .map(|&attribute| attribute.into())
+                .chain([
+                    function.params().into(),
+                    function.return_type().into(),
+                    function.body().into(),
+                ])
+                .collect()
         }
         NodeId::ExternFunction(id) => {
             let function = ast.extern_function(id).unwrap();
-            vec![function.params().into(), function.return_type().into()]
+            function
+                .attributes()
+                .iter()
+                .map(|&attribute| attribute.into())
+                .chain([function.params().into(), function.return_type().into()])
+                .collect()
         }
         NodeId::ParamList(id) => ast
             .param_list(id)
@@ -1204,14 +1221,24 @@ fn children(ast: &Ast, node: NodeId) -> Vec<NodeId> {
             .map(|&param| param.into())
             .collect(),
         NodeId::Param(id) => vec![ast.param(id).unwrap().ty().into()],
-        NodeId::Class(id) => ast
-            .class(id)
-            .unwrap()
-            .members()
-            .iter()
-            .map(|&member| member.into())
-            .collect(),
-        NodeId::Field(id) => vec![ast.field(id).unwrap().ty().into()],
+        NodeId::Class(id) => {
+            let class = ast.class(id).unwrap();
+            class
+                .attributes()
+                .iter()
+                .map(|&attribute| attribute.into())
+                .chain(class.members().iter().map(|&member| member.into()))
+                .collect()
+        }
+        NodeId::Field(id) => {
+            let field = ast.field(id).unwrap();
+            field
+                .attributes()
+                .iter()
+                .map(|&attribute| attribute.into())
+                .chain([field.ty().into()])
+                .collect()
+        }
         NodeId::TypeExpr(id) => match ast.type_expr(id).unwrap() {
             TypeExpr::Expr(expr) => vec![(*expr).into()],
             TypeExpr::Name(_) | TypeExpr::Error => Vec::new(),
@@ -1252,7 +1279,9 @@ fn children(ast: &Ast, node: NodeId) -> Vec<NodeId> {
             Expr::IntLiteral(_) | Expr::Name(_) | Expr::Unit | Expr::Error => Vec::new(),
         },
         NodeId::Init(id) => vec![ast.init(id).unwrap().body().into()],
-        NodeId::Module(_) | NodeId::Import(_) | NodeId::Binding(_) => Vec::new(),
+        NodeId::Module(_) | NodeId::Import(_) | NodeId::Binding(_) | NodeId::Attribute(_) => {
+            Vec::new()
+        }
     }
 }
 
@@ -1268,6 +1297,7 @@ fn snapshot(ast: &Ast, nodes: &[NodeId]) -> (Vec<DeclId>, Vec<String>) {
                 NodeId::ComptimeBlock(id) => format!("{:?}", ast.comptime_block(id)),
                 NodeId::Class(id) => format!("{:?}", ast.class(id)),
                 NodeId::Field(id) => format!("{:?}", ast.field(id)),
+                NodeId::Attribute(id) => format!("{:?}", ast.attribute(id)),
                 NodeId::ParamList(id) => format!("{:?}", ast.param_list(id)),
                 NodeId::Param(id) => format!("{:?}", ast.param(id)),
                 NodeId::TypeExpr(id) => format!("{:?}", ast.type_expr(id)),

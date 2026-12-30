@@ -253,6 +253,14 @@ cases! {
     literal_in_a_splice:
         "function f() ~> TokenSequence { `{ function g() ~> TokenSequence { $(wrap(`{ function h() ~> I32 { 1 } }`)) } }` }"
         => "function f() ~> TokenSequence {\n    `{\n        function g() ~> TokenSequence {\n            $(wrap(`{\n                function h() ~> I32 {\n                    1\n                }\n            }`))\n        }\n    }`\n}\n";
+    /// A marked path is one unit (decision 0035, §2): nothing after `#`, nothing around `::`.
+    marked_paths_are_units:
+        "function f() ~> TokenSequence { `{ function g(x: #shapes :: Point) ~> I32 { #add_i32(1,#shapes::Point::make( )) } }` }"
+        => "function f() ~> TokenSequence {\n    `{\n        function g(x: #shapes::Point) ~> I32 {\n            #add_i32(1, #shapes::Point::make())\n        }\n    }`\n}\n";
+    /// A marked path where a name is declared makes the contents fail to parse, so they are kept as written.
+    marked_path_in_a_declaring_position_is_kept:
+        "function f() ~> TokenSequence {   `{ function #helper() ~> I32 { 0 } }`   }"
+        => "function f() ~> TokenSequence {\n    `{ function #helper() ~> I32 { 0 } }`\n}\n";
     /// A splice in another position, such as a parameter name, makes the contents fail to parse, so they are kept as written.
     splice_in_a_parameter_name_is_kept:
         "function f() ~> TokenSequence {   `{ function g($(n): I32) ~> I32 { 0 } }`   }"

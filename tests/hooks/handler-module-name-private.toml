@@ -1,7 +1,8 @@
 # The example "A name of the handler's module" of decision 0026 (§11, Examples): the hook injects
 # `one` into `shapes::Point`, and `helper` is looked up in `shapes`, `E0005` (a name that is not
 # declared) in `src/derive.bs`, with "injected by this hook into `Point`" on the registration and
-# the note on the module of the tokens. `derive::helper` is not exported, so there is no help.
+# the note on the module of the tokens. `derive::helper` is not exported, but a marker could bind
+# it, so it gets the help ``bind it where the literal is written: `#helper` `` (decision 0035 §11).
 
 [compile]
 outcome = "failure"

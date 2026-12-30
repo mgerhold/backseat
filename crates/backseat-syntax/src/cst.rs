@@ -293,6 +293,13 @@ typed_node!(
 );
 
 typed_node!(
+    /// A marked path ([`SyntaxKind::MarkedPath`], decision 0035, §2) in a
+    /// token-sequence literal: `#` directly followed by a name, and `::` with
+    /// further names, e.g. `#add_i32` or `#shapes::Point`.
+    MarkedPath
+);
+
+typed_node!(
     /// A compile-time expression ([`SyntaxKind::ComptimeExpr`]): `comptime`
     /// followed by its operand, the whole expression to its right, e.g.
     /// `comptime answer()`.
@@ -334,6 +341,25 @@ typed_node!(
     /// tokens too. The [splices](Splice) of the literal, but not those of
     /// nested literals, are child nodes.
     TokenSequence
+);
+
+typed_node!(
+    /// An attribute ([`SyntaxKind::Attribute`], decision 0036, §1, §7):
+    /// `[[derive::add_fields]]`, a child of the declaration or member that
+    /// it stands before.
+    ///
+    /// Its children are the two `[` and the two `]` tokens (each a
+    /// [`SyntaxKind::Punct`] token), the names and `::` tokens of its path,
+    /// the [arguments](AttributeArgs) if any, and the trivia between them. A
+    /// malformed attribute is an error node instead.
+    Attribute
+);
+
+typed_node!(
+    /// The arguments of an attribute ([`SyntaxKind::AttributeArgs`],
+    /// decision 0036, §5): `(`, the unparsed tokens and `)`. They are not
+    /// supported yet.
+    AttributeArgs
 );
 
 /// A member of a class: a [field](Field), a static [function](Function) or
@@ -676,7 +702,45 @@ impl ProjectDecl {
     }
 }
 
+impl Attribute {
+    /// The names of the path, in written order, e.g. `derive` and
+    /// `add_fields`.
+    pub fn segments(&self) -> impl Iterator<Item = SyntaxToken> + use<> {
+        self.syntax
+            .children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .filter(|token| token.kind() == SyntaxKind::Ident)
+    }
+
+    /// The bound name that is the whole path of an attribute of generated
+    /// code, `[[#add_fields]]` (decision 0035, §6), if it is one.
+    #[must_use]
+    pub fn bound_name(&self) -> Option<SyntaxToken> {
+        self.syntax
+            .children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .find(|token| token.kind() == SyntaxKind::BoundName)
+    }
+
+    /// The arguments, if the attribute has any.
+    #[must_use]
+    pub fn arguments(&self) -> Option<AttributeArgs> {
+        child_node(&self.syntax)
+    }
+}
+
+/// The attributes among the children of `node`, in written order.
+fn attributes(node: &SyntaxNode) -> impl Iterator<Item = Attribute> + use<> {
+    node.children().filter_map(Attribute::cast)
+}
+
 impl Class {
+    /// The well-formed attributes before the declaration, in written order,
+    /// also those after `export` (decision 0036, §3).
+    pub fn attributes(&self) -> impl Iterator<Item = Attribute> + use<> {
+        attributes(&self.syntax)
+    }
+
     /// The `export` keyword before the declaration (decision 0025, §8).
     #[must_use]
     pub fn export_kw(&self) -> Option<SyntaxToken> {
@@ -725,6 +789,11 @@ impl ClassBody {
 }
 
 impl Field {
+    /// The well-formed attributes before the field, in written order.
+    pub fn attributes(&self) -> impl Iterator<Item = Attribute> + use<> {
+        attributes(&self.syntax)
+    }
+
     /// The name of the field, an identifier token.
     #[must_use]
     pub fn name(&self) -> Option<SyntaxToken> {
@@ -752,6 +821,11 @@ impl Field {
 }
 
 impl ExternDecl {
+    /// The well-formed attributes before the declaration, in written order.
+    pub fn attributes(&self) -> impl Iterator<Item = Attribute> + use<> {
+        attributes(&self.syntax)
+    }
+
     /// The `export` keyword before the declaration (decision 0025, §8).
     #[must_use]
     pub fn export_kw(&self) -> Option<SyntaxToken> {
@@ -824,6 +898,11 @@ impl ComptimeBlock {
 }
 
 impl Function {
+    /// The well-formed attributes before the function, in written order.
+    pub fn attributes(&self) -> impl Iterator<Item = Attribute> + use<> {
+        attributes(&self.syntax)
+    }
+
     /// The `export` keyword before the declaration (decision 0025, §8).
     #[must_use]
     pub fn export_kw(&self) -> Option<SyntaxToken> {
@@ -936,6 +1015,30 @@ impl TypeName {
     #[must_use]
     pub fn ident(&self) -> Option<SyntaxToken> {
         child_token(&self.syntax, SyntaxKind::Ident)
+    }
+
+    /// The bound name that names the type, in tokens parsed with
+    /// [`parse_with_origins`](crate::parse_with_origins) (decision 0035, §6).
+    #[must_use]
+    pub fn bound_name(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::BoundName)
+    }
+}
+
+impl MarkedPath {
+    /// The marker `#`.
+    #[must_use]
+    pub fn marker(&self) -> Option<SyntaxToken> {
+        self.syntax.first_token()
+    }
+
+    /// The names of the path in order, the identifiers after `#` and after
+    /// each `::`.
+    pub fn names(&self) -> impl Iterator<Item = SyntaxToken> + use<> {
+        self.syntax
+            .children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .filter(|token| token.kind() == SyntaxKind::Ident)
     }
 }
 
@@ -1155,6 +1258,13 @@ impl NameRef {
     pub fn ident(&self) -> Option<SyntaxToken> {
         child_token(&self.syntax, SyntaxKind::Ident)
     }
+
+    /// The bound name, in tokens parsed with
+    /// [`parse_with_origins`](crate::parse_with_origins) (decision 0035, §6).
+    #[must_use]
+    pub fn bound_name(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::BoundName)
+    }
 }
 
 impl Call {
@@ -1326,6 +1436,12 @@ impl TokenSequence {
     /// literals are tokens of their literal, not splices of this one.
     pub fn splices(&self) -> impl Iterator<Item = Splice> + use<> {
         self.syntax.children().filter_map(Splice::cast)
+    }
+
+    /// The marked paths of the literal, in source order (decision 0035,
+    /// §2); marked paths of nested literals are tokens of their literal.
+    pub fn marked_paths(&self) -> impl Iterator<Item = MarkedPath> + use<> {
+        self.syntax.children().filter_map(MarkedPath::cast)
     }
 
     /// Every token of the node that is not inside a splice, the delimiters

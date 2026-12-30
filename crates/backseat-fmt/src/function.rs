@@ -319,6 +319,14 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
             .is_some_and(|element| element.kind == SyntaxKind::Punct && element.text == ":")
     }
 
+    /// Whether the token at `position` is the marker `#` of a marked path in a literal's
+    /// contents (decision 0035-hygiene-bound-names, §2): the marked path is written as one
+    /// unit, `#helper`, `#shapes::Point`.
+    fn is_marker(&self, position: usize) -> bool {
+        self.element(position)
+            .is_some_and(|element| element.kind == SyntaxKind::Punct && element.text == "#")
+    }
+
     /// The comments between the tokens at `position` and `position + 1`.
     fn comments_after(&self, position: usize) -> Range<usize> {
         match (self.tokens.get(position), self.tokens.get(position + 1)) {
@@ -514,11 +522,27 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
                 return Gap::between_statements(block.level, blank);
             }
         }
+        // Attributes (decision 0036, §15): `[[path]]` without spaces, each on its own line at the
+        // declaration's level; a comment between the brackets is in a continuation position.
+        let bracket = |position: usize, text: &str| {
+            self.element(position)
+                .is_some_and(|element| element.kind == SyntaxKind::Punct && element.text == text)
+        };
+        if bracket(previous, "]") && !bracket(position, "]") {
+            return Gap::after_attribute(FUNCTION_LEVEL);
+        }
+        if bracket(previous, "[") || bracket(position, "]") {
+            return Gap::continuation(
+                Layout::Tight,
+                context.map_or(BODY_LEVEL, |context| context.continuation()),
+            );
+        }
         // Inside the header, a statement or the tail expression (decision 0008, §4 and §6):
         // one space between `function`, the name, `~>`, the type and `{`, and between
         // `comptime`, `let`, the name, `=` and the initializer; nothing around `(` and `)` of a
         // flat list and before `:`, `,` and `;`; nothing around `::` (decision 0020, §12) and
-        // inside the `$(` and `)` of a splice (decision 0021, §15).
+        // inside the `$(` and `)` of a splice (decision 0021, §15); nothing after the marker `#`
+        // of a marked path (decision 0035, §2).
         let continuation = context.map_or(BODY_LEVEL, |context| context.continuation());
         let split = match context {
             Some(Context::List(list)) if list.split => Some(list),
@@ -541,6 +565,7 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
             || self.is_colon(position)
             || matches!(x, Some(SyntaxKind::SpliceOpen | SyntaxKind::ColonColon))
             || y == Some(SyntaxKind::ColonColon)
+            || self.is_marker(previous)
             || closes_splice
         {
             Gap::continuation(Layout::Tight, continuation)
@@ -858,8 +883,8 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
 
     /// Whether the flat layout puts a space between the tokens at `previous` and `position`
     /// of a header or of a flat list (see [`FunctionLayout::gap`]): everywhere except before
-    /// the `(` of a list, `)`, `,`, `;`, `:` and `::`, after `(`, `$(` and `::`, and after a
-    /// prefix operator that is attached to its operand.
+    /// the `(` of a list, `)`, `,`, `;`, `:` and `::`, after `(`, `$(`, `::` and the marker `#`,
+    /// and after a prefix operator that is attached to its operand.
     fn flat_space(&self, previous: usize, position: usize) -> bool {
         let tight_before = matches!(
             self.kind(position),
@@ -874,7 +899,8 @@ impl<'i, 'a, 'd> FunctionLayout<'i, 'a, 'd> {
         let tight_after = matches!(
             self.kind(previous),
             Some(SyntaxKind::LParen | SyntaxKind::SpliceOpen | SyntaxKind::ColonColon)
-        ) || self.attached(previous, position);
+        ) || self.is_marker(previous)
+            || self.attached(previous, position);
         !(tight_before || tight_after)
     }
 }

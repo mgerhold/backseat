@@ -45,7 +45,7 @@ use std::collections::HashMap;
 
 use backseat_ast::{
     Ast, AstError, ClassId, ComptimeBlockId, DeclId, DeclPosition, FieldId, MemberId, ModuleId,
-    NodeId, Origin, lower_injected, lower_members,
+    NodeId, Origin, Referent, lower_injected, lower_members,
 };
 use backseat_base::Span;
 use backseat_diagnostics::Diagnostic;
@@ -137,9 +137,22 @@ pub(crate) fn inject(
     if !problems.is_empty() {
         return Err(rejected(Rejection::Injection(problems)));
     }
+    // The referents of the bound names, in order (decision
+    // 0035-hygiene-bound-names, §6): a literal whose marked path has no
+    // referent has an error and is never evaluated.
+    let referents = sequence
+        .tokens
+        .iter()
+        .filter(|token| token.kind() == backseat_syntax::SyntaxKind::BoundName)
+        .map(|token| {
+            token.referent().cloned().ok_or_else(|| {
+                internal(format!("the bound name `{}` has no referent", token.text()))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let inserted = match (run, class) {
-        (Origin::Block(block), None) => inject_decls(db, block, &parse, call),
-        (run, Some(class)) => inject_members(db, (run, class), &parse, call),
+        (Origin::Block(block), None) => inject_decls(db, block, (&parse, &referents), call),
+        (run, Some(class)) => inject_members(db, (run, class), (&parse, &referents), call),
         (Origin::Hook { .. }, None) => {
             return Err(internal("a hook run has no class".to_owned()));
         }
@@ -170,7 +183,12 @@ type Inserted = Option<Result<Result<Vec<FieldId>, Vec<InjectionProblem>>, AstEr
 /// Inserts the declarations of `parse`, injected by `block` with the call
 /// `call`, into the file root after the block and the declarations that it
 /// injected before, unless one is a duplicate.
-fn inject_decls(db: &Database, block: ComptimeBlockId, parse: &Parse, call: Span) -> Inserted {
+fn inject_decls(
+    db: &Database,
+    block: ComptimeBlockId,
+    (parse, referents): (&Parse, &[Referent]),
+    call: Span,
+) -> Inserted {
     let construction = db.construction();
     let anchor = match construction.last_injected() {
         Some(Injection::Decl(decl)) => decl,
@@ -183,7 +201,7 @@ fn inject_decls(db: &Database, block: ComptimeBlockId, parse: &Parse, call: Span
             return Ok(Err(duplicates));
         }
         let mut anchor = anchor;
-        let decls = lower_injected(parse, ast, Origin::Block(block), call)?;
+        let decls = lower_injected(parse, ast, Origin::Block(block), call, referents)?;
         for &decl in &decls {
             ast.insert_decl(decl, DeclPosition::After(anchor))?;
             anchor = decl;
@@ -229,7 +247,7 @@ fn inject_decls(db: &Database, block: ComptimeBlockId, parse: &Parse, call: Span
 fn inject_members(
     db: &Database,
     (run, class): (Origin, ClassId),
-    parse: &Parse,
+    (parse, referents): (&Parse, &[Referent]),
     call: Span,
 ) -> Inserted {
     let construction = db.construction();
@@ -265,7 +283,7 @@ fn inject_members(
     };
     let inserted = construction.with_program_store(|ast| -> Result<_, AstError> {
         let mut anchor = anchor;
-        let members = lower_members(parse, ast, run, call)?;
+        let members = lower_members(parse, ast, run, call, referents)?;
         for &member in &members {
             ast.insert_member(class, member, anchor)?;
             anchor = Some(member);

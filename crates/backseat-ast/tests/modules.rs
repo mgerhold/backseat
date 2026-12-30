@@ -488,6 +488,7 @@ fn injected_declarations_have_no_export_and_injected_imports_are_not_lowered() {
         &mut ast,
         backseat_ast::Origin::Block(block),
         call,
+        &[],
     )
     .unwrap();
     let [DeclId::Function(f)] = decls[..] else {

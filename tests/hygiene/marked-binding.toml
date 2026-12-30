@@ -1,0 +1,12 @@
+# `E0086` (a marker on something that cannot be bound) for a compile-time binding (decision
+# 0035 §4, §16).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0086"
+message = "the compile-time binding `k` cannot be bound"
+line = 3
+column = 30

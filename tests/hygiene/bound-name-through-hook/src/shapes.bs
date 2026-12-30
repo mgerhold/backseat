@@ -1,0 +1,13 @@
+import derive::add_answer;
+
+init {
+    on_class_complete(add_answer);
+}
+
+function helper() ~> I32 {
+    0
+}
+
+export class Point {
+    x: I32;
+}

@@ -1,0 +1,8 @@
+# `#Self::make` in a named class binds that class's static function (decision 0035 §4). Built,
+# run and interpreted.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 7

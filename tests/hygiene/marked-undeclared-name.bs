@@ -1,0 +1,11 @@
+function never_called() ~> TokenSequence {
+    `{ #helpr(1, 2) }`
+}
+
+function helper(a: I32, b: I32) ~> I32 {
+    a
+}
+
+function main() ~> I32 {
+    0
+}

@@ -1072,6 +1072,7 @@ fn injected_declarations_are_lowered_detached_with_injected_provenance() {
         &mut ast,
         backseat_ast::Origin::Block(block),
         call,
+        &[],
     )
     .unwrap()
     .into_iter()
@@ -1153,6 +1154,7 @@ fn injected_compile_time_blocks_are_not_lowered() {
         &mut ast,
         backseat_ast::Origin::Block(block),
         call,
+        &[],
     )
     .unwrap();
     assert_eq!(functions.len(), 1);
@@ -1187,6 +1189,7 @@ fn the_dump_marks_injected_functions_with_their_origin_and_blocks_with_notes() {
         &mut ast,
         backseat_ast::Origin::Block(block),
         call,
+        &[],
     )
     .unwrap()[..] else {
         panic!("one function expected");
@@ -1453,6 +1456,7 @@ fn injected_extern_declarations_are_lowered_with_injected_provenance() {
         &mut ast,
         backseat_ast::Origin::Block(block),
         call,
+        &[],
     )
     .unwrap();
     // The declarations in source order, detached.

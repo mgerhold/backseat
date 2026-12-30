@@ -211,7 +211,12 @@ pub(crate) fn resolve(
 /// The diagnostic `E0068` for the first segment `name` at `span`, which
 /// names both the file's `found` and a top-level module (decision
 /// 0025-modules-imports-and-the-scheduler, §7).
-fn ambiguous(db: &Database, name: &str, span: Option<Span>, found: Candidate) -> Diagnostic {
+pub(crate) fn ambiguous(
+    db: &Database,
+    name: &str,
+    span: Option<Span>,
+    found: Candidate,
+) -> Diagnostic {
     let mut diagnostic = with_primary(
         Diagnostic::error(format!("the name `{name}` is ambiguous")).with_code(AMBIGUOUS),
         span,

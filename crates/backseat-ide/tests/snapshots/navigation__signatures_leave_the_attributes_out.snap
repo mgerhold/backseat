@@ -1,0 +1,33 @@
+---
+source: crates/backseat-ide/tests/navigation.rs
+expression: session.at_cursors()
+---
+## attributes.bs:1:3
+hover: null
+definition: null
+
+## attributes.bs:2:14
+hover on `Point`:
+```backseat
+export class Point
+```
+[attributes.bs:2:14](file:///ROOT/attributes.bs#L2,14)
+
+- `x: I32`, written
+definition: file:///ROOT/attributes.bs:2:14 `Point`
+
+## attributes.bs:3:22
+hover on `x`:
+```backseat
+x: I32
+```
+field of `Point`, [attributes.bs:3:22](file:///ROOT/attributes.bs#L3,22)
+definition: file:///ROOT/attributes.bs:3:22 `x`
+
+## attributes.bs:7:10
+hover on `main`:
+```backseat
+function main() ~> I32
+```
+[attributes.bs:7:10](file:///ROOT/attributes.bs#L7,10)
+definition: file:///ROOT/attributes.bs:7:10 `main`

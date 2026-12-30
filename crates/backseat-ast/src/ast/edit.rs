@@ -547,6 +547,7 @@ impl Ast {
             | NodeId::ComptimeBlock(_)
             | NodeId::Class(_)
             | NodeId::Field(_)
+            | NodeId::Attribute(_)
             | NodeId::ParamList(_)
             | NodeId::Param(_)
             | NodeId::Binding(_) => None,

@@ -1,0 +1,7 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "report(\"class P { x: I32; }\\n[[a]]\\n\")"
+---
+[E0021] expected a declaration after attributes, found the end of the file @ 2:6 ""
+  label: expected a declaration
+  help: attributes stand before a function, a class, an operator or precedence declaration, a field or a static function

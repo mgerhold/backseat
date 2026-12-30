@@ -17,6 +17,7 @@
 //! 0013-compile-time-blocks, §3), and so is the type of an unsafe block
 //! (decision 0017-first-output-slice, §5).
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use backseat_ast::{
@@ -377,11 +378,17 @@ pub(crate) fn check_anonymous_names(
         };
         for root in body_roots(db, block) {
             for event in ExprWalk::new(ast, root) {
-                if let WalkEvent::Enter(id) = event
-                    && let Some(Expr::Name(name)) = ast.expr(id)
-                    && scopes.name(id).is_none()
-                {
-                    diagnostics.extend(check_name_use(db, id, name, false));
+                let WalkEvent::Enter(id) = event else {
+                    continue;
+                };
+                match ast.expr(id) {
+                    Some(Expr::Name(name)) if scopes.name(id).is_none() => {
+                        diagnostics.extend(check_name_use(db, id, name, false));
+                    }
+                    // Marked paths do not depend on values either (decision
+                    // 0035-hygiene-bound-names, §3).
+                    Some(Expr::TokenSequence(_)) => crate::hygiene::check(db, id, diagnostics),
+                    _ => {}
                 }
             }
         }
@@ -722,6 +729,17 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
             Some(Expr::Path { .. }) => path::check(db, id, diagnostics),
             Some(Expr::Class(class)) => check_members(db, *class, diagnostics),
             Some(Expr::TokenSequence(tokens)) => {
+                // The marked paths, resolved where the literal is written
+                // (decision 0035-hygiene-bound-names, §3, §4); in the body
+                // of a static function of an anonymous class, once, with the
+                // code around the class (`check_anonymous_names`).
+                if db
+                    .expr_function(id)
+                    .and_then(|function| db.instance_of(function))
+                    .is_none()
+                {
+                    crate::hygiene::check(db, id, diagnostics);
+                }
                 diagnostics.extend(
                     tokens
                         .splices()
@@ -1203,8 +1221,15 @@ pub(crate) fn keyword_span(db: &Database, node: NodeId, keyword: &str) -> Option
 /// The source text of the expression `expr` for quoting it in a diagnostic
 /// message, or `…` if its span is unknown or not in the database's source
 /// text.
-fn quote(db: &Database, expr: ExprId) -> &str {
-    node_span(db, expr.into())
-        .and_then(|span| db.source_text_of(span))
-        .unwrap_or("…")
+fn quote(db: &Database, expr: ExprId) -> Cow<'_, str> {
+    // A bound name prints its referent (decision 0035-hygiene-bound-names,
+    // §7).
+    if let Some(name) = crate::hygiene::bound_name(db, expr.into()) {
+        return Cow::Owned(name);
+    }
+    Cow::Borrowed(
+        node_span(db, expr.into())
+            .and_then(|span| db.source_text_of(span))
+            .unwrap_or("…"),
+    )
 }

@@ -43,6 +43,12 @@
 //!   [`Function`]s and [`ComptimeBlock`]s in member order;
 //! - [`Field`]: a field `name: Type;` with its name ([`Ident`]) and its type
 //!   position;
+//! - [`Attribute`]: an attribute `[[path]]` before a class, a function, an
+//!   extern declaration or a field (decision 0036, §7), with the names of
+//!   its path ([`Ident`]s), whether its first segment is `intrinsic`, and
+//!   the span of its arguments, if any; these declarations hold their
+//!   attributes in written order, also across `export`, as their first
+//!   children. A malformed attribute is no node;
 //! - [`TypeExpr`]: a type position: a type name ([`TypeExpr::Name`]) or an
 //!   expression ([`TypeExpr::Expr`]), a call such as `Box(I32)`, a path
 //!   such as `Outer(I32)::Make()` or an anonymous class;
@@ -60,7 +66,8 @@
 //!   the token-sequence literal ([`Expr::TokenSequence`]), whose
 //!   [`TokenSequence`] keeps its tokens unparsed, each a [`Token`] with its
 //!   kind, text and span, and lists its splices `$(expression)`, each a
-//!   [`Splice`] with its expression, the path `left::name`
+//!   [`Splice`] with its expression, and its marked paths `#a::b`, each a
+//!   [`MarkedPath`] with its names (decision 0035, §2), the path `left::name`
 //!   ([`Expr::Path`], whose left side is a type position of its own),
 //!   the anonymous class expression ([`Expr::Class`]), grouping
 //!   parentheses ([`Expr::Group`], whose inner expression semantic analysis
@@ -320,7 +327,7 @@
 //! [`ImportId`], [`FunctionId`],
 //! [`ExternFunctionId`], [`ComptimeBlockId`], [`ClassId`], [`FieldId`],
 //! [`ParamListId`], [`ParamId`], [`TypeExprId`], [`BlockId`], [`ExprId`],
-//! [`StmtId`], [`BindingId`]), plus [`NodeId`], which names a node of any
+//! [`StmtId`], [`BindingId`], [`AttributeId`]), plus [`NodeId`], which names a node of any
 //! kind or a module root, [`DeclId`], which names a declaration of a module
 //! root, and [`MemberId`], which names a member of a class. Declared and
 //! anonymous classes share the IDs of [`ClassId`]. An ID is the position of its node in
@@ -438,6 +445,17 @@
 //! hook unit ([`Ast::hook_unit_name`], `Point::hook@2:5`) and the position
 //! of the `inject` call (`comptime@5:1 at 6:5`). An injected class is
 //! lowered with its members; attaching it is the caller's.
+//!
+//! The injected tokens may hold **bound names** (decision 0035, §6), each a
+//! [`SyntaxKind::BoundName`](backseat_syntax::SyntaxKind::BoundName) token
+//! with the text `#helper`. The caller passes their [`Referent`]s in token
+//! order; a bound name where a name or type name refers to something
+//! becomes [`Expr::Name`] or [`TypeExpr::Name`] with the bound name's text,
+//! and its referent is recorded in a side table ([`Ast::referent`]), which
+//! never changes after the node is allocated. A bound name without a
+//! referent is lowered as an error node. A bound name as an attribute's
+//! path, `[[#add_fields]]`, gives the attribute the one-segment path
+//! `#add_fields` and records the referent for the [`Attribute`]'s node.
 //!
 //! [`lower_members`] lowers tokens injected into a class, as parsed by
 //! [`backseat_syntax::parse_members`] (decision 0021, §11): its fields and
@@ -636,6 +654,11 @@
 //!   (outside a splice) stays tokens, and its splices are not splices of
 //!   the outer literal; a literal inside a splice is an expression with
 //!   its own splices.
+//! - **Marked paths:** each marked path `#a::b` of a literal becomes a
+//!   [`MarkedPath`] of the literal, in source order, with its names and the
+//!   span from `#` to the end of its last name (decision 0035, §2). Its
+//!   tokens stay tokens of the literal; the marked paths of a nested
+//!   literal are its own.
 //! - **Names and calls:** a name reference becomes [`Expr::Name`] and a
 //!   call [`Expr::Call`] with its callee and its [`ArgumentList`]: the
 //!   arguments in source order and the span from `(` to `)`.
@@ -726,6 +749,13 @@
 //! before its name, without an ID; a declaration without `unsafe` has no
 //! such line. An unsafe block has its block as the child `body`.
 //!
+//! The attributes of a class, function, extern declaration or field are its
+//! first children, in written order, each the line `attribute: attr0
+//! derive::add_fields @ <start>..<end>` with its path, and `with
+//! arguments` after the path for an attribute with arguments. A bound
+//! attribute path of injected code is printed with its referent,
+//! `attribute: attr0 #add_fields → add_fields @ <start>..<end>`.
+//!
 //! An exported declaration has the marker `export` after its ID, as in
 //! `function: fn0 export @ 0..36` and `extern function: extern0 export`,
 //! or, for a class, after its name, as in `class: class0 "Point" export`.
@@ -740,7 +770,11 @@
 //! line `name: "seen" @ <start>..<end>`; an anonymous class expression is
 //! the line `class` with its class as the child `class`. The splices of a
 //! literal follow its tokens, each the line `splice @ <start>..<end>`
-//! without an ID, with its expression as the child `expression`.
+//! without an ID, with its expression as the child `expression`, and its
+//! marked paths follow its splices, each the line `marked: path "a::b" @
+//! <start>..<end>`. A bound name of injected code is printed with its
+//! referent ([`Ast::referent_name`]), `name #helper → derive::helper` for
+//! a name expression or a type position (decision 0035, §7).
 //!
 //! The line of an injected function, extern declaration, class or field
 //! ends with its origin ([`Ast::injection_note`]), e.g.
@@ -919,14 +953,15 @@ mod provenance;
 pub use ast::{Ast, AstError, DeclPosition, ExprSlot, RolledBack, comptime_name};
 pub use dump::ModuleDisplay;
 pub use id::{
-    BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
-    FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, NodeKind, ParamId, ParamListId,
-    StmtId, TypeExprId,
+    AttributeId, BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId,
+    FieldId, FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, NodeKind, ParamId,
+    ParamListId, StmtId, TypeExprId,
 };
 pub use int_value::{IntValue, ParseIntValueError};
 pub use lower::{lower, lower_injected, lower_members, lower_project};
 pub use node::{
-    ArgumentList, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function,
-    Ident, Import, Init, Param, ParamList, Splice, Stmt, Token, TokenSequence, TypeExpr,
+    ArgumentList, Attribute, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field,
+    Function, Ident, Import, Init, MarkedPath, Param, ParamList, Referent, Splice, Stmt, Token,
+    TokenSequence, TypeExpr,
 };
 pub use provenance::{Origin, Provenance};

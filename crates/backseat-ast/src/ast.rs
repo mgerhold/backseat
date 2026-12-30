@@ -7,16 +7,18 @@ mod transaction;
 pub use edit::{DeclPosition, ExprSlot};
 pub use transaction::RolledBack;
 
+use std::collections::BTreeMap;
+
 use backseat_base::{FileId, LineCol, LineIndex, ModulePath, Span};
 
 use crate::id::{
-    BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
-    FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, NodeKind, ParamId, ParamListId,
-    StmtId, TypeExprId,
+    AttributeId, BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId,
+    FieldId, FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, NodeKind, ParamId,
+    ParamListId, StmtId, TypeExprId,
 };
 use crate::node::{
-    Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function, Ident, Import,
-    Init, Param, ParamList, Stmt, TypeExpr,
+    Attribute, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function, Ident,
+    Import, Init, Param, ParamList, Referent, Stmt, TypeExpr,
 };
 use crate::provenance::{Origin, Provenance};
 
@@ -224,6 +226,8 @@ pub struct Ast {
     classes: Arena<Class>,
     /// All fields.
     fields: Arena<Field>,
+    /// All attributes.
+    attributes: Arena<Attribute>,
     /// All parameter lists.
     param_lists: Arena<ParamList>,
     /// All parameters.
@@ -242,6 +246,11 @@ pub struct Ast {
     /// innermost (the one that edits are recorded in) last; empty outside
     /// a transaction.
     journals: Vec<transaction::Journal>,
+    /// The referent of each name expression and type name that is a bound
+    /// name of injected code (decision 0035, §6). An entry is added when
+    /// its node is allocated and never removed: nodes are never freed, so
+    /// a rollback needs no journal for it.
+    referents: BTreeMap<NodeId, Referent>,
 }
 
 impl Default for Ast {
@@ -264,6 +273,7 @@ impl Ast {
             comptime_blocks: Arena::new(),
             classes: Arena::new(),
             fields: Arena::new(),
+            attributes: Arena::new(),
             param_lists: Arena::new(),
             params: Arena::new(),
             type_exprs: Arena::new(),
@@ -272,6 +282,7 @@ impl Ast {
             stmts: Arena::new(),
             bindings: Arena::new(),
             journals: Vec::new(),
+            referents: BTreeMap::new(),
         }
     }
 
@@ -480,11 +491,13 @@ impl Ast {
         function: Function,
         provenance: Provenance,
     ) -> Result<FunctionId, AstError> {
-        let children = [
-            function.params().into(),
-            function.return_type().into(),
-            function.body().into(),
-        ];
+        let children: Vec<NodeId> = attribute_children(function.attributes())
+            .chain([
+                function.params().into(),
+                function.return_type().into(),
+                function.body().into(),
+            ])
+            .collect();
         self.check_children(&children)?;
         let id = alloc(
             &mut self.functions,
@@ -543,7 +556,9 @@ impl Ast {
         function: ExternFunction,
         provenance: Provenance,
     ) -> Result<ExternFunctionId, AstError> {
-        let children = [function.params().into(), function.return_type().into()];
+        let children: Vec<NodeId> = attribute_children(function.attributes())
+            .chain([function.params().into(), function.return_type().into()])
+            .collect();
         self.check_children(&children)?;
         let id = alloc(
             &mut self.extern_functions,
@@ -656,10 +671,8 @@ impl Ast {
         class: Class,
         provenance: Provenance,
     ) -> Result<ClassId, AstError> {
-        let children: Vec<NodeId> = class
-            .members()
-            .iter()
-            .map(|&member| member.into())
+        let children: Vec<NodeId> = attribute_children(class.attributes())
+            .chain(class.members().iter().map(|&member| member.into()))
             .collect();
         self.check_children(&children)?;
         let id = alloc(&mut self.classes, class, provenance, NodeKind::Class).map(ClassId::new)?;
@@ -708,11 +721,34 @@ impl Ast {
         field: Field,
         provenance: Provenance,
     ) -> Result<FieldId, AstError> {
-        let children = [field.ty().into()];
+        let children: Vec<NodeId> = attribute_children(field.attributes())
+            .chain([field.ty().into()])
+            .collect();
         self.check_children(&children)?;
         let id = alloc(&mut self.fields, field, provenance, NodeKind::Field).map(FieldId::new)?;
         self.adopt(&children, id.into())?;
         Ok(id)
+    }
+
+    /// Allocates an attribute (decision 0036, §7) and returns its ID. It
+    /// becomes a child of the declaration or member that is allocated with
+    /// it in its attribute list.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::TooManyNodes`] if the attribute arena is full.
+    pub fn alloc_attribute(
+        &mut self,
+        attribute: Attribute,
+        provenance: Provenance,
+    ) -> Result<AttributeId, AstError> {
+        alloc(
+            &mut self.attributes,
+            attribute,
+            provenance,
+            NodeKind::Attribute,
+        )
+        .map(AttributeId::new)
     }
 
     /// Allocates a parameter list and returns its ID.
@@ -1088,6 +1124,12 @@ impl Ast {
         self.fields.get(id.index())
     }
 
+    /// The attribute with the ID, or `None` if it does not exist.
+    #[must_use]
+    pub fn attribute(&self, id: AttributeId) -> Option<&Attribute> {
+        self.attributes.get(id.index())
+    }
+
     /// The declared name of the function, extern declaration or class
     /// `id`, or `None` if the declaration does not exist, has no name (from
     /// erroneous source) or is a compile-time block, which has none.
@@ -1320,6 +1362,49 @@ impl Ast {
         id
     }
 
+    /// The referent of `node` if it is a name expression or a type name that
+    /// is a bound name of injected code (decision 0035, §6), or `None`.
+    #[must_use]
+    pub fn referent(&self, node: impl Into<NodeId>) -> Option<&Referent> {
+        self.referents.get(&node.into())
+    }
+
+    /// The name of `referent` in dumps (decision 0035, §7): a declaration by
+    /// its path in a project (`derive::helper`, `shapes::Point::make`), by
+    /// its plain name in a single file; a built-in name as written. A
+    /// declaration without a name is `?`.
+    #[must_use]
+    pub fn referent_name(&self, referent: &Referent) -> String {
+        let named = |node: NodeId, name: Option<&Ident>| {
+            let name = name.map_or("?", Ident::text);
+            let name = match self.parent(node) {
+                Some(NodeId::Class(class)) => {
+                    let class = self
+                        .class(class)
+                        .and_then(Class::name)
+                        .map_or("?", Ident::text);
+                    format!("{class}::{name}")
+                }
+                _ => name.to_owned(),
+            };
+            self.qualified_name(node, name)
+        };
+        match referent {
+            Referent::Function(id) => named((*id).into(), self.decl_name(DeclId::Function(*id))),
+            Referent::ExternFunction(id) => {
+                named((*id).into(), self.decl_name(DeclId::ExternFunction(*id)))
+            }
+            Referent::Class(id) => named((*id).into(), self.decl_name(DeclId::Class(*id))),
+            Referent::Builtin(name) => name.clone(),
+        }
+    }
+
+    /// Records `referent` as the referent of the bound name `node`; used by
+    /// lowering when it allocates the node.
+    pub(crate) fn set_referent(&mut self, node: impl Into<NodeId>, referent: Referent) {
+        self.referents.insert(node.into(), referent);
+    }
+
     /// The statement with the ID, or `None` if it does not exist.
     #[must_use]
     pub fn stmt(&self, id: StmtId) -> Option<&Stmt> {
@@ -1344,6 +1429,7 @@ impl Ast {
             NodeId::ComptimeBlock(id) => self.comptime_blocks.provenance(id.index()),
             NodeId::Class(id) => self.classes.provenance(id.index()),
             NodeId::Field(id) => self.fields.provenance(id.index()),
+            NodeId::Attribute(id) => self.attributes.provenance(id.index()),
             NodeId::ParamList(id) => self.param_lists.provenance(id.index()),
             NodeId::Param(id) => self.params.provenance(id.index()),
             NodeId::TypeExpr(id) => self.type_exprs.provenance(id.index()),
@@ -1382,6 +1468,7 @@ impl Ast {
             NodeId::ComptimeBlock(id) => self.comptime_blocks.parent(id.index()),
             NodeId::Class(id) => self.classes.parent(id.index()),
             NodeId::Field(id) => self.fields.parent(id.index()),
+            NodeId::Attribute(id) => self.attributes.parent(id.index()),
             NodeId::ParamList(id) => self.param_lists.parent(id.index()),
             NodeId::Param(id) => self.params.parent(id.index()),
             NodeId::TypeExpr(id) => self.type_exprs.parent(id.index()),
@@ -1409,6 +1496,7 @@ impl Ast {
             NodeId::ComptimeBlock(id) => self.comptime_blocks.parent_mut(id.index()),
             NodeId::Class(id) => self.classes.parent_mut(id.index()),
             NodeId::Field(id) => self.fields.parent_mut(id.index()),
+            NodeId::Attribute(id) => self.attributes.parent_mut(id.index()),
             NodeId::ParamList(id) => self.param_lists.parent_mut(id.index()),
             NodeId::Param(id) => self.params.parent_mut(id.index()),
             NodeId::TypeExpr(id) => self.type_exprs.parent_mut(id.index()),
@@ -1475,6 +1563,12 @@ impl Ast {
         }
         false
     }
+}
+
+/// The node IDs of the attributes `attributes`, the first children of their
+/// declaration.
+fn attribute_children(attributes: &[AttributeId]) -> impl Iterator<Item = NodeId> + '_ {
+    attributes.iter().map(|&attribute| attribute.into())
 }
 
 /// Allocates a node in `arena` and returns its index, or a

@@ -171,6 +171,22 @@ impl Gap {
         }
     }
 
+    /// The gap after the `]]` of an attribute (decision 0036, §15): a line break, the next
+    /// attribute or the declaration at `level`, and no blank lines, also not next to comments;
+    /// own-line comments stay on their own lines at `level`, and a comment after `]]` stays
+    /// there as a trailing comment.
+    pub(crate) const fn after_attribute(level: usize) -> Self {
+        Self {
+            layout: Layout::Break {
+                level,
+                blank: false,
+                comment_lines: false,
+            },
+            keep_blank_lines: false,
+            ..Self::free(level, level)
+        }
+    }
+
     /// A gap like [`Gap::free`] at level `0` in which blank lines are removed: the comments that
     /// move with an import and its trailing comments (decision 0025, §18).
     pub(crate) const fn free_without_blank_lines() -> Self {

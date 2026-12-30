@@ -96,25 +96,45 @@ fn children(ast: &Ast, node: NodeId) -> Vec<NodeId> {
         NodeId::Module(module) => ast.decls(module).map(NodeId::from).collect(),
         NodeId::Function(id) => {
             let function = ast.function(id).unwrap();
-            vec![
-                function.params().into(),
-                function.return_type().into(),
-                function.body().into(),
-            ]
+            function
+                .attributes()
+                .iter()
+                .map(|&attribute| attribute.into())
+                .chain([
+                    function.params().into(),
+                    function.return_type().into(),
+                    function.body().into(),
+                ])
+                .collect()
         }
         NodeId::ExternFunction(id) => {
             let function = ast.extern_function(id).unwrap();
-            vec![function.params().into(), function.return_type().into()]
+            function
+                .attributes()
+                .iter()
+                .map(|&attribute| attribute.into())
+                .chain([function.params().into(), function.return_type().into()])
+                .collect()
         }
         NodeId::ComptimeBlock(id) => vec![ast.comptime_block(id).unwrap().body().into()],
-        NodeId::Class(id) => ast
-            .class(id)
-            .unwrap()
-            .members()
-            .iter()
-            .map(|&member| member.into())
-            .collect(),
-        NodeId::Field(id) => vec![ast.field(id).unwrap().ty().into()],
+        NodeId::Class(id) => {
+            let class = ast.class(id).unwrap();
+            class
+                .attributes()
+                .iter()
+                .map(|&attribute| attribute.into())
+                .chain(class.members().iter().map(|&member| member.into()))
+                .collect()
+        }
+        NodeId::Field(id) => {
+            let field = ast.field(id).unwrap();
+            field
+                .attributes()
+                .iter()
+                .map(|&attribute| attribute.into())
+                .chain([field.ty().into()])
+                .collect()
+        }
         NodeId::ParamList(id) => ast.params(id).iter().map(|&param| param.into()).collect(),
         NodeId::Param(id) => vec![ast.param(id).unwrap().ty().into()],
         NodeId::TypeExpr(id) => match ast.type_expr(id).unwrap() {
@@ -156,7 +176,7 @@ fn children(ast: &Ast, node: NodeId) -> Vec<NodeId> {
             Expr::IntLiteral(_) | Expr::Name(_) | Expr::Unit | Expr::Error => Vec::new(),
         },
         NodeId::Init(id) => vec![ast.init(id).unwrap().body().into()],
-        NodeId::Import(_) | NodeId::Binding(_) => Vec::new(),
+        NodeId::Import(_) | NodeId::Binding(_) | NodeId::Attribute(_) => Vec::new(),
     }
 }
 
@@ -878,8 +898,14 @@ fn injected_members_are_lowered_detached_with_injected_provenance() {
     let call = call_span(&mut sources);
     let before = ast.clone();
 
-    let lowered =
-        lower_members(&members, &mut ast, backseat_ast::Origin::Block(block), call).unwrap();
+    let lowered = lower_members(
+        &members,
+        &mut ast,
+        backseat_ast::Origin::Block(block),
+        call,
+        &[],
+    )
+    .unwrap();
     // Fields and static functions in member order; the compile-time block
     // is not lowered, since injecting one is an error the caller reports.
     assert!(matches!(
@@ -945,7 +971,14 @@ fn injected_members_are_lowered_detached_with_injected_provenance() {
     )
     .unwrap();
     assert_eq!(
-        lower_members(&tokens, &mut ast, backseat_ast::Origin::Block(block), call).unwrap(),
+        lower_members(
+            &tokens,
+            &mut ast,
+            backseat_ast::Origin::Block(block),
+            call,
+            &[]
+        )
+        .unwrap(),
         &[]
     );
 }
@@ -975,6 +1008,7 @@ fn an_injected_class_declaration_is_lowered_detached_with_its_members() {
         &mut ast,
         backseat_ast::Origin::Block(block),
         call,
+        &[],
     )
     .unwrap();
     let [DeclId::Class(class), DeclId::Function(_)] = decls.as_slice() else {
@@ -1035,8 +1069,14 @@ fn the_dump_notes_injected_members_of_a_written_class() {
     .unwrap();
     let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();
     let call = Span::new(file, TextRange::new(TextSize::new(15), TextSize::new(60)));
-    let lowered =
-        lower_members(&members, &mut ast, backseat_ast::Origin::Block(block), call).unwrap();
+    let lowered = lower_members(
+        &members,
+        &mut ast,
+        backseat_ast::Origin::Block(block),
+        call,
+        &[],
+    )
+    .unwrap();
     let source = Provenance::Source(Span::new(file, TextRange::default()));
     let class = ast
         .add_class(
@@ -1085,7 +1125,7 @@ fn members_injected_by_a_hook_name_the_hook_unit() {
         registration,
         class: point,
     };
-    let lowered = lower_members(&members, &mut ast, origin, call).unwrap();
+    let lowered = lower_members(&members, &mut ast, origin, call, &[]).unwrap();
     let lines = LineIndex::new(text).unwrap();
     assert_eq!(
         ast.hook_unit_name(registration, point, Some(&lines)),

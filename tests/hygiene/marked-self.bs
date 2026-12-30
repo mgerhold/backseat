@@ -1,0 +1,13 @@
+class Point {
+    function make() ~> I32 {
+        7
+    }
+
+    comptime {
+        inject(`{ function seven() ~> I32 { #Self::make() } }`);
+    }
+}
+
+function main() ~> I32 {
+    Point::seven()
+}

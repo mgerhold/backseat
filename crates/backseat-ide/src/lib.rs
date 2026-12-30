@@ -158,14 +158,18 @@
 //!   §13). Keywords, literals, punctuation, unresolved names, the name after
 //!   the `::` of a dependent path (`Make` in `T::Make()`, whose function is
 //!   only known per call) and every position inside a token-sequence
-//!   literal have no hover.
+//!   literal have no hover, except the names of a marked path `#helper`,
+//!   `#shapes::Point` (decision 0035-hygiene-bound-names, §9), each of
+//!   which is hovered as the same name written outside the literal at that
+//!   position, also when the path cannot be bound (`E0086`, a marker on
+//!   something that cannot be bound); an unresolved one has no hover.
 //! - **Go-to-definition** ([`Query::Definition`], [`Location`], §9): one
 //!   location or none: the name of a written declaration, member, parameter
 //!   or binding; for an injected one its name's tokens in the literal, the
 //!   splice that produced the name, or else the `inject` call; the start of
 //!   a module's file. Built-in names, modules without a file, the name
 //!   after the `::` of a dependent path and positions inside literals have
-//!   none.
+//!   none, except the names of a marked path, which lead to what they name.
 //! - **Quick fixes** ([`Query::QuickFixes`], [`QuickFix`], §10): the
 //!   suggestions of the diagnostics of the last analysis whose primary
 //!   label lies in the document and intersects a byte range, one
@@ -216,14 +220,18 @@
 //!   after it are symbols as usual.
 //!   An exported declaration is a symbol like any other, without a marker;
 //!   its full span starts at `export`.
+//! - **Attributes** (decision 0036, §17): attributes `[[…]]` are not
+//!   symbols, and a declaration's or member's full span leaves them out.
 //!
 //! The spans of a symbol refer to the document's file:
 //!
 //! - The **full span** ([`DocumentSymbol::full_span`]) is the range of the
-//!   `Function` or `ExternDecl` node. By the CST trivia attachment rule
+//!   `Function` or `ExternDecl` node without its attributes, which the
+//!   node holds first. By the CST trivia attachment rule
 //!   (architecture §3.1), such a node starts with its first keyword and
 //!   ends with its last token, so the full span **excludes comments above
-//!   the declaration** and the whitespace around it. A function's range
+//!   the declaration** and the whitespace around it, and it starts after
+//!   the attributes and the comments between them. A function's range
 //!   runs from `function` (or from `export` or a rejected `unsafe` before
 //!   it) to the `}` of its body; if the body is not closed, the function
 //!   extends to the end of the file. An extern declaration's range runs

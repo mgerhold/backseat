@@ -4,4 +4,4 @@ expression: "report(\"project x\\nproject;\\n\")"
 ---
 [E0021] expected a declaration, found `project` @ 1:1 "project"
   label: expected a declaration
-  help: a declaration starts with `function`, `unsafe extern function`, `class` or `comptime`
+  help: a declaration starts with `function`, `unsafe extern function`, `class`, `comptime` or an attribute `[[…]]`

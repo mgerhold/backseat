@@ -56,7 +56,10 @@
 //!   there are none); contents that parse as class members instead are formatted by the
 //!   class-body rules (decision 0021, §15). The contents are parsed with each splice `$(…)` as
 //!   one unit where an expression, a type or a name may stand; a splice is written
-//!   `$(expression)` and never split. Other contents are kept as written, apart from LF line
+//!   `$(expression)` and never split. A marked path `#add_i32`, `#shapes::Point` (decision
+//!   0035, §8) is one unit where a name or a type name refers to something and as the path of
+//!   an attribute (`[[#derive::add_fields]]`), written without spaces; in any other position, such as a declared name, the contents fail to parse and are
+//!   kept as written. Other contents are kept as written, apart from LF line
 //!   endings and trailing whitespace. A literal is measured up to its first line break in the
 //!   width check. The contents are parsed, never executed; at most 16 nested literals are
 //!   formatted.
@@ -81,6 +84,17 @@
 //!   `export function count() ~> I32 {`; comments between `export` and the next keyword are
 //!   continuation positions, as inside a header. Qualified names such as
 //!   `geometry::shapes::area()` and `p: shapes::Point;` have no spaces around `::`.
+//! - Attributes (decision 0036, §15): each attribute on its own line directly above its
+//!   declaration or member, at its indentation, written `[[derive::add_fields]]` without
+//!   spaces; `export` and the declaration's keyword follow on the next line. No blank line
+//!   between the attributes or after the last one; the blank line between two declarations
+//!   stands before the first leading comment or attribute of the second. Comments keep their
+//!   positions: an own-line comment between attributes stays on its own line, a comment after
+//!   `]]` stays a trailing comment, a block comment between the brackets stays inline
+//!   (`[ /* c */ [a]]`), and a line comment there continues the attribute on a continuation
+//!   line. A declaration's extent starts at its first leading comment or attribute; a
+//!   declaration or member with an attribute diagnostic (such as attributes after `export` or
+//!   on a function) is kept verbatim.
 //! - Project files ([`format_project_file()`]): `project shapes_demo;` on one line, with
 //!   comments and blank lines by the rules of a file; an erroneous declaration is kept
 //!   verbatim.

@@ -77,13 +77,13 @@ SourceFile@0..94
 --- diagnostics ---
 [E0021] expected a member, found `42` @ 2:5 "42"
   label: expected a member
-  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block
+  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block, optionally after attributes `[[…]]`
 [E0021] expected a member, found `)` @ 4:5 ")"
   label: expected a member
-  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block
+  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block, optionally after attributes `[[…]]`
 [E0021] unexpected `` }` `` @ 4:7 "}`"
   label: no token sequence is open here
   help: to close a block, write `}` without a backtick
 [E0021] expected a declaration, found `y` @ 4:10 "y"
   label: expected a declaration
-  help: a declaration starts with `function`, `unsafe extern function`, `class` or `comptime`
+  help: a declaration starts with `function`, `unsafe extern function`, `class`, `comptime` or an attribute `[[…]]`

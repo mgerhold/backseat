@@ -1,0 +1,11 @@
+function Wrap() ~> Type {
+    class {
+        function emit() ~> TokenSequence {
+            `{ #Self }`
+        }
+    }
+}
+
+function main() ~> I32 {
+    0
+}

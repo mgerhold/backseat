@@ -302,3 +302,35 @@ fn layout_inside_and_around_chains() {
         "function f(x: Array(I32, 1 + 2)) ~> Array(I32, (3)) {\n    0\n}\n",
     );
 }
+
+#[test]
+fn operators_next_to_bound_names_and_attributes() {
+    // Bound names in a literal (decision 0035) next to operators outside it.
+    assert_formats(
+        "function main() ~> I32 { `{ function f() ~> I32 { #g( 1 ) } }`; -x*( 1+2 ) }",
+        "function main() ~> I32 {
+    `{
+        function f() ~> I32 {
+            #g(1)
+        }
+    }`;
+    -x * (1 + 2)
+}
+",
+    );
+    // Attributes (decision 0036) are not supported yet on these declarations, so they are
+    // kept as written, operators included.
+    for input in [
+        "[[a]] function main() ~> I32 { -x*( 1+2 ) }\n",
+        "class C {\n    [[a]] x: Array(I32,2*-5);\n}\n",
+    ] {
+        let formatted = format_with(input, &operators());
+        assert!(!formatted.diagnostics().is_empty(), "{input:?}");
+        let attributed = input.lines().find(|line| line.contains("[[")).unwrap();
+        assert!(
+            formatted.text().contains(attributed.trim_start()),
+            "{input:?}"
+        );
+        assert_guarantees_with(input, &operators());
+    }
+}

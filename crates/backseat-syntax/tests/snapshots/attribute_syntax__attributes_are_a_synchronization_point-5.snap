@@ -1,0 +1,6 @@
+---
+source: crates/backseat-syntax/tests/attribute_syntax.rs
+expression: "report(\"import a::{ [[b]] class P { }\\n\")"
+---
+[E0023] import groups are not supported yet @ 1:11 "{"
+  label: not supported yet

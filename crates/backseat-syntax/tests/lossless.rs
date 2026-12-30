@@ -316,6 +316,8 @@ const CORPUS: &[&str] = &[
     "import a::**; import b::*-; import c::-*;",
     "#x function main() ~> I32 { `{ #helper(1) `{ #x }` $(#y) $(`{ #z }`) }` }",
     "comptime { inject(`{ #helper }`); }",
+    // Trivia after `#` is labeled on the trivia (`E0021`), so it is left out here.
+    "function f() ~> TokenSequence { `{ #a::b #c :: /* c */ d #+ #1 #`{ #g }` # }` }",
     " ",
     "\n",
     "\r\n",
@@ -570,6 +572,10 @@ function extern() ~> I32 { 0 }",
     "init { on_class_complete(f)",
     "comptime { inject(`{ init { } export init { } }`); }",
     // Operators and parentheses (decision 0032).
+    // With bound names, marked paths and attributes (decisions 0035, 0036).
+    "[[a]] function main() ~> I32 { `{ #a + #b::c * (#d) $(x + -y) #+ #(1) }`; -(x) + #y }",
+    "[[a, b]] export function f() ~> I32 { [[c]] -1 + 2; (#x) * [[d]] }",
+    "class C { [[a]] x: Array(I32, 2 * -5); [[b]] function g() ~> I32 { -a ** b } }",
     "function main() ~> I32 { -a * (b + c) - d |> f(x) ** -2 ** 3 }",
     "function main() ~> I32 { (42) + ((f))(x) + (comptime f)(x); (1 + 2) * 3 }",
     "function main() ~> I32 { a == b == c; a + b %% c; a %% b + c * d; - -x; --x; x*--y }",
@@ -792,22 +798,40 @@ fn check_expressions(text: &str, parse: &Parse) {
             kind,
             SyntaxKind::ParenExpr | SyntaxKind::InfixExpr | SyntaxKind::PrefixExpr
         ) {
-            // The operands or the contents, each possibly missing, and the
-            // error node of the rest of the body or of the parentheses.
-            let operands = children
-                .iter()
-                .take_while(|&&child| Expr::can_cast(child))
-                .count();
-            let most = if kind == SyntaxKind::InfixExpr { 2 } else { 1 };
-            let valid =
-                operands <= most && matches!(&children[operands..], [] | [SyntaxKind::ErrorNode]);
-            assert!(valid, "{kind:?} children {children:?} in {text:?}");
+            check_operator_node(text, kind, &children);
         } else if kind == SyntaxKind::ErrorNode {
+            // Only attributes, which an error node of the structural parser
+            // may hold (decision 0036, §6), are nodes inside an error node.
+            assert!(
+                children.iter().all(|&kind| matches!(
+                    kind,
+                    SyntaxKind::Attribute | SyntaxKind::AttributeArgs | SyntaxKind::ErrorNode
+                )),
+                "error node children {children:?} in {text:?}"
+            );
+        } else if kind == SyntaxKind::Attribute {
+            let valid = matches!(children.as_slice(), [] | [SyntaxKind::AttributeArgs]);
+            assert!(valid, "attribute children {children:?} in {text:?}");
+        } else if kind == SyntaxKind::AttributeArgs {
             assert_eq!(children, [], "{text:?}");
         }
         let depth = node.ancestors().count() - 1;
         assert!(depth <= MAX_NODE_DEPTH, "node too deep in {text:?}");
     }
+}
+
+/// Checks the children `children` of a parenthesized expression or an
+/// operator application of `kind` in the full CST of `text`: the operands or
+/// the contents, each possibly missing, and the error node of the rest of
+/// the body or of the parentheses.
+fn check_operator_node(text: &str, kind: SyntaxKind, children: &[SyntaxKind]) {
+    let operands = children
+        .iter()
+        .take_while(|&&child| Expr::can_cast(child))
+        .count();
+    let most = if kind == SyntaxKind::InfixExpr { 2 } else { 1 };
+    let valid = operands <= most && matches!(&children[operands..], [] | [SyntaxKind::ErrorNode]);
+    assert!(valid, "{kind:?} children {children:?} in {text:?}");
 }
 
 /// Checks the children `children` of a node of `kind` in the full CST of
@@ -822,11 +846,17 @@ fn check_milestone_3b_node(text: &str, kind: SyntaxKind, children: &[SyntaxKind]
         _ => false,
     };
     if kind == SyntaxKind::TokenSequence {
-        // Only the splices of the literal are nodes (decision 0021, §4).
+        // Only the splices and the marked paths of the literal are nodes
+        // (decision 0021, §4; decision 0035, §2).
         assert!(
-            children.iter().all(|&kind| kind == SyntaxKind::Splice),
+            children
+                .iter()
+                .all(|&kind| matches!(kind, SyntaxKind::Splice | SyntaxKind::MarkedPath)),
             "{text:?}"
         );
+    } else if kind == SyntaxKind::MarkedPath {
+        // A marked path's tokens only.
+        assert_eq!(children, [], "{text:?}");
     } else if kind == SyntaxKind::Splice {
         assert!(
             children.is_empty() || expression(children),
@@ -876,10 +906,15 @@ fn check_milestone_3b_node(text: &str, kind: SyntaxKind, children: &[SyntaxKind]
         // Outside `project.bs`, only the three tokens (decision 0025, §1).
         assert_eq!(children, [], "{text:?}");
     } else if kind == SyntaxKind::Field {
-        // The type position, and the error node of the skipped rest.
+        // Its attributes (decision 0036), the type position, and the error
+        // node of the skipped rest.
         let is_type =
             |kind: SyntaxKind| matches!(kind, SyntaxKind::TypeName | SyntaxKind::TypeExpr);
-        let valid = match children {
+        let attributes = children
+            .iter()
+            .take_while(|&&kind| kind == SyntaxKind::Attribute)
+            .count();
+        let valid = match &children[attributes..] {
             [] | [SyntaxKind::ErrorNode] => true,
             [ty] | [ty, SyntaxKind::ErrorNode] => is_type(*ty),
             _ => false,
@@ -1614,6 +1649,11 @@ const OPERATOR_FRAGMENTS: &[&str] = &[
     ";",
     "`{ $(",
     " }`",
+    "#",
+    "#x",
+    "[[a]] ",
+    "[[",
+    "]]",
 ];
 
 #[test]
