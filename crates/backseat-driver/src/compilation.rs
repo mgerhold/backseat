@@ -186,9 +186,10 @@ impl Compilation {
         })?;
         let mut sources = SourceMap::new();
         let file = sources.add(path.display().to_string(), text.as_str())?;
-        let parse = backseat_syntax::parse(file, &text).map_err(InternalError::from)?;
+        let (parse, syntax_diagnostics) =
+            backseat_project::parse_single_file(file, &text).map_err(InternalError::from)?;
         let ast = backseat_ast::lower(&parse).map_err(InternalError::from)?;
-        let mut database = Database::new(text, ast, parse.diagnostics().clone());
+        let mut database = Database::new(text, ast, syntax_diagnostics);
         database.set_environment(Rc::new(ProcessEnvironment));
         Ok(Self {
             path,

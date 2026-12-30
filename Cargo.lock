@@ -245,6 +245,7 @@ dependencies = [
  "backseat-ast",
  "backseat-base",
  "backseat-diagnostics",
+ "backseat-library",
  "backseat-sema",
  "backseat-syntax",
  "tempfile",

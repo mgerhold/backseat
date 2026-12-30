@@ -92,6 +92,7 @@ mod error;
 mod input;
 mod load;
 mod names;
+mod operators;
 mod overlay;
 
 pub use discover::{DiscoveredModule, Discovery, discover, discover_with};
@@ -101,4 +102,5 @@ pub use input::{
     has_source_extension,
 };
 pub use load::{LoadedModule, LoadedProject, ProjectFiles, load, load_in_memory, load_with};
+pub use operators::parse_single_file;
 pub use overlay::Overlay;

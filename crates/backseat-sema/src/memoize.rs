@@ -129,7 +129,8 @@ fn argument_problem(db: &Database, arg: ExprId) -> Option<Diagnostic> {
             Definition::BuiltinType(_)
             | Definition::Class(_)
             | Definition::AnonymousSelf(_)
-            | Definition::Param(_) => db.type_of_now(arg)?,
+            | Definition::Param(_)
+            | Definition::Group(_) => db.type_of_now(arg)?,
         },
         Expr::Call { callee, .. } if intrinsic_callee(db, *callee) == Some(Intrinsic::Memoize) => {
             let ty = db.type_of_now(arg)?;

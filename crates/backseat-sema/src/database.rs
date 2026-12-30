@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use backseat_ast::{
     Ast, BindingId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId, FieldId,
-    FunctionId, MemberId, ModuleId, NodeId, ParamId, TypeExpr, TypeExprId,
+    FunctionId, MemberId, ModuleId, NodeId, ParamId, PrecedenceId, TypeExpr, TypeExprId,
 };
 use backseat_base::{FileId, LineIndex, ModulePath, Span};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, Severity};
@@ -106,6 +106,10 @@ pub enum Definition {
     /// evaluation is creating, known only then. Used as an expression, it
     /// is a value of type [`Type::Type`].
     AnonymousSelf(ClassId),
+    /// A precedence group declared in a module (decision 0032, §6): a
+    /// declaration of the module's namespace, which only the operator and
+    /// precedence declarations name. It is neither a type nor a value.
+    Group(PrecedenceId),
 }
 
 impl Definition {
@@ -122,7 +126,8 @@ impl Definition {
             | Self::ExternFunction(_)
             | Self::Binding(_)
             | Self::Param(_)
-            | Self::Intrinsic(_) => false,
+            | Self::Intrinsic(_)
+            | Self::Group(_) => false,
         }
     }
 
@@ -137,7 +142,8 @@ impl Definition {
             | Self::AnonymousSelf(_)
             | Self::Binding(_)
             | Self::Param(_)
-            | Self::Intrinsic(_) => None,
+            | Self::Intrinsic(_)
+            | Self::Group(_) => None,
         }
     }
 
@@ -153,7 +159,8 @@ impl Definition {
             | Self::ExternFunction(_)
             | Self::Binding(_)
             | Self::Param(_)
-            | Self::Intrinsic(_) => None,
+            | Self::Intrinsic(_)
+            | Self::Group(_) => None,
         }
     }
 }
@@ -2201,7 +2208,8 @@ impl Database {
             | Definition::AnonymousSelf(_)
             | Definition::Binding(_)
             | Definition::Param(_)
-            | Definition::Intrinsic(_) => None,
+            | Definition::Intrinsic(_)
+            | Definition::Group(_) => None,
         }
     }
 
@@ -2861,6 +2869,7 @@ impl Database {
             for decl in naming_decls(self.program_now()) {
                 diagnostics.extend(naming::check_decl(self, decl));
             }
+            diagnostics.extend(naming::check_groups(self));
             // The attributes that have no meaning yet (decision 0036, §18).
             diagnostics.extend(crate::attributes::interim_diagnostics(self));
             // The diagnostics about a `main` function are part of its check;

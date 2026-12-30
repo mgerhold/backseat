@@ -222,9 +222,15 @@ fn name_type(db: &Database, id: ExprId) -> Type {
         }
         // An intrinsic is no value; a call of it has the intrinsic's
         // return type.
-        Some(Definition::Binding(_) | Definition::Param(_) | Definition::Intrinsic(_)) | None => {
-            Type::Error
-        }
+        // A precedence group is no value (`E0008`, reported by name
+        // resolution).
+        Some(
+            Definition::Binding(_)
+            | Definition::Param(_)
+            | Definition::Intrinsic(_)
+            | Definition::Group(_),
+        )
+        | None => Type::Error,
     }
 }
 
@@ -243,7 +249,8 @@ pub(crate) fn intrinsic_callee(db: &Database, callee: ExprId) -> Option<Intrinsi
             | Definition::Class(_)
             | Definition::AnonymousSelf(_)
             | Definition::Binding(_)
-            | Definition::Param(_),
+            | Definition::Param(_)
+            | Definition::Group(_),
         )
         | None => None,
     }
@@ -747,9 +754,9 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
                         .filter_map(|splice| check_splice(db, splice)),
                 );
             }
-            // Until operator sets exist, no operator node reaches semantic
-            // analysis from a source file; one that does is not supported
-            // (`E0023`), and its operands are not analyzed.
+            // A use of an active operator is not supported until its
+            // transformer expands it (`E0023`, decision 0031, §20; task 7
+            // of Milestone 4), and its operands are not analyzed.
             Some(Expr::Operator { symbol, .. }) => diagnostics.push(with_primary(
                 Diagnostic::error("operators are not supported yet").with_code(NOT_SUPPORTED),
                 symbol.provenance().span(),

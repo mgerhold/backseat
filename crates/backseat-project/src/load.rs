@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use backseat_base::{FileId, ModulePath, SourceMap, Span};
 use backseat_diagnostics::Diagnostic;
+use backseat_library::Mode;
 use backseat_sema::{Canceled, CancellationFlag, Project, ProjectModule};
 use backseat_syntax::{Parse, ProjectParse, SyntaxKind};
 
@@ -177,9 +178,13 @@ impl ProjectFiles {
 /// The files are found by [`discover`](crate::discover()); `project.bs` and then every module, in module-path
 /// order, are read, added to a new source map under their paths as reached from the argument,
 /// and parsed: `project.bs` with `backseat_syntax::parse_project_file`, whose help for a missing
-/// declaration suggests the directory's name, and the modules with `backseat_syntax::parse`. A
-/// malformed `project.bs` does not fail the load; its diagnostics are part of the input. The
-/// modules are lowered into one store (`backseat_ast::lower_project`).
+/// declaration suggests the directory's name, and the modules in the three stages of decision
+/// 0033 §11: the structural parse of every module (`backseat_syntax::parse_structure`), the
+/// operator sets of the builder of `backseat-library`, and the expression stage of each module
+/// with its set (`backseat_syntax::parse_expression_stage`). The builder's diagnostics join the
+/// syntax diagnostics of the module whose file they label. A malformed `project.bs` does not
+/// fail the load; its diagnostics are part of the input. The modules are lowered into one store
+/// (`backseat_ast::lower_project`).
 ///
 /// # Errors
 ///
@@ -368,24 +373,35 @@ fn assemble<E>(
     };
     let project_file = project_parse.file();
 
+    let mut files = Vec::with_capacity(modules.len());
+    for (_, file_path, text) in &modules {
+        check()?;
+        match sources.add(file_path.display().to_string(), text.as_str()) {
+            Ok(file) => files.push(file),
+            Err(error) => return Ok(Err(error.into())),
+        }
+    }
+    let program: Vec<crate::operators::Source<'_>> = modules
+        .iter()
+        .zip(&files)
+        .map(|((path, _, text), file)| (path.clone(), *file, text.as_str()))
+        .collect();
+    check()?;
+    let parsed = match crate::operators::parse_program(&program, Mode::Project) {
+        Ok(parsed) => parsed,
+        Err(error) => return Ok(Err(error.into())),
+    };
     let mut loaded = Vec::with_capacity(modules.len());
     let mut texts = Vec::with_capacity(modules.len());
-    for (path, file_path, text) in modules {
-        check()?;
-        let parsed = sources
-            .add(file_path.display().to_string(), text.as_str())
-            .map_err(LoadError::from)
-            .and_then(|file| Ok(backseat_syntax::parse(file, &text)?));
-        let parse = match parsed {
-            Ok(parse) => parse,
-            Err(error) => return Ok(Err(error)),
-        };
+    let mut diagnostics = Vec::with_capacity(modules.len());
+    for ((path, file_path, text), (parse, module_diagnostics)) in modules.into_iter().zip(parsed) {
         loaded.push(LoadedModule {
             path,
             file_path,
             parse,
         });
         texts.push(text);
+        diagnostics.push(module_diagnostics);
     }
     let lowered = backseat_ast::lower_project(
         loaded
@@ -407,12 +423,12 @@ fn assemble<E>(
         let span = Span::new(project_file, declaration.text_range());
         input = input.with_name(name.text(), span);
     }
-    for (module, text) in loaded.iter().zip(texts) {
+    for ((module, text), diagnostics) in loaded.iter().zip(texts).zip(diagnostics) {
         input = input.with_module(ProjectModule::new(
             module.path.clone(),
             module.file(),
             text,
-            module.parse.diagnostics().clone(),
+            diagnostics,
         ));
     }
     Ok(Ok(LoadedProject {

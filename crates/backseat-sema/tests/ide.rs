@@ -218,6 +218,7 @@ fn kind(symbol: &Symbol) -> &'static str {
         Symbol::Binding(_) => "binding",
         Symbol::Module(_) => "module",
         Symbol::BuiltinType(_) => "built-in type",
+        Symbol::Group(_) => "precedence group",
         Symbol::Intrinsic(_) => "intrinsic",
     }
 }

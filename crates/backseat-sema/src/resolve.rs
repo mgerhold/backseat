@@ -586,6 +586,12 @@ pub(crate) fn check_type(db: &Database, type_expr: TypeExprId, diagnostics: &mut
             span,
             "expected a type, found an intrinsic",
         )),
+        Some(Definition::Group(_)) => diagnostics.push(with_primary(
+            Diagnostic::error(format!("expected a type, found precedence group `{name}`"))
+                .with_code(NOT_A_TYPE),
+            span,
+            "expected a type, found a precedence group",
+        )),
         None => diagnostics.push(unknown_type_in(db, type_expr.into(), &name, span)),
     }
 }
@@ -613,7 +619,8 @@ pub(crate) fn unknown_type_in(
 /// 0015-capability-gate, §5), denotes a compile-time-only binding but is
 /// used at runtime (decision 0009-compile-time-expressions, §7), or denotes
 /// a parameter but is used in a compile-time context (`E0054`; decision
-/// 0017-first-output-slice, §2).
+/// 0017-first-output-slice, §2), or denotes a precedence group, which is no
+/// value (`E0008`; decision 0032, §6).
 pub(crate) fn check_name_use(
     db: &Database,
     id: ExprId,
@@ -638,6 +645,17 @@ pub(crate) fn check_name_use(
                 "intrinsics can only be called",
             )
             .with_help(format!("call it: `{intrinsic}(…)`")),
+        ),
+        // A precedence group is only named by operator and precedence
+        // declarations (decision 0032, §6).
+        Some(Definition::Group(_)) => Some(
+            with_primary(
+                Diagnostic::error(format!("precedence group `{name}` is not a value"))
+                    .with_code(INTRINSIC_AS_VALUE),
+                span,
+                "a precedence group",
+            )
+            .with_note("precedence groups are named only in operator and precedence declarations"),
         ),
         Some(Definition::Binding(binding))
             if context == Context::Runtime && !in_compile_time_only(db, id) =>
@@ -744,6 +762,7 @@ fn hidden_hint(
         | Definition::BuiltinType(_)
         | Definition::Class(_)
         | Definition::Intrinsic(_)
+        | Definition::Group(_)
         | Definition::AnonymousSelf(_) => return None,
     };
     let mut current = node;
