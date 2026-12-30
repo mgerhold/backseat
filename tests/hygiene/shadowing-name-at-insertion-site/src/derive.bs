@@ -1,0 +1,11 @@
+export function emit_answer() ~> TokenSequence {
+    `{
+        function answer() ~> I32 {
+            #helper()
+        }
+    }`
+}
+
+function helper() ~> I32 {
+    26
+}

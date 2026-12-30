@@ -485,7 +485,10 @@ fn a_marker_without_a_name_is_an_unexpected_token() {
         let from = text.find(inner).unwrap() + 1;
         let mut wanted = expected(
             &text,
-            ("E0021", &format!("expected a name after `#`, found {found}")),
+            (
+                "E0021",
+                &format!("expected a name after `#`, found {found}"),
+            ),
             (labeled, text.get(from..).unwrap(), "expected a name"),
             &[],
         );

@@ -1,0 +1,11 @@
+class Point {
+    x: I32;
+
+    function emit() ~> TokenSequence {
+        `{ #x #Point::x }`
+    }
+}
+
+function main() ~> I32 {
+    0
+}

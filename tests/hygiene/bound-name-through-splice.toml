@@ -1,0 +1,9 @@
+# A bound token survives a splice `$(seq)` into a second literal (decision 0035 §5):
+# `call_helper` returns `#helper()`, which `emit_answer` splices into the injected `answer`; it
+# still denotes `derive::helper`, not the `helper` of `main`. Built, run and interpreted.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 20

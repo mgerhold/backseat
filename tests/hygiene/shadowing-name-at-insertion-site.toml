@@ -1,0 +1,11 @@
+# The example "A non-exported helper, and a shadowing name at the insertion site" of
+# decision 0035: `#helper` in the literal of `derive` binds `derive::helper`, which is not
+# exported, where the literal is written; `main` declares its own `helper`, which the injected
+# `answer` does not see. Built, run and interpreted (`dump ast` and `dump bir` are pinned by
+# `backseat-cli/tests/project.rs`).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 26

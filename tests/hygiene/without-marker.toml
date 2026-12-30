@@ -1,0 +1,8 @@
+# The variant of `shadowing-name-at-insertion-site` without the marker: the plain `helper` is
+# resolved in `main`, where the code is inserted (decision 0035 §1), so `answer` returns 0.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 0

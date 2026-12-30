@@ -1,0 +1,8 @@
+# Trivia between the segments of a marked path is allowed (decision 0035 §15, point 2). Built,
+# run and interpreted.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 3

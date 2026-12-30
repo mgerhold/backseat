@@ -1,0 +1,12 @@
+# `E0021` (an unexpected token) for whitespace between `#` and the name, labeled on the
+# whitespace, with the help ``write the name directly after `#` `` (decision 0035 §2, §16).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "unexpected whitespace after `#`"
+line = 2
+column = 9

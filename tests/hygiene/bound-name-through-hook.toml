@@ -1,0 +1,9 @@
+# A bound token survives a hook run of another module (decision 0035 §5): the hook of `derive`
+# injects `answer` into `shapes::Point`, and `#helper` denotes the non-exported `derive::helper`,
+# not the `helper` of `shapes`, where the code is inserted. Built, run and interpreted.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 5

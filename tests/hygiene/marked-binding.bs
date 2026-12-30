@@ -1,0 +1,5 @@
+function main() ~> I32 {
+    comptime let k = 1;
+    comptime let tokens = `{ #k }`;
+    0
+}

@@ -1,0 +1,13 @@
+class Point {
+    function make() ~> I32 {
+        3
+    }
+}
+
+comptime {
+    inject(`{ function three() ~> I32 { #Point :: /* the class */ make() } }`);
+}
+
+function main() ~> I32 {
+    three()
+}

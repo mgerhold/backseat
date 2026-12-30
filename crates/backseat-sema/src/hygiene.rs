@@ -140,6 +140,17 @@ pub(crate) fn resolve(
             on_definition(db, definition, segments, 1, &mut targets)
         }
         None if db.is_unresolved_import(db.module_of_node(at), name) => Outcome::Unresolved,
+        // A top-level module named alone cannot be bound (`E0086`).
+        None if segments.len() == 1
+            && !tree.is_single_file()
+            && tree.has_child(&ModulePath::empty(), name) =>
+        {
+            let module = ModulePath::new([name]);
+            if let Some(target) = targets.first_mut() {
+                *target = Some(Target::Module(module.clone()));
+            }
+            Outcome::Module(module)
+        }
         None => Outcome::Undeclared(name.to_owned()),
     };
     Resolution { targets, outcome }

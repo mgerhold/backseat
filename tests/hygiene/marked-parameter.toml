@@ -1,0 +1,14 @@
+# The example of `E0086` (a marker on something that cannot be bound) of decision 0035 §16:
+# `#T` with a parameter `T`, labeled on the marked path, with "declared here" on the
+# parameter, the note and the help ``insert its value with `$(T)` `` (pinned by
+# `backseat-sema/tests/hygiene.rs`).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0086"
+message = "the parameter `T` cannot be bound"
+line = 2
+column = 8

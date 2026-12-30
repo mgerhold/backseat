@@ -1,0 +1,17 @@
+import derive::emit_nested;
+
+function helper() ~> I32 {
+    1
+}
+
+comptime {
+    inject(emit_nested());
+}
+
+comptime {
+    inject(`{ function nested() ~> I32 { $(nested_tokens()) } }`);
+}
+
+function main() ~> I32 {
+    nested()
+}

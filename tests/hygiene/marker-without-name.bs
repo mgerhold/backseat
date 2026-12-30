@@ -1,0 +1,21 @@
+function a() ~> TokenSequence {
+    `{ #(1) }`
+}
+
+function b() ~> TokenSequence {
+    `{ #unit }`
+}
+
+function c() ~> TokenSequence {
+    `{ x # }`
+}
+
+function d() ~> TokenSequence {
+    `{ $(#x) }`
+}
+
+#e
+
+function main() ~> I32 {
+    0
+}

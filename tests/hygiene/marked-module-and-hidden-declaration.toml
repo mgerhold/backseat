@@ -1,0 +1,31 @@
+# Marked paths into another module, checked where the literal is written (decision 0035 §3,
+# §4): `#other` names a module, `E0086` (a marker on something that cannot be bound) with the
+# note; `#other::hidden` is `E0067` (a declaration that is not exported); `#other::exposed` is
+# valid; `#other::missing` is `E0066` (a path that names no module or declaration).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0086"
+message = "the module `other` cannot be bound"
+file = "src/main.bs"
+line = 2
+column = 8
+
+[[diagnostics]]
+severity = "error"
+code = "E0067"
+message = "function `hidden` of module `other` is not exported"
+file = "src/main.bs"
+line = 2
+column = 23
+
+[[diagnostics]]
+severity = "error"
+code = "E0066"
+message = "no declaration `missing` in module `other`"
+file = "src/main.bs"
+line = 2
+column = 58
