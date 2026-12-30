@@ -1,0 +1,12 @@
+# Unsafe blocks are primaries (decision 0032, Grammar; #510), so they are operands of declared
+# infix and prefix operators without parentheses; the use is the interim `E0023` (not supported
+# yet) of an active operator, reported once for the body, and no syntax error.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "operators are not supported yet"
+line = 15
+column = 18

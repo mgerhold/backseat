@@ -154,3 +154,15 @@ fn a_group_is_imported_by_name() {
         ]
     );
 }
+
+#[test]
+fn a_group_is_no_attribute_handler() {
+    // Decision 0036, §9: a class attribute names a function; a precedence group is none (E0074).
+    let diagnostics = single(&with_main("precedence Joining;\n[[Joining]]\nclass P { }"));
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert!(
+        diagnostics[0]
+            .starts_with("E0074 test.bs:2:3 the attribute `Joining` must name a function"),
+        "{diagnostics:?}"
+    );
+}
