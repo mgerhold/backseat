@@ -2,6 +2,7 @@
 //!
 //! See the [crate documentation](crate#lowering) for the rules.
 
+use std::collections::HashMap;
 use std::vec;
 
 use backseat_base::{ModulePath, Span, TextRange, TextSize};
@@ -16,7 +17,8 @@ use crate::id::{
 use crate::int_value::IntValue;
 use crate::node::{
     ArgumentList, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function,
-    Ident, Import, Init, Param, ParamList, Splice, Stmt, Token, TokenSequence, TypeExpr,
+    Ident, Import, Init, MarkedPath, Param, ParamList, Referent, Splice, Stmt, Token,
+    TokenSequence, TypeExpr,
 };
 use crate::provenance::{Origin, Provenance};
 
@@ -91,6 +93,7 @@ fn lower_module(ast: &mut Ast, path: ModulePath, parse: &Parse) -> Result<Module
         ast,
         decls: Vec::new(),
         classes: Vec::new(),
+        referents: HashMap::new(),
     };
     // Imports, initializations, functions, extern declarations, classes
     // and compile-time blocks, in source order; an import after a
@@ -157,6 +160,7 @@ pub fn lower_injected(
     ast: &mut Ast,
     origin: Origin,
     call: Span,
+    referents: &[Referent],
 ) -> Result<Vec<DeclId>, AstError> {
     let mut lowerer = Lowerer {
         spans: parse.span_map(),
@@ -164,6 +168,7 @@ pub fn lower_injected(
         ast,
         decls: Vec::new(),
         classes: Vec::new(),
+        referents: bound_referents(parse, referents),
     };
     for node in parse.source_file().syntax().children() {
         if let Some(function) = cst::Function::cast(node.clone()) {
@@ -201,6 +206,7 @@ pub fn lower_members(
     ast: &mut Ast,
     origin: Origin,
     call: Span,
+    referents: &[Referent],
 ) -> Result<Vec<MemberId>, AstError> {
     let mut lowerer = Lowerer {
         spans: parse.span_map(),
@@ -208,6 +214,7 @@ pub fn lower_members(
         ast,
         decls: Vec::new(),
         classes: Vec::new(),
+        referents: bound_referents(parse, referents),
     };
     let members = lowerer.class_members(parse.members().as_ref(), false)?;
     lowerer.finish_classes()?;
@@ -248,6 +255,23 @@ struct Lowerer<'ast> {
     /// The anonymous classes allocated without their members, with their
     /// bodies, whose members [`Lowerer::finish_classes`] lowers.
     classes: Vec<(ClassId, cst::ClassBody)>,
+    /// The referent of each bound name of injected tokens (decision 0035,
+    /// §6), by the start of its token in the CST.
+    referents: HashMap<TextSize, Referent>,
+}
+
+/// The referents of the bound names of `parse` by the start of their
+/// tokens in the CST: the bound tokens in order take the referents in
+/// order. A bound token without a referent gets none.
+fn bound_referents(parse: &Parse, referents: &[Referent]) -> HashMap<TextSize, Referent> {
+    parse
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(SyntaxElement::into_token)
+        .filter(|token| token.kind() == SyntaxKind::BoundName)
+        .zip(referents)
+        .map(|(token, referent)| (token.text_range().start(), referent.clone()))
+        .collect()
 }
 
 /// An expression that remains to be lowered.
@@ -597,7 +621,10 @@ impl Lowerer<'_> {
                     TypeExpr::Name(ident.text().to_owned()),
                     name.syntax().text_range(),
                 ),
-                None => self.alloc_type_expr(TypeExpr::Error, missing),
+                None => match name.bound_name() {
+                    Some(bound) => self.bound_type(&bound, name.syntax().text_range()),
+                    None => self.alloc_type_expr(TypeExpr::Error, missing),
+                },
             },
             Some(cst::Type::Expr(ty)) => {
                 let elements: Vec<SyntaxElement> = ty.syntax().children_with_tokens().collect();
@@ -618,10 +645,29 @@ impl Lowerer<'_> {
     /// Lowers a name expression in a type position, the left side of a
     /// path: a type name.
     fn name_type(&mut self, name: &cst::NameRef) -> Result<TypeExprId, AstError> {
+        if let Some(bound) = name.bound_name() {
+            return self.bound_type(&bound, name.syntax().text_range());
+        }
         let ty = name.ident().map_or(TypeExpr::Error, |ident| {
             TypeExpr::Name(ident.text().to_owned())
         });
         self.alloc_type_expr(ty, name.syntax().text_range())
+    }
+
+    /// Lowers the bound name `bound` in a type position with the range
+    /// `range` (decision 0035, §6): a type name with the bound name's text
+    /// and its referent, or an error if it has none.
+    fn bound_type(
+        &mut self,
+        bound: &SyntaxToken,
+        range: TextRange,
+    ) -> Result<TypeExprId, AstError> {
+        let Some(referent) = self.referents.get(&bound.text_range().start()).cloned() else {
+            return self.alloc_type_expr(TypeExpr::Error, range);
+        };
+        let id = self.alloc_type_expr(TypeExpr::Name(bound.text().to_owned()), range)?;
+        self.ast.set_referent(id, referent);
+        Ok(id)
     }
 
     /// Lowers a parameter list: one [`Param`] for each segment between
@@ -838,6 +884,8 @@ impl Lowerer<'_> {
         let mut pending: Vec<Pending> = Vec::new();
         let mut next = operand;
         loop {
+            // The referent of a bound name (decision 0035, §6).
+            let mut referent = None;
             // Descend into `next` until a leaf (or an erroneous call) is
             // lowered.
             let (expr, range) = match next {
@@ -858,11 +906,21 @@ impl Lowerer<'_> {
                 Operand::Expr(cst::Expr::TokenSequence(tokens)) => {
                     (self.token_sequence(&tokens)?, tokens.syntax().text_range())
                 }
-                Operand::Expr(cst::Expr::NameRef(name)) => (
-                    name.ident()
-                        .map_or(Expr::Error, |ident| Expr::Name(ident.text().to_owned())),
-                    name.syntax().text_range(),
-                ),
+                Operand::Expr(cst::Expr::NameRef(name)) => {
+                    let expr = if let Some(ident) = name.ident() {
+                        Expr::Name(ident.text().to_owned())
+                    } else if let Some(bound) = name.bound_name() {
+                        referent = self.referents.get(&bound.text_range().start()).cloned();
+                        if referent.is_some() {
+                            Expr::Name(bound.text().to_owned())
+                        } else {
+                            Expr::Error
+                        }
+                    } else {
+                        Expr::Error
+                    };
+                    (expr, name.syntax().text_range())
+                }
                 Operand::Expr(cst::Expr::Comptime(comptime)) => {
                     let syntax = comptime.syntax();
                     pending.push(Pending::Comptime {
@@ -911,6 +969,9 @@ impl Lowerer<'_> {
                 }
             };
             let done = self.ast.alloc_expr(expr, self.source(range))?;
+            if let Some(referent) = referent {
+                self.ast.set_referent(done, referent);
+            }
             match self.ascend(&mut pending, done)? {
                 Ascent::Finished(done) => return Ok(done),
                 Ascent::Next(operand) => next = operand,
@@ -1086,9 +1147,19 @@ impl Lowerer<'_> {
             let expr = self.lower_expr(operand)?;
             splices.push(Splice::new(expr, self.source(syntax.text_range())));
         }
-        Ok(Expr::TokenSequence(TokenSequence::with_splices(
-            tokens, splices,
-        )))
+        let marked = literal
+            .marked_paths()
+            .map(|path| {
+                let segments = path
+                    .names()
+                    .map(|name| Ident::new(name.text(), self.source(name.text_range())))
+                    .collect();
+                MarkedPath::new(segments, self.source(path.syntax().text_range()))
+            })
+            .collect();
+        Ok(Expr::TokenSequence(
+            TokenSequence::with_splices(tokens, splices).with_marked_paths(marked),
+        ))
     }
 }
 

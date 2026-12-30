@@ -7,7 +7,9 @@
 //!
 //! 1. resolves the [`SpliceLiteral`] to the literal of the program as it
 //!    stands;
-//! 2. takes the literal's tokens in order, trivia included, and replaces
+//! 2. takes the literal's tokens in order, trivia included, a marked path
+//!    `#helper` as one bound token that carries its referent (decision
+//!    0035-hygiene-bound-names, §5), and replaces
 //!    each of its splices, from `$(` to the matching `)`, by the tokens of
 //!    its value (§6): an `I32` of 0 or more is one integer token in
 //!    decimal, a token sequence its tokens, a named type one identifier
@@ -25,10 +27,11 @@
 //!    its end, in the table of created sequences of the input revision
 //!    (§7) and returns its new handle.
 //!
-//! A negative `I32` cannot be spliced (`E0057`, the language has no unary
-//! minus yet): the host rejects the request with [`Refusal::Rejected`] and
-//! records why. Values of other types never reach the host, since type
-//! checking rejects them (`E0057`); they are internal errors here.
+//! A negative `I32` cannot be spliced yet (`E0057`, a value that cannot be
+//! spliced; decision 0035-hygiene-bound-names, §12): the host rejects the
+//! request with [`Refusal::Rejected`] and records why. Values of other
+//! types never reach the host, since type checking rejects them (`E0057`);
+//! they are internal errors here.
 //!
 //! Creating a sequence edits nothing and is not logged, so every
 //! compile-time run may splice.
@@ -42,7 +45,7 @@ use backseat_syntax::{SyntaxKind, TokenOrigin};
 use crate::database::{Database, type_name};
 use crate::intrinsics::{IntrinsicFailure, Rejection};
 use crate::resolve::node_span;
-use crate::tokens::{Sequence, SequenceToken, closer_span};
+use crate::tokens::{Sequence, SequenceToken, Written, closer_span};
 use crate::ty::Type;
 
 /// Serves the evaluation of the literal with splices `literal` with the
@@ -78,11 +81,11 @@ pub(crate) fn splice(
     }
     let mut splices = contents.splices().iter().zip(values);
     let mut tokens = Vec::new();
-    let mut written = contents.tokens().iter();
+    let mut written = Written::new(db, id, contents);
     // The depth of the nested literals that the next token is in; their
     // splices are tokens of this literal.
     let mut nested: usize = 0;
-    while let Some(token) = written.next() {
+    while let Some(token) = written.next_token() {
         let kind = token.kind();
         if kind == SyntaxKind::TokensOpen {
             nested = nested.saturating_add(1);
@@ -101,11 +104,7 @@ pub(crate) fn splice(
             tokens.extend(spliced(db, *value, splice, literal_span)?);
             continue;
         }
-        tokens.push(SequenceToken::new(
-            token.kind(),
-            token.text(),
-            TokenOrigin::written(token.span(), literal_span),
-        ));
+        tokens.push(written.sequence_token(token, literal_span));
     }
     let sequence = Sequence {
         tokens: tokens.into(),
@@ -120,10 +119,10 @@ pub(crate) fn splice(
 /// its `$(`, which `tokens` has just returned (decision 0021-reflection,
 /// §4): `(`, `$(` and `)` count, and a token-sequence literal inside the
 /// splice counts as one unit.
-fn skip_splice<'token>(tokens: &mut impl Iterator<Item = &'token backseat_ast::Token>) {
+fn skip_splice(tokens: &mut Written<'_>) {
     let mut open: usize = 1;
     let mut nested: usize = 0;
-    for token in tokens {
+    while let Some(token) = tokens.next_token() {
         let kind = token.kind();
         if kind == SyntaxKind::TokensOpen {
             nested = nested.saturating_add(1);

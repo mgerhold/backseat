@@ -9,7 +9,8 @@ use backseat_base::Span;
 use backseat_syntax::SyntaxKind;
 
 use crate::id::{
-    BindingId, BlockId, ClassId, ExprId, MemberId, ParamId, ParamListId, StmtId, TypeExprId,
+    BindingId, BlockId, ClassId, ExprId, ExternFunctionId, FunctionId, MemberId, ParamId,
+    ParamListId, StmtId, TypeExprId,
 };
 use crate::int_value::IntValue;
 use crate::provenance::Provenance;
@@ -908,6 +909,9 @@ pub struct TokenSequence {
     /// The splices of the literal in source order, without those of nested
     /// literals.
     splices: Vec<Splice>,
+    /// The marked paths of the literal in source order, without those of
+    /// nested literals (decision 0035, §2).
+    marked: Vec<MarkedPath>,
 }
 
 impl TokenSequence {
@@ -922,7 +926,27 @@ impl TokenSequence {
     /// source order.
     #[must_use]
     pub const fn with_splices(tokens: Vec<Token>, splices: Vec<Splice>) -> Self {
-        Self { tokens, splices }
+        Self {
+            tokens,
+            splices,
+            marked: Vec::new(),
+        }
+    }
+
+    /// This token sequence with the marked paths `marked`, in source order
+    /// (decision 0035, §2).
+    #[must_use]
+    pub fn with_marked_paths(mut self, marked: Vec<MarkedPath>) -> Self {
+        self.marked = marked;
+        self
+    }
+
+    /// The marked paths of the literal in source order (decision 0035, §2).
+    /// A marked path inside a nested literal belongs to that literal, which
+    /// stays tokens of this one, so it is not among them.
+    #[must_use]
+    pub fn marked_paths(&self) -> &[MarkedPath] {
+        &self.marked
     }
 
     /// The tokens in source order, the tokens of the splices included.
@@ -986,6 +1010,76 @@ impl Splice {
     pub(crate) const fn expr_mut(&mut self) -> &mut ExprId {
         &mut self.expr
     }
+}
+
+/// A marked path `#name` or `#a::b` of a token-sequence literal (decision
+/// 0035, §2): its names in order and the span from `#` to the end of the
+/// last name.
+///
+/// Like a [`Splice`], it is data of its literal, not a node of its own: its
+/// tokens stay tokens of the literal, and semantic analysis resolves it when
+/// the body that contains the literal is checked (§3).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct MarkedPath {
+    /// The names of the path, at least one, in order.
+    segments: Vec<Ident>,
+    /// Where the marked path comes from: the text from `#` to the end of
+    /// the last name.
+    provenance: Provenance,
+}
+
+impl MarkedPath {
+    /// Creates a marked path with the given names and provenance.
+    #[must_use]
+    pub const fn new(segments: Vec<Ident>, provenance: Provenance) -> Self {
+        Self {
+            segments,
+            provenance,
+        }
+    }
+
+    /// The names of the path in order, e.g. `shapes` and `Point` for
+    /// `#shapes::Point`.
+    #[must_use]
+    pub fn segments(&self) -> &[Ident] {
+        &self.segments
+    }
+
+    /// Where the marked path comes from: the text from `#` to the end of
+    /// the last name.
+    #[must_use]
+    pub const fn provenance(&self) -> &Provenance {
+        &self.provenance
+    }
+
+    /// The text of the bound token that the marked path becomes (decision
+    /// 0035, §6): `#` and the names joined by `::`, without trivia, e.g.
+    /// `#shapes::Point`.
+    #[must_use]
+    pub fn bound_text(&self) -> String {
+        let names: Vec<&str> = self.segments.iter().map(Ident::text).collect();
+        format!("#{}", names.join("::"))
+    }
+}
+
+/// The declaration that a bound name refers to (decision 0035, §6): a
+/// function (also a static function), an extern function, a class, or a
+/// name of the built-in scope (a type or an intrinsic) by its name.
+///
+/// A name or type name of injected code that is a bound name carries its
+/// referent ([`Ast::referent`](crate::Ast::referent)): semantic analysis
+/// resolves it to the referent without a lookup at the insertion site.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Referent {
+    /// A function or a static function of a class.
+    Function(FunctionId),
+    /// An extern function.
+    ExternFunction(ExternFunctionId),
+    /// A class.
+    Class(ClassId),
+    /// A type or an intrinsic of the built-in scope, by its name, e.g. `I32`
+    /// or `inject`.
+    Builtin(String),
 }
 
 /// One unparsed token of a [`TokenSequence`]: its kind, its text and its

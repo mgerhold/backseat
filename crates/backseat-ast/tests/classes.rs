@@ -876,8 +876,14 @@ fn injected_members_are_lowered_detached_with_injected_provenance() {
     let call = call_span(&mut sources);
     let before = ast.clone();
 
-    let lowered =
-        lower_members(&members, &mut ast, backseat_ast::Origin::Block(block), call).unwrap();
+    let lowered = lower_members(
+        &members,
+        &mut ast,
+        backseat_ast::Origin::Block(block),
+        call,
+        &[],
+    )
+    .unwrap();
     // Fields and static functions in member order; the compile-time block
     // is not lowered, since injecting one is an error the caller reports.
     assert!(matches!(
@@ -943,7 +949,14 @@ fn injected_members_are_lowered_detached_with_injected_provenance() {
     )
     .unwrap();
     assert_eq!(
-        lower_members(&tokens, &mut ast, backseat_ast::Origin::Block(block), call).unwrap(),
+        lower_members(
+            &tokens,
+            &mut ast,
+            backseat_ast::Origin::Block(block),
+            call,
+            &[]
+        )
+        .unwrap(),
         &[]
     );
 }
@@ -973,6 +986,7 @@ fn an_injected_class_declaration_is_lowered_detached_with_its_members() {
         &mut ast,
         backseat_ast::Origin::Block(block),
         call,
+        &[],
     )
     .unwrap();
     let [DeclId::Class(class), DeclId::Function(_)] = decls.as_slice() else {
@@ -1033,8 +1047,14 @@ fn the_dump_notes_injected_members_of_a_written_class() {
     .unwrap();
     let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();
     let call = Span::new(file, TextRange::new(TextSize::new(15), TextSize::new(60)));
-    let lowered =
-        lower_members(&members, &mut ast, backseat_ast::Origin::Block(block), call).unwrap();
+    let lowered = lower_members(
+        &members,
+        &mut ast,
+        backseat_ast::Origin::Block(block),
+        call,
+        &[],
+    )
+    .unwrap();
     let source = Provenance::Source(Span::new(file, TextRange::default()));
     let class = ast
         .add_class(
@@ -1083,7 +1103,7 @@ fn members_injected_by_a_hook_name_the_hook_unit() {
         registration,
         class: point,
     };
-    let lowered = lower_members(&members, &mut ast, origin, call).unwrap();
+    let lowered = lower_members(&members, &mut ast, origin, call, &[]).unwrap();
     let lines = LineIndex::new(text).unwrap();
     assert_eq!(
         ast.hook_unit_name(registration, point, Some(&lines)),

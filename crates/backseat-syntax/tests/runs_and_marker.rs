@@ -2,8 +2,9 @@
 //! §1 and §2; decision 0035, §1 and §13): the tokens of runs, of runs next
 //! to fixed tokens and comments and of the reserved characters; the
 //! diagnostics of longer runs where the built-in syntax matches `=`, `:` or
-//! the glob `*` by their text; and the diagnostics of `#` outside and inside
-//! token-sequence literals. Each diagnostic test checks the code, the
+//! the glob `*` by their text; the marked paths of token-sequence literals
+//! (decision 0035, §2); and the diagnostics of `#` outside literals and of
+//! `#` without a name inside them. Each diagnostic test checks the code, the
 //! message, the primary label and its text, and the help.
 #![cfg(test)]
 
@@ -392,32 +393,129 @@ fn a_marker_outside_a_literal_is_an_unexpected_token() {
     }
 }
 
+/// Parses `text` with both stages and asserts that it has no diagnostics.
+fn valid(text: &str) -> backseat_syntax::Parse {
+    let file = SourceMap::new().add("test.bs", text).unwrap();
+    let parse = parse(file, text).unwrap();
+    assert_eq!(parse.syntax().to_string(), text, "not lossless");
+    assert_eq!(parse.diagnostics().as_slice(), [], "{text:?}");
+    parse
+}
+
+/// The texts of the marked paths of the CST of `parse`, in order.
+fn marked_paths(parse: &backseat_syntax::Parse) -> Vec<String> {
+    parse
+        .syntax()
+        .descendants()
+        .filter(|node| node.kind() == SyntaxKind::MarkedPath)
+        .map(|node| node.text().to_string())
+        .collect()
+}
+
 #[test]
-fn a_marker_inside_a_literal_is_not_supported_yet() {
-    for (text, from) in [
+fn marked_paths_inside_literals_are_nodes() {
+    for (text, paths) in [
         (
             "function make() ~> TokenSequence {\n    `{ #helper(1) }`\n}\n",
-            "#",
+            &["#helper"][..],
         ),
-        // In a nested literal.
+        // Paths, also with trivia between the segments (decision 0035 §15, point 2), `Self`
+        // and a keyword-free name after `::`.
+        (
+            "function make() ~> TokenSequence {\n    `{ #shapes::Point #a :: /* c */ b #Self::make }`\n}\n",
+            &["#shapes::Point", "#a :: /* c */ b", "#Self::make"][..],
+        ),
+        // In a nested literal: the nested literal's own marked path is not a node of the
+        // outer one; its contents are parsed when it is inserted.
         (
             "function make() ~> TokenSequence {\n    `{ `{ #helper(1) }` }`\n}\n",
-            "#",
+            &[][..],
         ),
         // In a literal inside a splice's expression.
         (
             "function make() ~> TokenSequence {\n    `{ $(`{ #helper }`) }`\n}\n",
-            "#",
+            &["#helper"][..],
         ),
-        // In a compile-time block.
-        ("comptime {\n    inject(`{ #helper }`);\n}\n", "#"),
+        // In a compile-time block, next to a splice.
+        (
+            "comptime {\n    inject(`{ #helper($(x)) }`);\n}\n",
+            &["#helper"][..],
+        ),
     ] {
+        assert_eq!(marked_paths(&valid(text)), paths, "{text:?}");
+    }
+}
+
+#[test]
+fn trivia_after_the_marker_is_an_unexpected_token() {
+    let help = ["write the name directly after `#`"];
+    let text = "function make() ~> TokenSequence {\n    `{ # helper() }`\n}\n";
+    assert_eq!(
+        single(text),
+        expected(
+            text,
+            ("E0021", "unexpected whitespace after `#`"),
+            (" ", "#", "no whitespace allowed here"),
+            &help,
+        )
+    );
+    let text = "function make() ~> TokenSequence {\n    `{ #/* c */helper() }`\n}\n";
+    assert_eq!(
+        single(text),
+        expected(
+            text,
+            ("E0021", "unexpected comment after `#`"),
+            ("/* c */", "#", "no comment allowed here"),
+            &help,
+        )
+    );
+}
+
+#[test]
+fn a_marker_without_a_name_is_an_unexpected_token() {
+    for (inner, found, labeled) in [
+        ("#(x)", "`(`", "("),
+        ("#1", "`1`", "1"),
+        ("#$(x)", "`$(`", "$("),
+        ("##x", "`#`", "#"),
+        ("#unit", "`unit`", "unit"),
+        ("#`{ x }`", "`` `{ ``", "`{"),
+    ] {
+        let text = format!("function make() ~> TokenSequence {{\n    `{{ {inner} }}`\n}}\n");
+        let from = text.find(inner).unwrap() + 1;
+        let mut wanted = expected(
+            &text,
+            ("E0021", &format!("expected a name after `#`, found {found}")),
+            (labeled, text.get(from..).unwrap(), "expected a name"),
+            &[],
+        );
+        wanted.range.0 = u32::try_from(from).unwrap();
+        wanted.range.1 = wanted.range.0 + u32::try_from(labeled.len()).unwrap();
+        assert_eq!(single(&text), wanted, "{text:?}");
+    }
+    // At the end of the literal, the label is on `#`.
+    let text = "function make() ~> TokenSequence {\n    `{ x # }`\n}\n";
+    assert_eq!(
+        single(text),
+        expected(
+            text,
+            ("E0021", "expected a name after `#`, found `` }` ``"),
+            ("#", "x", "expected a name after it"),
+            &[],
+        )
+    );
+}
+
+#[test]
+fn a_marker_before_an_operator_run_is_not_supported_yet() {
+    for (inner, labeled) in [("#+ x", "#+"), ("#<> x", "#<>")] {
+        let text = format!("function make() ~> TokenSequence {{\n    `{{ a {inner} }}`\n}}\n");
         assert_eq!(
-            single(text),
+            single(&text),
             expected(
-                text,
-                ("E0023", "bound names are not supported yet"),
-                ("#", from, "not supported yet"),
+                &text,
+                ("E0023", "binding an operator is not supported yet"),
+                (labeled, "a ", "not supported yet"),
                 &[],
             ),
             "{text:?}"

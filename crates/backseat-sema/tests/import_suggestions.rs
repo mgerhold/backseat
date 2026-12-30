@@ -329,8 +329,12 @@ fn a_name_in_code_injected_from_another_module_gets_no_suggestion() {
     let projected = injected(false);
     let diagnostic = projected.single_diagnostic();
     assert_eq!(code(diagnostic), "E0005", "{}", projected.rendered());
-    // The import help of `census` is dropped: the fix belongs in the literal (decision 0026 §11).
-    assert_eq!(diagnostic.help(), Vec::<String>::new());
+    // The import help of `census` is dropped: the fix belongs in the literal (decision 0026 §11),
+    // where a marker binds the non-exported `helper` (decision 0035 §11).
+    assert_eq!(
+        diagnostic.help(),
+        ["bind it where the literal is written: `#helper`"]
+    );
     assert_eq!(diagnostic.suggestions(), []);
 
     let projected = injected(true);
@@ -342,7 +346,10 @@ fn a_name_in_code_injected_from_another_module_gets_no_suggestion() {
              `shapes`, where it is inserted"
         )
     );
-    assert_eq!(diagnostic.help(), ["name it by its path: `derive::helper`"]);
+    assert_eq!(
+        diagnostic.help(),
+        ["bind it where the literal is written: `#helper`"]
+    );
     assert_eq!(diagnostic.suggestions(), []);
 }
 

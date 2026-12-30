@@ -17,7 +17,7 @@ expression: error
    │                       ───┬───  
    │                          ╰───── injected by this hook into `Point`
    │ 
-   │ Help: name it by its path: `derive::helper`
+   │ Help: bind it where the literal is written: `#helper`
    │ 
    │ Note: these tokens come from module `derive`; injected code is resolved in module `shapes`, where it is inserted
 ───╯

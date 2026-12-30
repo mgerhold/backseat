@@ -293,6 +293,13 @@ typed_node!(
 );
 
 typed_node!(
+    /// A marked path ([`SyntaxKind::MarkedPath`], decision 0035, §2) in a
+    /// token-sequence literal: `#` directly followed by a name, and `::` with
+    /// further names, e.g. `#add_i32` or `#shapes::Point`.
+    MarkedPath
+);
+
+typed_node!(
     /// A compile-time expression ([`SyntaxKind::ComptimeExpr`]): `comptime`
     /// followed by its operand, the whole expression to its right, e.g.
     /// `comptime answer()`.
@@ -898,6 +905,30 @@ impl TypeName {
     pub fn ident(&self) -> Option<SyntaxToken> {
         child_token(&self.syntax, SyntaxKind::Ident)
     }
+
+    /// The bound name that names the type, in tokens parsed with
+    /// [`parse_with_origins`](crate::parse_with_origins) (decision 0035, §6).
+    #[must_use]
+    pub fn bound_name(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::BoundName)
+    }
+}
+
+impl MarkedPath {
+    /// The marker `#`.
+    #[must_use]
+    pub fn marker(&self) -> Option<SyntaxToken> {
+        self.syntax.first_token()
+    }
+
+    /// The names of the path in order, the identifiers after `#` and after
+    /// each `::`.
+    pub fn names(&self) -> impl Iterator<Item = SyntaxToken> + use<> {
+        self.syntax
+            .children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .filter(|token| token.kind() == SyntaxKind::Ident)
+    }
 }
 
 impl TypeExpr {
@@ -1116,6 +1147,13 @@ impl NameRef {
     pub fn ident(&self) -> Option<SyntaxToken> {
         child_token(&self.syntax, SyntaxKind::Ident)
     }
+
+    /// The bound name, in tokens parsed with
+    /// [`parse_with_origins`](crate::parse_with_origins) (decision 0035, §6).
+    #[must_use]
+    pub fn bound_name(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::BoundName)
+    }
 }
 
 impl Call {
@@ -1229,6 +1267,12 @@ impl TokenSequence {
     /// literals are tokens of their literal, not splices of this one.
     pub fn splices(&self) -> impl Iterator<Item = Splice> + use<> {
         self.syntax.children().filter_map(Splice::cast)
+    }
+
+    /// The marked paths of the literal, in source order (decision 0035,
+    /// §2); marked paths of nested literals are tokens of their literal.
+    pub fn marked_paths(&self) -> impl Iterator<Item = MarkedPath> + use<> {
+        self.syntax.children().filter_map(MarkedPath::cast)
     }
 
     /// Every token of the node that is not inside a splice, the delimiters

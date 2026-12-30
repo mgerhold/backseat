@@ -1430,7 +1430,7 @@
 //! | `E0061` | A created type contains itself (decision 0022-factories-and-identity, §5) | ``class `class@2:5` contains itself`` (note: ``cycle: class@2:5.next → class@2:5``; help: ``a field holds its value directly, so the class would have infinite size; remove the field``) | the type position of the first field of the cycle: "contains `class@2:5`" |
 //! | `E0058` | A class type in a header of a static function of a created type (decision 0022-factories-and-identity, §3) | `class values are not supported yet` (help as for a declared function: for a parameter or the return type) | the type position: "a class type" |
 //! | `E0057` | An evaluation or a block's run spliced an anonymous type (decision 0019-milestone-3b-plan, §15) | ``the anonymous type `class@3:5` cannot be spliced: it has no name`` | the splice: "cannot be spliced" |
-//! | `E0057` | An evaluation or a block's run spliced a negative `I32` (decision 0021-reflection, §6; see [Splices](#splices)) | ``a negative value cannot be spliced: `-3` `` (help: `the language has no unary minus yet`) | the splice from `$(` to its `)`: "cannot be spliced" | the evaluation, or the block's `comptime`: "evaluated at compile time here"; the call stack |
+//! | `E0057` | An evaluation or a block's run spliced a negative `I32` (decision 0021-reflection, §6; see [Splices](#splices)) | ``a negative value cannot be spliced: `-3` `` (help: `splicing a negative value is not supported yet`) | the splice from `$(` to its `)`: "cannot be spliced" | the evaluation, or the block's `comptime`: "evaluated at compile time here"; the call stack |
 //! | `E0060` | A memoized call re-enters the running miss of its own key (decision 0022-factories-and-identity, §8), reported once per cycle | ``the call of `Memoize(Again)` with `(I32)` depends on its own result`` (note for a cycle through several entries: ``cycle: Memoize(B)(I32) → Memoize(A)(I32) → Memoize(B)(I32)``) | the cycle's call first in source order: "called again with the same key" | the other calls of the cycle, ``calls `Memoize(A)` with `(I32)` ``; the call-stack labels; ``first called with `(I32)` here`` |
 //! | `E0050` | An evaluation or a block's run called an extern function (see [Extern functions](#extern-functions)) | `` `putchar` can't be called at compile time `` (note: `extern functions run only in the native program; the compile-time interpreter cannot call C functions`; help: `call it only from code that runs at runtime`) | the extern call: "called at compile time here" | the call stack of the frames that contain the call; the evaluation, or the block's `comptime`: "evaluated at compile time here" |
 //! | `E0082` | An evaluation or a block's run in which an arithmetic intrinsic overflowed (see [Arithmetic overflow](#arithmetic-overflow)) | ``arithmetic overflow: `2147483647 + 1` does not fit in `I32` ``; ``arithmetic overflow: the negation of `-2147483648` does not fit in `I32` `` | the intrinsic call: "overflows here" | the call stack of the frames that contain the call; the evaluation, or the block's `comptime`: "evaluated at compile time here" |
@@ -1936,6 +1936,7 @@ mod entry_point;
 mod environment;
 mod evaluation;
 mod hooks;
+mod hygiene;
 mod ide;
 mod import_fix;
 mod imports;

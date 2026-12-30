@@ -7,6 +7,8 @@ mod transaction;
 pub use edit::{DeclPosition, ExprSlot};
 pub use transaction::RolledBack;
 
+use std::collections::BTreeMap;
+
 use backseat_base::{FileId, LineCol, LineIndex, ModulePath, Span};
 
 use crate::id::{
@@ -16,7 +18,7 @@ use crate::id::{
 };
 use crate::node::{
     Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function, Ident, Import,
-    Init, Param, ParamList, Stmt, TypeExpr,
+    Init, Param, ParamList, Referent, Stmt, TypeExpr,
 };
 use crate::provenance::{Origin, Provenance};
 
@@ -242,6 +244,11 @@ pub struct Ast {
     /// innermost (the one that edits are recorded in) last; empty outside
     /// a transaction.
     journals: Vec<transaction::Journal>,
+    /// The referent of each name expression and type name that is a bound
+    /// name of injected code (decision 0035, §6). An entry is added when
+    /// its node is allocated and never removed: nodes are never freed, so
+    /// a rollback needs no journal for it.
+    referents: BTreeMap<NodeId, Referent>,
 }
 
 impl Default for Ast {
@@ -272,6 +279,7 @@ impl Ast {
             stmts: Arena::new(),
             bindings: Arena::new(),
             journals: Vec::new(),
+            referents: BTreeMap::new(),
         }
     }
 
@@ -1303,6 +1311,49 @@ impl Ast {
     #[must_use]
     pub fn expr(&self, id: ExprId) -> Option<&Expr> {
         self.exprs.get(id.index())
+    }
+
+    /// The referent of `node` if it is a name expression or a type name that
+    /// is a bound name of injected code (decision 0035, §6), or `None`.
+    #[must_use]
+    pub fn referent(&self, node: impl Into<NodeId>) -> Option<&Referent> {
+        self.referents.get(&node.into())
+    }
+
+    /// The name of `referent` in dumps (decision 0035, §7): a declaration by
+    /// its path in a project (`derive::helper`, `shapes::Point::make`), by
+    /// its plain name in a single file; a built-in name as written. A
+    /// declaration without a name is `?`.
+    #[must_use]
+    pub fn referent_name(&self, referent: &Referent) -> String {
+        let named = |node: NodeId, name: Option<&Ident>| {
+            let name = name.map_or("?", Ident::text);
+            let name = match self.parent(node) {
+                Some(NodeId::Class(class)) => {
+                    let class = self
+                        .class(class)
+                        .and_then(Class::name)
+                        .map_or("?", Ident::text);
+                    format!("{class}::{name}")
+                }
+                _ => name.to_owned(),
+            };
+            self.qualified_name(node, name)
+        };
+        match referent {
+            Referent::Function(id) => named((*id).into(), self.decl_name(DeclId::Function(*id))),
+            Referent::ExternFunction(id) => {
+                named((*id).into(), self.decl_name(DeclId::ExternFunction(*id)))
+            }
+            Referent::Class(id) => named((*id).into(), self.decl_name(DeclId::Class(*id))),
+            Referent::Builtin(name) => name.clone(),
+        }
+    }
+
+    /// Records `referent` as the referent of the bound name `node`; used by
+    /// lowering when it allocates the node.
+    pub(crate) fn set_referent(&mut self, node: impl Into<NodeId>, referent: Referent) {
+        self.referents.insert(node.into(), referent);
     }
 
     /// The statement with the ID, or `None` if it does not exist.

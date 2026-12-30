@@ -1,0 +1,36 @@
+---
+source: crates/backseat-sema/tests/ide.rs
+expression: program.at_cursors()
+---
+at hover.bs:8:9: marked segment `helper`
+symbol: function
+signature: function helper() ~> I32
+name: helper
+location: hover.bs:5:10 `helper`
+
+at hover.bs:8:21: marked segment `Point`
+symbol: class
+signature: class Point
+name: Point
+location: hover.bs:1:7 `Point`
+member: function make() ~> I32 (written) at hover.bs:2:14
+
+at hover.bs:8:28: marked segment `make`
+symbol: function
+signature: function make() ~> I32
+name: Point::make
+owner: Point
+static: yes
+location: hover.bs:2:14 `make`
+
+at hover.bs:8:38: marked segment `T`
+symbol: parameter
+signature: T: Type
+name: T
+owner: emit
+location: hover.bs:7:15 `T`
+
+at hover.bs:8:40: no name
+
+at hover.bs:8:47: marked segment `helpr`
+no symbol

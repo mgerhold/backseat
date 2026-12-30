@@ -386,7 +386,7 @@ pub(crate) fn rejected_diagnostics(
                 .with_code(CANNOT_BE_SPLICED)
                 .with_primary_label_message(splice, "cannot be spliced"),
         )
-        .with_help("the language has no unary minus yet"),
+        .with_help("splicing a negative value is not supported yet"),
         Rejection::AnonymousSplice { type_name, splice } => with_stack_labels(
             db,
             site,

@@ -27,6 +27,7 @@ use backseat_ir::Intrinsic;
 
 use crate::database::{Database, Definition, type_name};
 use crate::evaluation::{self, Canceled};
+use crate::hygiene::Target;
 use crate::imports::{self, Step};
 use crate::qualified::{self, Qualified};
 use crate::scope::module_candidate;
@@ -48,6 +49,10 @@ pub enum NameNode {
     PathName(ExprId),
     /// The segment of an import with the index, counted from 0.
     ImportSegment(ImportId, usize),
+    /// A name of a marked path `#a::b` in a token-sequence literal (decision
+    /// 0035-hygiene-bound-names, §8): the literal, the index of the marked path in it and the
+    /// index of the name in the path, each counted from 0.
+    MarkedSegment(ExprId, usize, usize),
 }
 
 /// A name at a position, with the span of its text.
@@ -225,6 +230,9 @@ impl Database {
             NameNode::TypeName(type_expr) => self.type_name_symbol(type_expr),
             NameNode::PathName(path) => self.path_symbol(path),
             NameNode::ImportSegment(import, index) => self.import_symbol(import, index),
+            NameNode::MarkedSegment(literal, marked, segment) => {
+                self.marked_symbol(literal, marked, segment)
+            }
         })
     }
 
@@ -659,6 +667,18 @@ impl Database {
         definition.map(Symbol::of)
     }
 
+    /// What the name with the index `segment` of the marked path with the index `marked` of the
+    /// literal `literal` names, as the check of its body resolved it (decision
+    /// 0035-hygiene-bound-names, §8): also for a path that cannot be bound (`E0086`), what it
+    /// names; nothing for a name that names nothing.
+    fn marked_symbol(&self, literal: ExprId, marked: usize, segment: usize) -> Option<Symbol> {
+        let resolution = self.body_scopes().marked(literal, marked)?;
+        match resolution.targets.get(segment)?.as_ref()? {
+            Target::Definition(definition) => Some(Symbol::of(definition.clone())),
+            Target::Module(path) => Some(Symbol::Module(path.clone())),
+        }
+    }
+
     /// What the name after `::` of the path `path` denotes: the module or declaration of a
     /// module-qualified path, else the static function of the class on the left.
     fn path_symbol(&self, path: ExprId) -> Option<Symbol> {
@@ -955,8 +975,9 @@ impl<'db> Names<'db> {
         self.pending.push(Visit::Type(return_type));
     }
 
-    /// Records the names of the expression `id` and schedules its children; a token-sequence
-    /// literal has none (owner D11).
+    /// Records the names of the expression `id` and schedules its children; of a token-sequence
+    /// literal only the names of its marked paths (owner D11; decision
+    /// 0035-hygiene-bound-names, §8).
     fn expr(&mut self, id: ExprId) {
         let ast = self.db.program_now();
         if !self.written(id) {
@@ -976,8 +997,14 @@ impl<'db> Names<'db> {
                 self.pending.push(Visit::Type(*left));
             }
             Some(Expr::Class(class)) => self.pending.push(Visit::Class(*class)),
-            Some(Expr::IntLiteral(_) | Expr::Unit | Expr::TokenSequence(_) | Expr::Error)
-            | None => {}
+            Some(Expr::TokenSequence(sequence)) => {
+                for (marked, path) in sequence.marked_paths().iter().enumerate() {
+                    for (segment, name) in path.segments().iter().enumerate() {
+                        self.ident(Some(name), NameNode::MarkedSegment(id, marked, segment));
+                    }
+                }
+            }
+            Some(Expr::IntLiteral(_) | Expr::Unit | Expr::Error) | None => {}
         }
     }
 }

@@ -203,6 +203,7 @@ fn node_kind(node: NameNode) -> &'static str {
         NameNode::TypeName(_) => "type name",
         NameNode::PathName(_) => "path name",
         NameNode::ImportSegment(..) => "import segment",
+        NameNode::MarkedSegment(..) => "marked segment",
     }
 }
 
@@ -482,4 +483,32 @@ fn every_intrinsic_has_a_signature() {
         })
         .collect();
     insta::assert_snapshot!(signatures.join("\n"));
+}
+
+#[test]
+fn the_names_of_marked_paths_answer_for_what_they_name() {
+    // A bound function, each name of a path to a static function, a parameter that cannot be
+    // bound (`E0086`, a marker on something that cannot be bound), a plain name inside the
+    // literal, which has no answer, and an undeclared name (decision 0035 §8).
+    let program = Program::single(
+        "class Point {\n    function make() ~> I32 { 1 }\n}\n\n\
+         function helper() ~> I32 { 2 }\n\n\
+         function emit(T: Type) ~> TokenSequence {\n    \
+         `{ #⌖helper() + #⌖Point::⌖make() + #⌖T ⌖plain #⌖helpr }`\n}\n\n\
+         function main() ~> I32 { 0 }\n",
+    );
+    insta::assert_snapshot!(program.at_cursors());
+}
+
+#[test]
+fn the_names_of_a_module_qualified_marked_path_answer_for_the_module_and_the_declaration() {
+    let program = Program::project(&[
+        ("main", "function main() ~> I32 {\n    0\n}\n"),
+        (
+            "derive",
+            "export function emit() ~> TokenSequence {\n    `{ #⌖shapes::⌖Point }`\n}\n",
+        ),
+        ("shapes", "export class Point {\n    x: I32;\n}\n"),
+    ]);
+    insta::assert_snapshot!(program.at_cursors());
 }

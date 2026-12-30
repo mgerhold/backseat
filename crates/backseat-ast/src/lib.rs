@@ -923,6 +923,7 @@ pub use int_value::{IntValue, ParseIntValueError};
 pub use lower::{lower, lower_injected, lower_members, lower_project};
 pub use node::{
     ArgumentList, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function,
-    Ident, Import, Init, Param, ParamList, Splice, Stmt, Token, TokenSequence, TypeExpr,
+    Ident, Import, Init, MarkedPath, Param, ParamList, Referent, Splice, Stmt, Token,
+    TokenSequence, TypeExpr,
 };
 pub use provenance::{Origin, Provenance};
