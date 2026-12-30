@@ -1416,7 +1416,7 @@ function main() ~> I32 { 0 }
     let outcomes = analyzed.db.hook_outcomes().unwrap();
     let registrations: Vec<usize> = outcomes
         .iter()
-        .map(|outcome| outcome.registration().index())
+        .map(|outcome| outcome.registration().unwrap().index())
         .collect();
     assert_eq!(registrations, [0, 1]);
     assert!(

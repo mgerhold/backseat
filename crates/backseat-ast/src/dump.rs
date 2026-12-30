@@ -20,6 +20,39 @@ use crate::node::{
 };
 use crate::provenance::Provenance;
 
+/// A run that ends a declared class in the dump of the constructed program.
+///
+/// It holds the text of its line after the label. The driver gives the
+/// class's attribute runs first, then its hook runs (decision
+/// 0036-attributes, §16; decision 0026-initialization-hooks-and-edit-ownership,
+/// §14).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ClassRun {
+    /// An attribute run, the line `attribute: <text>`, e.g. `attribute:
+    /// Point::attribute@1:3 add_fields committed`.
+    Attribute(String),
+    /// A hook run, the line `hook: <text>`, e.g. `hook: Point::hook@2:5
+    /// add_tag committed`.
+    Hook(String),
+}
+
+impl ClassRun {
+    /// The label of the run's line: `attribute` or `hook`.
+    const fn label(&self) -> &'static str {
+        match self {
+            Self::Attribute(_) => "attribute",
+            Self::Hook(_) => "hook",
+        }
+    }
+
+    /// The text of the run's line after its label.
+    fn text(&self) -> &str {
+        match self {
+            Self::Attribute(text) | Self::Hook(text) => text,
+        }
+    }
+}
+
 /// How the [dump of a project](Ast::dump_project) shows a module: the path
 /// of its file in the heading and the line index of its text.
 #[derive(Clone, Copy, Debug)]
@@ -63,17 +96,18 @@ impl Ast {
     /// of the constructed program. The line of a second initialization ends
     /// with `(duplicate)` instead.
     ///
-    /// `hooks` gives the hook runs of each declared class, which end the
-    /// class, one line `hook: …` each after its members, in the order given
-    /// (decision 0026-initialization-hooks-and-edit-ownership, §14): the
-    /// driver shows each run's unit, handler and outcome, `hook:
-    /// Point::hook@2:5 add_tag committed`.
+    /// `hooks` gives the attribute and hook runs of each declared class,
+    /// which end the class, one line `attribute: …` or `hook: …` each after
+    /// its members, in the order given ([`ClassRun`]; decision
+    /// 0026-initialization-hooks-and-edit-ownership, §14; decision
+    /// 0036-attributes, §16): the driver shows each run's unit, handler and
+    /// outcome, `hook: Point::hook@2:5 add_tag committed`.
     #[must_use]
     pub fn dump_with_notes(
         &self,
         lines: &LineIndex,
         notes: impl Fn(NodeId) -> Option<String>,
-        hooks: impl Fn(ClassId) -> Vec<String>,
+        hooks: impl Fn(ClassId) -> Vec<ClassRun>,
     ) -> String {
         Dump {
             ast: self,
@@ -106,7 +140,7 @@ impl Ast {
     /// module whose file holds them; a module without a display has the
     /// heading `// module shapes` and its positions are shown as `?:?`.
     /// `notes` ends the line of a compile-time block or an initialization,
-    /// and `hooks` ends a class with its hook runs, as for
+    /// and `hooks` ends a class with its attribute and hook runs, as for
     /// [`Ast::dump_with_notes`]. The line of an injected node whose `inject`
     /// call lies in another module's file names that file:
     /// `injected by shapes::Point::hook@6:5 at src/derive.bs:2:5`
@@ -116,7 +150,7 @@ impl Ast {
         &self,
         modules: impl Fn(ModuleId) -> Option<ModuleDisplay<'a>>,
         notes: impl Fn(NodeId) -> Option<String>,
-        hooks: impl Fn(ClassId) -> Vec<String>,
+        hooks: impl Fn(ClassId) -> Vec<ClassRun>,
     ) -> String {
         Dump {
             ast: self,
@@ -149,8 +183,9 @@ struct Dump<'a> {
     /// The text that ends the line of a compile-time block or an
     /// initialization, if any.
     notes: &'a dyn Fn(NodeId) -> Option<String>,
-    /// The hook runs that end a declared class, one `hook:` line each.
-    hooks: &'a dyn Fn(ClassId) -> Vec<String>,
+    /// The attribute and hook runs that end a declared class, one line
+    /// each.
+    hooks: &'a dyn Fn(ClassId) -> Vec<ClassRun>,
 }
 
 /// A module in the dump.
@@ -224,8 +259,9 @@ enum Node<'ast> {
     Binding(BindingId),
     /// A token of a token-sequence literal.
     Token(&'ast Token),
-    /// The hook run with the index in the [hook runs](Dump::hooks) of the
-    /// class, written as the label and the text of the run.
+    /// The attribute or hook run with the index in the
+    /// [runs](Dump::hooks) of the class, written as the label and the text
+    /// of the run.
     HookRun(ClassId, usize),
     /// A node of the grammar declarations (decisions 0032 and 0033).
     Grammar(Grammar<'ast>),
@@ -550,7 +586,7 @@ impl<'ast> Dump<'ast> {
             }
             Node::HookRun(class, index) => {
                 if let Some(run) = (self.hooks)(class).get(index) {
-                    f.write_str(run)?;
+                    f.write_str(run.text())?;
                 }
                 return Ok(None);
             }
@@ -821,8 +857,12 @@ impl<'ast> Dump<'ast> {
                 Some(class) => {
                     children.extend(attribute_children(class.attributes()));
                     children.extend(class.members().iter().map(|&member| member_child(member)));
-                    let runs = (self.hooks)(id).len();
-                    children.extend((0..runs).map(|index| ("hook", Node::HookRun(id, index))));
+                    let runs = (self.hooks)(id);
+                    children.extend(
+                        runs.iter()
+                            .enumerate()
+                            .map(|(index, run)| (run.label(), Node::HookRun(id, index))),
+                    );
                     exported = class.is_exported();
                     Some(class.name())
                 }

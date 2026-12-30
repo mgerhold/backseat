@@ -95,7 +95,7 @@ pub(crate) fn inject(
     // of `T` (decision 0026-initialization-hooks-and-edit-ownership, §12).
     let class = match run {
         Origin::Block(block) => block_class(db.program_now(), block),
-        Origin::Hook { class, .. } => Some(class),
+        Origin::Hook { class, .. } | Origin::Attribute { class, .. } => Some(class),
     };
     let target = class.map_or_else(
         || run_module(db.program_now(), run),
@@ -153,7 +153,7 @@ pub(crate) fn inject(
     let inserted = match (run, class) {
         (Origin::Block(block), None) => inject_decls(db, block, (&parse, &referents), call),
         (run, Some(class)) => inject_members(db, (run, class), (&parse, &referents), call),
-        (Origin::Hook { .. }, None) => {
+        (Origin::Hook { .. } | Origin::Attribute { .. }, None) => {
             return Err(internal("a hook run has no class".to_owned()));
         }
     };
@@ -276,7 +276,7 @@ fn inject_members(
             Some(MemberId::ComptimeBlock(block))
         }
         // At the end of `T`, after the injections of earlier hooks.
-        (Origin::Hook { .. }, _) => db
+        (Origin::Hook { .. } | Origin::Attribute { .. }, _) => db
             .program_now()
             .class(class)
             .and_then(|node| node.members().last().copied()),
@@ -464,6 +464,19 @@ pub(crate) fn label_injected(
                     ),
                     None => diagnostic,
                 },
+                // The attribute's path (decision 0036-attributes, §12).
+                Origin::Attribute { attribute, class } => {
+                    match crate::attributes::path_span(db, attribute) {
+                        Some(path) => diagnostic.with_secondary_label(
+                            path,
+                            format!(
+                                "injected by this attribute into `{}`",
+                                crate::hooks::class_name(db, class)
+                            ),
+                        ),
+                        None => diagnostic,
+                    }
+                }
             };
             crate::hooks::with_tokens_note(db, diagnostic, label, run)
         })

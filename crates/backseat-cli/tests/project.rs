@@ -606,6 +606,93 @@ fn the_reference_program_of_milestone_3c_builds_runs_and_dumps_its_hook_runs() {
 }
 
 #[test]
+fn attribute_runs_end_their_class_before_the_hook_runs_in_the_dumps() {
+    // Decision 0036 §16 (#498): the example "The reference program's attribute" (without the
+    // arithmetic in the block) shows its run as `shapes::Point::attribute@1:3` and the members it
+    // injected with their origin in `src/derive.bs`; with a hook of `shapes`, the `attribute:`
+    // line comes before the `hook:` line, and `dump bir --comptime` lists the attribute unit
+    // before the hook unit, in the fixed order of §12.
+    let workspace = Workspace::with_files(&[]);
+    copy_directory(&workspace, "tests/attributes", "handler-of-another-module");
+    let output = workspace.backseat(&["dump", "ast", "handler-of-another-module"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let ast = stdout(&output);
+    for expected in [
+        "    attribute: attr0 derive::add_fields @ 0..22\n",
+        " injected by shapes::Point::attribute@1:3 at src/derive.bs:2:5\n",
+        "    attribute: shapes::Point::attribute@1:3 derive::add_fields committed\n",
+    ] {
+        assert!(ast.contains(expected), "{expected}\n{ast}");
+    }
+
+    let workspace = Workspace::with_files(&[]);
+    copy_directory(&workspace, "tests/attributes", "attributes-and-hooks");
+    let output = workspace.backseat(&["dump", "ast", "attributes-and-hooks"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+    let ast = stdout(&output);
+    assert!(
+        ast.contains(
+            "    attribute: shapes::Point::attribute@5:3 derive::add_fields committed\n    \
+             hook: shapes::Point::hook@2:5 derive::add_tag committed\n"
+        ),
+        "{ast}"
+    );
+    insta::assert_snapshot!("dump_ast_attributes_and_hooks", ast);
+    let output = workspace.backseat(&["dump", "bir", "--comptime", "attributes-and-hooks"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+    let bir = stdout(&output);
+    let attribute = bir
+        .find("function shapes::Point::attribute@5:3() ~> Unit {")
+        .unwrap();
+    let hook = bir
+        .find("function shapes::Point::hook@2:5() ~> Unit {")
+        .unwrap();
+    assert!(attribute < hook, "{bir}");
+    insta::assert_snapshot!("dump_bir_comptime_attributes_and_hooks", bir);
+}
+
+#[test]
+fn check_renders_the_diagnostics_of_the_attribute_fixtures() {
+    // The rendered diagnostics of decision 0036 that the fixtures cannot pin (#498): a cycle
+    // through an attribute run (`E0041`, a circular compile-time dependency between modules,
+    // with the attribute unit in the chain), a handler that is not exported (`E0067`), an
+    // attribute of an injected class resolved where it is inserted (`E0005`, a name that is not
+    // declared, with the note on the module of the tokens and the help to bind it), and a bound
+    // path whose referent is no handler (`E0074`, a handler that is not `(T: Type) ~> Unit`).
+    for name in [
+        "attribute-cycle",
+        "handler-not-exported",
+        "injected-class-of-another-module",
+        "bound-handler-invalid",
+    ] {
+        let workspace = Workspace::with_files(&[]);
+        copy_directory(&workspace, "tests/attributes", name);
+        let error = assert_failure(&workspace.backseat(&["check", name]));
+        insta::assert_snapshot!(format!("check_{name}"), error);
+    }
+    for name in [
+        "rejected-handlers",
+        "unresolved-handlers",
+        "failed-run",
+        "order-with-hooks-duplicate",
+        "handler-signature",
+    ] {
+        let file = format!("{name}.bs");
+        let text = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/attributes")
+                .join(&file),
+        )
+        .unwrap();
+        let workspace = Workspace::with_files(&[(&file, &text)]);
+        let error = assert_failure(&workspace.backseat(&["check", &file]));
+        insta::assert_snapshot!(format!("check_{name}"), error);
+    }
+}
+
+#[test]
 fn check_renders_the_diagnostics_of_the_hook_fixtures() {
     // The rendered diagnostics of the examples of decision 0026 whose labels, notes and helps
     // the fixtures cannot pin: "A failed hook run" (`E0004`, a duplicate, with labels in

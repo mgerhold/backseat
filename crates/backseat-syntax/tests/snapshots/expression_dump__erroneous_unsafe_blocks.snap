@@ -21,20 +21,21 @@ SourceFile@0..213
       LBrace@20..21 "{"
       TokenGroup@21..37
         Whitespace@21..22 " "
-        UnsafeBlock@22..34
-          UnsafeKw@22..28 "unsafe"
-          Whitespace@28..29 " "
-          Block@29..34
-            LBrace@29..30 "{"
-            TokenGroup@30..33
-              Whitespace@30..31 " "
-              NameRef@31..32
-                Ident@31..32 "f"
-              Whitespace@32..33 " "
-            RBrace@33..34 "}"
-        ErrorNode@34..36
-          LParen@34..35 "("
-          RParen@35..36 ")"
+        Call@22..36
+          UnsafeBlock@22..34
+            UnsafeKw@22..28 "unsafe"
+            Whitespace@28..29 " "
+            Block@29..34
+              LBrace@29..30 "{"
+              TokenGroup@30..33
+                Whitespace@30..31 " "
+                NameRef@31..32
+                  Ident@31..32 "f"
+                Whitespace@32..33 " "
+              RBrace@33..34 "}"
+          ArgumentList@34..36
+            LParen@34..35 "("
+            RParen@35..36 ")"
         Whitespace@36..37 " "
       RBrace@37..38 "}"
   Whitespace@38..39 "\n"
@@ -177,8 +178,6 @@ SourceFile@0..213
         Whitespace@211..212 " "
       RBrace@212..213 "}"
 --- diagnostics ---
-error: expected `;` or `}`, found `(` @ 34..35 "("
-  label: expected `;` or `}`
 error: expected `{`, found `putchar` @ 68..75 "putchar"
   label: expected `{`
   help: an unsafe block is written `unsafe { … }`

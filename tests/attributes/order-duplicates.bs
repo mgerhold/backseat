@@ -1,0 +1,16 @@
+init {
+    on_class_complete(count);
+}
+
+[[count]]
+[[count]]
+class Point {
+    x: I32;
+}
+
+function count(T: Type) ~> Unit {
+}
+
+function main() ~> I32 {
+    0
+}

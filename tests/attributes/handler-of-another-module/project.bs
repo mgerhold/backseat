@@ -1,0 +1,1 @@
+project handler_of_another_module;

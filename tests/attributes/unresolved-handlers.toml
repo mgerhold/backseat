@@ -1,0 +1,20 @@
+# Attribute paths that do not resolve at the class's event (decision 0036 §9): `E0005` (a name that
+# is not declared) on the path. `later` is injected only by a block after `B`, so its `E0005` has
+# the order hint of decision 0016 §8, the help ``move that block before `B` ``.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `nothing` in this file"
+line = 1
+column = 3
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `later` in this file"
+line = 4
+column = 3

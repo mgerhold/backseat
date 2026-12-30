@@ -1,0 +1,14 @@
+# A handler of another module that is not exported (decision 0036 §9): `E0067` (a declaration that
+# is not exported) on the path's last segment, with "declared here without `export`" in
+# `src/derive.bs`. The attribute does not run.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0067"
+message = "function `add_fields` of module `derive` is not exported"
+file = "src/shapes.bs"
+line = 1
+column = 11

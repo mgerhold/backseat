@@ -1,0 +1,5 @@
+import shapes::Point;
+
+function main() ~> I32 {
+    Point::fields()
+}

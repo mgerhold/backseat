@@ -1,0 +1,9 @@
+import derive::generated;
+
+comptime {
+    inject(generated());
+}
+
+export function tag() ~> I32 {
+    Gen::tag()
+}

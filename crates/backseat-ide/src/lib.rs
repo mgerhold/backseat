@@ -140,14 +140,18 @@
 //! - **Hover** ([`Query::Hover`], [`Hover`], §8): at a byte offset of the
 //!   document, for the name of a declaration, a name that resolves to one
 //!   (in a body, a type position, a path or an import, through the import
-//!   to the exporting module), a module segment or a built-in name. The
+//!   to the exporting module), a module segment or a built-in name; the
+//!   path of a class attribute that names a handler is hovered as a callee
+//!   (decision 0036-attributes, §17), and an `intrinsic::` path has no
+//!   hover. The
 //!   answer is Markdown ([`Hover::markdown`]): the signature as written in a
 //!   fenced `backseat` code block; one provenance line with the kind in words
 //!   where the signature does not show it (``field of `shapes::Point` ``,
 //!   ``static function of `shapes::Point` ``, ``parameter of `derive::add_tag` ``,
 //!   ``compile-time binding in `main` ``, `type`), then ``in module `shapes` ``
 //!   and a link to the declaration (the link alone in a single file), or
-//!   ``injected by `shapes::Point::hook@7:5` (`derive::add_fields`) at `` and a
+//!   ``injected by `shapes::Point::hook@7:5` (`derive::add_fields`) at `` (or by an
+//!   attribute run, ``injected by `shapes::Point::attribute@1:3` (`derive::add_fields`) at ``) and a
 //!   link to the `inject` call, a link to a module's file, or "built in"; a
 //!   link is labeled `src/derive.bs:6:5` and targets the URI that the caller
 //!   gives for the file with the fragment `#L6,5`; on a class, the list of
@@ -170,6 +174,8 @@
 //!   a module's file. Built-in names, modules without a file, the name
 //!   after the `::` of a dependent path and positions inside literals have
 //!   none, except the names of a marked path, which lead to what they name.
+//!   The segments of a class attribute's handler path lead to the handler
+//!   and to its modules.
 //! - **Quick fixes** ([`Query::QuickFixes`], [`QuickFix`], §10): the
 //!   suggestions of the diagnostics of the last analysis whose primary
 //!   label lies in the document and intersects a byte range, one

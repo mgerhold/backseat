@@ -34,7 +34,9 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use backseat_ast::{ClassId, ComptimeBlockId, ExprId, FieldId, FunctionId, MemberId, NodeId};
+use backseat_ast::{
+    AttributeId, ClassId, ComptimeBlockId, ExprId, FieldId, FunctionId, MemberId, NodeId,
+};
 use backseat_base::{Span, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_interpreter::{Refusal, TypeHandle};
@@ -67,6 +69,9 @@ pub(crate) enum Owner {
     /// A hook run, keyed by its registration, the call of
     /// `on_class_complete`, and the class it runs for.
     Hook(ExprId, ClassId),
+    /// An attribute run, keyed by its attribute and the class it runs for
+    /// (decision 0036-attributes, §12).
+    Attribute(AttributeId, ClassId),
     /// A site in the body of a static function of the created type, keyed
     /// by the type and the site (§6).
     Instance(TypeHandle, EvaluationSite),
@@ -632,8 +637,10 @@ impl Creations {
             }
             // At the class's closing `}`, or for a class that a module-level
             // block injected at that block's closing `}`, after the block's
-            // own unit, then by injection order; then by registration order
-            // (decision 0026-initialization-hooks-and-edit-ownership, §10).
+            // own unit, then by injection order; then the attribute units in
+            // written order, then the hook units by registration order
+            // (decision 0026-initialization-hooks-and-edit-ownership, §10;
+            // decision 0036-attributes, §12).
             Owner::Hook(registration, class) => {
                 let (point, injected) = crate::hooks::order_point(db, class);
                 let [rank, offset] = position(point);
@@ -642,8 +649,24 @@ impl Creations {
                     offset,
                     u64::from(u32::MAX),
                     injected,
+                    1,
                     crate::hooks::registration_order(db, registration, class),
                 ]
+            }
+            Owner::Attribute(attribute, class) => {
+                let (point, injected) = crate::hooks::order_point(db, class);
+                let [rank, offset] = position(point);
+                let written = db
+                    .program_now()
+                    .class(class)
+                    .and_then(|node| {
+                        node.attributes()
+                            .iter()
+                            .position(|&known| known == attribute)
+                    })
+                    .and_then(|index| u64::try_from(index).ok())
+                    .unwrap_or(u64::MAX);
+                vec![rank, offset, u64::from(u32::MAX), injected, 0, written]
             }
             Owner::Instance(handle, site) => {
                 let mut key = self.type_order(db, handle);

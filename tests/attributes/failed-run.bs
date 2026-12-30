@@ -1,0 +1,17 @@
+[[spin]]
+[[add_tag]]
+class Point {
+    x: I32;
+}
+
+function spin(T: Type) ~> Unit {
+    spin(T);
+}
+
+function add_tag(T: Type) ~> Unit {
+    inject(`{ function tag() ~> I32 { 7 } }`);
+}
+
+function main() ~> I32 {
+    Point::tag()
+}

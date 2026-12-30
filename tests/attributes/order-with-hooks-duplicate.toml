@@ -1,0 +1,14 @@
+# The example "Order with hooks and duplicates" of decision 0036 (§10) with `add_tag` injecting
+# `tag: I32;`: the attribute run of `add_tag` commits `tag`, and the hook run of `add_tag` that
+# follows fails with `E0004` (defined more than once), with the hook labels: the primary label on
+# `Point` and "registered here" on the registration. It rolls back only its own injection.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0004"
+message = "field `tag` is declared more than once"
+line = 7
+column = 7

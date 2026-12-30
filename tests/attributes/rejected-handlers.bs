@@ -1,0 +1,21 @@
+unsafe extern function putchar(c: I32) ~> I32;
+
+[[inject]]
+class A { }
+
+[[putchar]]
+class B { }
+
+[[A]]
+class C {
+    function make() ~> I32 {
+        1
+    }
+}
+
+[[C::make]]
+class D { }
+
+function main() ~> I32 {
+    0
+}

@@ -1359,8 +1359,9 @@ impl Ast {
     }
 
     /// The name of the run `origin` in dumps and diagnostics: the
-    /// [name of the block](Self::comptime_block_name) or the
-    /// [name of the hook unit](Self::hook_unit_name).
+    /// [name of the block](Self::comptime_block_name), the
+    /// [name of the hook unit](Self::hook_unit_name) or the
+    /// [name of the attribute unit](Self::attribute_unit_name).
     #[must_use]
     pub fn origin_name(&self, origin: Origin, lines: &LineIndex) -> String {
         match origin {
@@ -1369,6 +1370,9 @@ impl Ast {
                 registration,
                 class,
             } => self.hook_unit_name(registration, class, Some(lines)),
+            Origin::Attribute { attribute, class } => {
+                self.attribute_unit_name(attribute, class, Some(lines))
+            }
         }
     }
 
@@ -1397,6 +1401,44 @@ impl Ast {
             .and_then(|span| lines?.line_col(span.range().start()).ok())
             .map_or_else(|| "?:?".to_owned(), |line_col| line_col.to_string());
         self.qualified_name(class, format!("{class_name}::hook@{position}"))
+    }
+
+    /// The name of the attribute unit of the attribute `attribute` for the
+    /// class `class` (decision 0036-attributes, §11): `Point::attribute@1:3`,
+    /// the class's name and the one-based line and column of the start of
+    /// the attribute's path (its first segment) in `lines`, the line index
+    /// of the file that holds the path, qualified by the class's module
+    /// path in a project (`shapes::Point::attribute@1:3`). For an attribute
+    /// in injected tokens, the position is in the file of the literal. A
+    /// class without a name is `?`, a position without `lines` or that
+    /// `lines` lacks `?:?`.
+    #[must_use]
+    pub fn attribute_unit_name(
+        &self,
+        attribute: AttributeId,
+        class: ClassId,
+        lines: Option<&LineIndex>,
+    ) -> String {
+        let class_name = self
+            .class(class)
+            .and_then(Class::name)
+            .map_or_else(|| "?".to_owned(), |name| name.text().to_owned());
+        let position = self
+            .attribute_path_start(attribute)
+            .and_then(|span| lines?.line_col(span.range().start()).ok())
+            .map_or_else(|| "?:?".to_owned(), |line_col| line_col.to_string());
+        self.qualified_name(class, format!("{class_name}::attribute@{position}"))
+    }
+
+    /// The span of the first segment of the path of the attribute
+    /// `attribute`, which names its unit; `None` if the attribute does not
+    /// exist or its path has no source text.
+    #[must_use]
+    pub fn attribute_path_start(&self, attribute: AttributeId) -> Option<Span> {
+        self.attribute(attribute)?
+            .path()
+            .first()
+            .and_then(|segment| segment.provenance().span())
     }
 
     /// The note that the dumps add to an injected declaration or member:
@@ -1462,6 +1504,12 @@ impl Ast {
                 class,
                 self.provenance(registration)
                     .and_then(Provenance::span)
+                    .and_then(|span| lines(span.file())),
+            ),
+            Origin::Attribute { attribute, class } => self.attribute_unit_name(
+                attribute,
+                class,
+                self.attribute_path_start(attribute)
                     .and_then(|span| lines(span.file())),
             ),
         };

@@ -9,7 +9,8 @@
 //!
 //! - **Names at a position** are taken only from code written in the file: the names of
 //!   declarations, members, parameters and bindings, name expressions, type names, the names
-//!   after `::` of paths and the segments of imports. Nothing inside a token-sequence literal is
+//!   after `::` of paths, the segments of imports and the segments of the handler paths of
+//!   class attributes, which denote what the attribute run resolved. Nothing inside a token-sequence literal is
 //!   a name there (owner D11, decision 0028 §8), its splices included, and neither is injected
 //!   code, which has no text of its own.
 //! - **Locations** (§9): a written declaration is located at its name; an injected one at its
@@ -18,9 +19,9 @@
 //!   have no location.
 
 use backseat_ast::{
-    BindingId, ClassId, DeclId, Expr, ExprId, ExternFunctionId, FieldId, FunctionId, Ident,
-    ImportId, MemberId, ModuleId, NodeId, Origin, ParamId, ParamListId, PrecedenceId, Provenance,
-    Stmt, TypeExpr, TypeExprId,
+    AttributeId, BindingId, ClassId, DeclId, Expr, ExprId, ExternFunctionId, FieldId, FunctionId,
+    Ident, ImportId, MemberId, ModuleId, NodeId, Origin, ParamId, ParamListId, PrecedenceId,
+    Provenance, Stmt, TypeExpr, TypeExprId,
 };
 use backseat_base::{FileId, ModulePath, Span, TextRange, TextSize};
 use backseat_ir::Intrinsic;
@@ -53,6 +54,9 @@ pub enum NameNode {
     /// 0035-hygiene-bound-names, §9): the literal, the index of the marked path in it and the
     /// index of the name in the path, each counted from 0.
     MarkedSegment(ExprId, usize, usize),
+    /// A segment of the path of an attribute before a class (decision 0036-attributes, §17):
+    /// the attribute and the index of the segment, counted from 0.
+    AttributeSegment(AttributeId, usize),
 }
 
 /// A name at a position, with the span of its text.
@@ -235,6 +239,9 @@ impl Database {
             NameNode::ImportSegment(import, index) => self.import_symbol(import, index),
             NameNode::MarkedSegment(literal, marked, segment) => {
                 self.marked_symbol(literal, marked, segment)
+            }
+            NameNode::AttributeSegment(attribute, segment) => {
+                self.attribute_symbol(attribute, segment)
             }
         })
     }
@@ -485,6 +492,23 @@ impl Database {
                     .map(|name| crate::instance::render(self, &name));
                 (crate::hooks::hook_name(self, registration, class), handler)
             }
+            // The handler that the attribute's path resolved to at the
+            // class's event (decision 0036-attributes, §17).
+            Origin::Attribute { attribute, class } => {
+                let handler = self
+                    .construction()
+                    .hook_record
+                    .outcomes()
+                    .iter()
+                    .find(|outcome| outcome.attribute() == Some(attribute))
+                    .and_then(crate::HookOutcome::handler)
+                    .and_then(|handler| self.function_name_now(handler))
+                    .map(|name| crate::instance::render(self, &name));
+                (
+                    crate::attributes::unit_name(self, attribute, class),
+                    handler,
+                )
+            }
         };
         Ok(Some(Injection {
             unit,
@@ -686,6 +710,21 @@ impl Database {
     fn marked_symbol(&self, literal: ExprId, marked: usize, segment: usize) -> Option<Symbol> {
         let resolution = self.body_scopes().marked(literal, marked)?;
         match resolution.targets.get(segment)?.as_ref()? {
+            Target::Definition(definition) => Some(Symbol::of(definition.clone())),
+            Target::Module(path) => Some(Symbol::Module(path.clone())),
+        }
+    }
+
+    /// What the segment with the index `segment` of the path of the attribute `attribute`
+    /// names, as it was resolved at its class's event (decision 0036-attributes, §17): a module,
+    /// or the declaration that the path names; nothing for a path that did not resolve, and for
+    /// an `intrinsic::` path or one with arguments, which is not resolved.
+    fn attribute_symbol(&self, attribute: AttributeId, segment: usize) -> Option<Symbol> {
+        let outcomes = self.construction().hook_record.outcomes();
+        let outcome = outcomes
+            .iter()
+            .find(|outcome| outcome.attribute() == Some(attribute))?;
+        match outcome.target(segment)? {
             Target::Definition(definition) => Some(Symbol::of(definition.clone())),
             Target::Module(path) => Some(Symbol::Module(path.clone())),
         }
@@ -928,6 +967,14 @@ impl<'db> Names<'db> {
                     return;
                 };
                 self.ident(class.name(), NameNode::Declaration(id.into()));
+                for &attribute in class.attributes() {
+                    let segments = ast
+                        .attribute(attribute)
+                        .map_or(&[][..], backseat_ast::Attribute::path);
+                    for (index, segment) in segments.iter().enumerate() {
+                        self.ident(Some(segment), NameNode::AttributeSegment(attribute, index));
+                    }
+                }
                 for member in class.members() {
                     match *member {
                         MemberId::Field(field) => {

@@ -889,6 +889,29 @@ fn unsafe_blocks_in_every_expression_position() {
 }
 
 #[test]
+fn calls_of_unsafe_blocks() {
+    // Decision 0032, Grammar (decision 0017, §5, amended by #510): the
+    // callee of a call may be an unsafe block.
+    let Some(Expr::Call(call)) = tail_of("unsafe { f }(1)") else {
+        panic!("expected a call");
+    };
+    assert!(matches!(call.callee(), Some(Expr::Unsafe(_))));
+    assert_eq!(describe(&Expr::Call(call)), "unsafe { f }(1)");
+    // Without a `;`, an unsafe block statement followed by a parenthesized
+    // expression on the next line is a call (decision 0017, §5, "As a
+    // statement").
+    let [function] = functions("function main() ~> I32 { unsafe { f(); }\n(x) }")
+        .try_into()
+        .unwrap();
+    let body = function.body().unwrap();
+    assert_eq!(body.statements().count(), 0);
+    let Some(Expr::Call(call)) = body.tail_expression() else {
+        panic!("expected a call");
+    };
+    assert!(matches!(call.callee(), Some(Expr::Unsafe(_))));
+}
+
+#[test]
 fn unsafe_block_accessors() {
     let Some(Expr::Unsafe(block)) = tail_of("unsafe { 1 }") else {
         panic!("expected an unsafe block");

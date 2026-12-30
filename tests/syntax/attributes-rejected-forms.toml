@@ -1,7 +1,9 @@
 # The rejected and unsupported forms of decision 0036 (Examples): an attribute after `export` (still
 # applied), a comma list, attributes on a function and a field, arguments and a list before a
-# compile-time block. Until #498 runs handlers, every handler attribute on a class is the interim
-# `E0023` (not supported yet), also `[[main]]`, whose `E0074` comes with #498.
+# compile-time block. The attribute after `export` is applied: in a single file, its path's first
+# segment `derive` names nothing, `E0005` (a name that is not declared). The malformed list of `B`
+# and the list with arguments of `C` are not applied. `[[main]]` is `E0074` (a handler that is not
+# `(T: Type) ~> Unit`) (#498).
 
 [compile]
 outcome = "failure"
@@ -15,10 +17,10 @@ column = 8
 
 [[diagnostics]]
 severity = "error"
-code = "E0023"
-message = "attribute handlers are not supported yet"
+code = "E0005"
+message = "cannot find `derive` in this file"
 line = 1
-column = 8
+column = 10
 
 [[diagnostics]]
 severity = "error"
@@ -57,7 +59,7 @@ column = 5
 
 [[diagnostics]]
 severity = "error"
-code = "E0023"
-message = "attribute handlers are not supported yet"
+code = "E0074"
+message = "function `main` cannot be an attribute handler: its signature is `() ~> I32`, not `(T: Type) ~> Unit`"
 line = 14
-column = 1
+column = 3

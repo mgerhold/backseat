@@ -204,6 +204,7 @@ fn node_kind(node: NameNode) -> &'static str {
         NameNode::PathName(_) => "path name",
         NameNode::ImportSegment(..) => "import segment",
         NameNode::MarkedSegment(..) => "marked segment",
+        NameNode::AttributeSegment(..) => "attribute segment",
     }
 }
 

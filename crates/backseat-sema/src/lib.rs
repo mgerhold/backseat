@@ -94,8 +94,8 @@
 //! - [`Database::hook_table`]: the [`Registration`]s of a module, those of
 //!   its initialization first, then those of its committed module-level
 //!   blocks.
-//! - [`Database::hook_outcomes`]: the [`HookOutcome`] of every hook run, in
-//!   the order the runs finished.
+//! - [`Database::hook_outcomes`]: the [`HookOutcome`] of every hook run and
+//!   every attribute run, in the order the runs finished.
 //! - [`Database::declared_functions`]: the functions the file declares.
 //! - [`Database::lookup`]: what a name denotes in the namespace of the
 //!   entry module (`main`, or the single file).
@@ -451,6 +451,43 @@
 //!   module is the run's own module and is not Finalized; a violation, which
 //!   no source form reaches, is an internal error.
 //!
+//! # Attributes
+//!
+//! A class attribute `[[derive::add_fields]]` names a handler that runs as
+//! a "class complete" handler of the class (decision 0036-attributes,
+//! §9–§13):
+//!
+//! - **Attribute runs:** at the class's event, each attribute that is not
+//!   `intrinsic::` and has no arguments runs once, in written order, before
+//!   the registrations of the hook table; the same attribute written twice
+//!   runs twice, and a handler that is also registered runs as both, without
+//!   a diagnostic. An attribute run is a hook run with every rule above: its
+//!   own transaction, fresh budgets, one level of nesting, a request into
+//!   the handler's module, a rerun from the start when canceled. Its unit is
+//!   `<class>::attribute@L:C` at the position of the attribute's path
+//!   (`shapes::Point::attribute@5:3`), its outcome is a [`HookOutcome`] with
+//!   [`HookOutcome::attribute`], its provenance has the origin
+//!   [`Origin::Attribute`](backseat_ast::Origin::Attribute), and its
+//!   creations are logged under the owner `Attribute(attribute, class)`,
+//!   ordered before the class's hook units in written order.
+//! - **Resolution:** at the event, in the module as it stands then: a
+//!   single name by ordinary lookup (`E0005`, an undeclared name, with the
+//!   import help and the order hint for a name a later block injects), a
+//!   path like any path (`E0066`, `E0067`, `E0068`), a bound path by its
+//!   referent. An injected class's attribute is resolved in the module where
+//!   the class is inserted. A static function is `E0023` (``paths that are
+//!   not called are not supported yet``); an intrinsic, an extern function
+//!   or a class is `E0074` (``the intrinsic `inject` cannot be an attribute
+//!   handler``). These are diagnostics of the run, which is not performed.
+//! - **Signature:** the analysis of the constructed program reports `E0074`
+//!   for a handler that is not `(T: Type) ~> Unit` once per attribute, with
+//!   "declared here" on the function's name; the run is not performed.
+//! - **Reports:** the attribute labels replace the hook labels: ``this
+//!   class is complete here; the attribute `derive::add_fields` runs for
+//!   it`` on the class's name and "written here" on the attribute; kept
+//!   diagnostics get ``needed when this attribute runs for `Point` `` on the
+//!   path, and injected code ``injected by this attribute into `Point` ``.
+//!
 //! # The scheduler
 //!
 //! In a project, the program is constructed module by module (decision
@@ -536,7 +573,11 @@
 //!   (arguments, `comptime` expressions, nested unsafe blocks). A function
 //!   that contains an unsafe block is not unsafe, and a compile-time block
 //!   is no unsafe context. Only calls are unsafe: naming an extern function
-//!   without calling it is valid.
+//!   without calling it is valid. A call of a group or of an unsafe block
+//!   calls the function that is its value (decision 0032-operator-syntax,
+//!   §11 and Grammar; §5, amended by #510), so `(putchar)(72)` and
+//!   `unsafe { putchar }(72)` are `E0051` outside an unsafe context: the
+//!   call itself stands outside the block.
 //! - **Unsafe blocks** (§5) are expressions: their statements and tail are
 //!   resolved and type-checked like those of a body, in the context and with
 //!   the names in scope of the block's position (the rules of compile-time
@@ -680,7 +721,9 @@
 //!   which the parser reports (decision 0009, §5). It is transparent: it has
 //!   its operand's type, is no transfer and adds no diagnostic.
 //! - A **call through a binding** of a function type (`comptime let f =
-//!   answer; comptime f()`) is not supported yet and is reported; the call
+//!   answer; comptime f()`, also through a group or an unsafe block around
+//!   the binding, `comptime unsafe { f }()`) is not supported yet and is
+//!   reported; the call
 //!   has the function's return type, like a call with the wrong argument
 //!   count. A call of a binding of type `I32` is not callable, and neither
 //!   are the unit value (`unit()`) and a token sequence.
@@ -985,9 +1028,9 @@
 //! - **Bound attribute paths** (§6): a marked path as the path of an
 //!   attribute, `[[#add_fields]]` in an injected class, is resolved where
 //!   the literal is written like any other marked path (`E0005`, `E0007`
-//!   there) and recorded with its referent. Running the handler it
-//!   names is not supported yet: the attribute keeps the interim `E0023` of
-//!   attributes with handlers.
+//!   there) and recorded with its referent. The attribute runs its referent
+//!   as the handler (see [Attributes](#attributes)), with the checks of a
+//!   handler (`E0023`, `E0074`) but no lookup at the insertion site.
 //! - **Unresolved names in injected code** (§11): a plain name of code
 //!   injected from a literal of another module that is not found gets the
 //!   help ``bind it where the literal is written: `#helper` `` whenever a
@@ -1704,7 +1747,10 @@
 //!   tail are built in place, like those of a body, into the destination of
 //!   the block, which is assigned `const unit` if the block has no tail
 //!   (decision 0017-first-output-slice, §5). As an argument, an unsafe block
-//!   is evaluated into a fresh local like a call.
+//!   is evaluated into a fresh local like a call. As a callee (§5, amended
+//!   by #510), its statements are built in place and the call calls the
+//!   function that its tail names, through any groups and nested unsafe
+//!   blocks; the tail itself, a function, is not evaluated.
 //! - **Integer literals** become `I32` constants. Type checking has
 //!   checked their range; a literal out of range is an internal error.
 //! - **The unit literal** becomes the constant `const unit`.

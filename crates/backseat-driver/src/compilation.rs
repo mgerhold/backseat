@@ -11,8 +11,8 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use backseat_ast::{Ast, ClassId, InitId, ModuleDisplay, NodeId, Provenance};
-use backseat_base::{FileId, LineIndex, ModulePath, SourceMap, Target};
+use backseat_ast::{Ast, ClassId, ClassRun, InitId, ModuleDisplay, NodeId, Provenance};
+use backseat_base::{FileId, LineIndex, ModulePath, SourceMap, Span, Target};
 use backseat_codegen_llvm::{LlvmContext, lower_program};
 use backseat_diagnostics::{Diagnostic, Severity};
 use backseat_ir::Program;
@@ -875,48 +875,54 @@ impl Compilation {
         ))
     }
 
-    /// The hook runs of each class of the constructed program `program`, in the order they
-    /// ran, which end the class in the dump of the AST (decision
-    /// 0026-initialization-hooks-and-edit-ownership, §14): the run's unit, its handler by its
-    /// name (its path in a project) and its outcome, `shapes::Point::hook@6:5 derive::add_tag
-    /// committed`.
+    /// The attribute and hook runs of each class of the constructed program `program`, in the
+    /// order they ran, which end the class in the dump of the AST (decision
+    /// 0026-initialization-hooks-and-edit-ownership, §14; decision 0036-attributes, §16): the
+    /// run's unit, its handler by its name (its path in a project) and its outcome,
+    /// `attribute: shapes::Point::attribute@1:3 derive::add_fields committed`, `hook:
+    /// shapes::Point::hook@6:5 derive::add_tag committed`. The attribute runs come first, as
+    /// they run first; an attribute whose path named no handler shows its path as written.
     ///
     /// # Errors
     ///
     /// [`DriverError::Internal`] if the construction was canceled.
-    fn hook_runs(&self, program: &Ast) -> Result<HashMap<ClassId, Vec<String>>, DriverError> {
-        let mut handlers = HashMap::new();
-        for module in program.modules() {
-            for registration in self
-                .database
-                .hook_table(module)
-                .map_err(InternalError::from)?
-            {
-                handlers.insert(registration.call(), registration.handler());
-            }
-        }
+    fn hook_runs(&self, program: &Ast) -> Result<HashMap<ClassId, Vec<ClassRun>>, DriverError> {
         let files = self.module_files()?;
-        let mut runs: HashMap<ClassId, Vec<String>> = HashMap::new();
+        let lines_of = |span: Option<Span>| {
+            span.and_then(|span| files.get(&span.file()))
+                .map(|(_, lines)| lines)
+        };
+        let mut runs: HashMap<ClassId, Vec<ClassRun>> = HashMap::new();
         for outcome in self.database.hook_outcomes().map_err(InternalError::from)? {
-            let call = outcome.call();
-            let registration_lines = program
-                .provenance(call)
-                .and_then(Provenance::span)
-                .and_then(|span| files.get(&span.file()))
-                .map(|(_, lines)| lines);
-            let unit = program.hook_unit_name(call, outcome.class(), registration_lines);
-            let handler = match handlers.get(&call) {
-                Some(&handler) => self
+            let class = outcome.class();
+            let handler = match outcome.handler() {
+                Some(handler) => self
                     .database
                     .function_name(handler)
                     .map_err(InternalError::from)?,
                 None => None,
-            }
-            .unwrap_or_else(|| "?".to_owned());
-            runs.entry(outcome.class()).or_default().push(format!(
-                "{unit} {handler} {}",
-                outcome.result().description()
-            ));
+            };
+            let outcome_text = outcome.result().description();
+            let run = match (outcome.call(), outcome.attribute()) {
+                (Some(call), _) => {
+                    let lines = lines_of(program.provenance(call).and_then(Provenance::span));
+                    let unit = program.hook_unit_name(call, class, lines);
+                    let handler = handler.unwrap_or_else(|| "?".to_owned());
+                    ClassRun::Hook(format!("{unit} {handler} {outcome_text}"))
+                }
+                (None, Some(attribute)) => {
+                    let lines = lines_of(program.attribute_path_start(attribute));
+                    let unit = program.attribute_unit_name(attribute, class, lines);
+                    let handler = handler.unwrap_or_else(|| {
+                        program
+                            .attribute(attribute)
+                            .map_or_else(|| "?".to_owned(), backseat_ast::Attribute::path_text)
+                    });
+                    ClassRun::Attribute(format!("{unit} {handler} {outcome_text}"))
+                }
+                (None, None) => continue,
+            };
+            runs.entry(class).or_default().push(run);
         }
         Ok(runs)
     }
