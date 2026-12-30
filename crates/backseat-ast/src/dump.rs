@@ -15,7 +15,7 @@ use crate::id::{
     FieldId, FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, ParamId, ParamListId,
     StmtId, TypeExprId,
 };
-use crate::node::{ArgumentList, Expr, Ident, Init, Splice, Stmt, Token, TypeExpr};
+use crate::node::{ArgumentList, Expr, Ident, Init, MarkedPath, Splice, Stmt, Token, TypeExpr};
 use crate::provenance::Provenance;
 
 /// How the [dump of a project](Ast::dump_project) shows a module: the path
@@ -201,6 +201,9 @@ enum Node<'ast> {
     Splice(&'ast Splice),
     /// The name of a declaration or a parameter, which may be missing.
     Name(Option<&'ast Ident>),
+    /// A marked path of a token-sequence literal (decision 0035, §2),
+    /// written as `path` with its text, without an ID.
+    Marked(&'ast MarkedPath),
     /// A parameter list.
     ParamList(ParamListId),
     /// A parameter.
@@ -330,6 +333,7 @@ impl<'ast> Dump<'ast> {
                 | Node::Keyword(_)
                 | Node::Splice(_)
                 | Node::Name(_)
+                | Node::Marked(_)
                 | Node::ParamList(_)
                 | Node::Param(_)
                 | Node::TypeExpr(_)
@@ -417,6 +421,34 @@ impl<'ast> Dump<'ast> {
         ast.injection_note_in(node, |file| self.lines(file), |file| self.file_name(file))
     }
 
+    /// Writes the ID and the details of the type position `id`, a bound name
+    /// with its referent (decision 0035, §7), appends its expression to
+    /// `children` and returns its provenance.
+    fn write_type_expr(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        id: TypeExprId,
+        children: &mut Vec<(&'static str, Node<'ast>)>,
+    ) -> Result<Option<&'ast Provenance>, fmt::Error> {
+        let ast = self.ast;
+        write!(f, "{id}")?;
+        match ast.type_expr(id) {
+            Some(TypeExpr::Name(name)) => match ast.referent(id) {
+                Some(referent) => {
+                    write!(f, " name {name} → {}", ast.referent_name(referent))?;
+                }
+                None => write!(f, " name {name:?}")?,
+            },
+            Some(TypeExpr::Expr(expr)) => {
+                f.write_str(" expression")?;
+                children.push(("expression", Node::Expr(*expr)));
+            }
+            Some(TypeExpr::Error) => f.write_str(" error")?,
+            None => {}
+        }
+        Ok(ast.provenance(id))
+    }
+
     /// Writes the ID and the details of `node`, appends its children with
     /// their roles to `children` in order and returns its source span.
     fn write_node(
@@ -465,21 +497,14 @@ impl<'ast> Dump<'ast> {
                 write!(f, "{:?}", name.text())?;
                 Some(name.provenance())
             }
+            Node::Marked(marked) => {
+                let names: Vec<&str> = marked.segments().iter().map(Ident::text).collect();
+                write!(f, "path {:?}", names.join("::"))?;
+                Some(marked.provenance())
+            }
             Node::ParamList(id) => self.write_signature_node(f, id.into(), children)?,
             Node::Param(id) => self.write_signature_node(f, id.into(), children)?,
-            Node::TypeExpr(id) => {
-                write!(f, "{id}")?;
-                match ast.type_expr(id) {
-                    Some(TypeExpr::Name(name)) => write!(f, " name {name:?}")?,
-                    Some(TypeExpr::Expr(expr)) => {
-                        f.write_str(" expression")?;
-                        children.push(("expression", Node::Expr(*expr)));
-                    }
-                    Some(TypeExpr::Error) => f.write_str(" error")?,
-                    None => {}
-                }
-                ast.provenance(id)
-            }
+            Node::TypeExpr(id) => self.write_type_expr(f, id, children)?,
             Node::Block(id) => {
                 write!(f, "{id}")?;
                 if let Some(block) = ast.block(id) {
@@ -537,6 +562,10 @@ impl<'ast> Dump<'ast> {
         write!(f, "{id}")?;
         if let Some(attribute) = self.ast.attribute(id) {
             write!(f, " {}", attribute.path_text())?;
+            // A bound path with its referent (decision 0035, §7).
+            if let Some(referent) = self.ast.referent(id) {
+                write!(f, " → {}", self.ast.referent_name(referent))?;
+            }
             if attribute.arguments().is_some() {
                 f.write_str(" with arguments")?;
             }
@@ -770,7 +799,13 @@ impl<'ast> Dump<'ast> {
     ) -> fmt::Result {
         match self.ast.expr(id) {
             Some(Expr::IntLiteral(value)) => write!(f, " int {value}"),
-            Some(Expr::Name(name)) => write!(f, " name {name:?}"),
+            Some(Expr::Name(name)) => match self.ast.referent(id) {
+                // A bound name of injected code (decision 0035, §7).
+                Some(referent) => {
+                    write!(f, " name {name} → {}", self.ast.referent_name(referent))
+                }
+                None => write!(f, " name {name:?}"),
+            },
             Some(Expr::Call { callee, args }) => {
                 children.push(("callee", Node::Expr(*callee)));
                 children.push(("arguments", Node::Arguments(args)));
@@ -791,6 +826,9 @@ impl<'ast> Dump<'ast> {
                 }
                 for splice in tokens.splices() {
                     children.push(("splice", Node::Splice(splice)));
+                }
+                for marked in tokens.marked_paths() {
+                    children.push(("marked", Node::Marked(marked)));
                 }
                 f.write_str(" tokens")
             }

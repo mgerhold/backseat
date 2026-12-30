@@ -279,6 +279,7 @@ fn an_injected_initialization_is_not_lowered() {
         &mut ast,
         backseat_ast::Origin::Block(block),
         call,
+        &[],
     )
     .unwrap();
     assert!(matches!(decls[..], [DeclId::Function(_)]));

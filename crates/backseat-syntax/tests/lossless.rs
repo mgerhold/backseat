@@ -316,6 +316,8 @@ const CORPUS: &[&str] = &[
     "import a::**; import b::*-; import c::-*;",
     "#x function main() ~> I32 { `{ #helper(1) `{ #x }` $(#y) $(`{ #z }`) }` }",
     "comptime { inject(`{ #helper }`); }",
+    // Trivia after `#` is labeled on the trivia (`E0021`), so it is left out here.
+    "function f() ~> TokenSequence { `{ #a::b #c :: /* c */ d #+ #1 #`{ #g }` # }` }",
     " ",
     "\n",
     "\r\n",
@@ -774,11 +776,17 @@ fn check_milestone_3b_node(text: &str, kind: SyntaxKind, children: &[SyntaxKind]
         _ => false,
     };
     if kind == SyntaxKind::TokenSequence {
-        // Only the splices of the literal are nodes (decision 0021, §4).
+        // Only the splices and the marked paths of the literal are nodes
+        // (decision 0021, §4; decision 0035, §2).
         assert!(
-            children.iter().all(|&kind| kind == SyntaxKind::Splice),
+            children
+                .iter()
+                .all(|&kind| matches!(kind, SyntaxKind::Splice | SyntaxKind::MarkedPath)),
             "{text:?}"
         );
+    } else if kind == SyntaxKind::MarkedPath {
+        // A marked path's tokens only.
+        assert_eq!(children, [], "{text:?}");
     } else if kind == SyntaxKind::Splice {
         assert!(
             children.is_empty() || expression(children),

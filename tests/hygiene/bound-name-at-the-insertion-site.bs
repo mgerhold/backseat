@@ -1,0 +1,34 @@
+unsafe extern function putchar(c: I32) ~> I32;
+
+function helper() ~> I32 {
+    1
+}
+
+comptime {
+    inject(`{
+        function a() ~> I32 {
+            #putchar(65)
+        }
+
+        function b(x: #helper) ~> I32 {
+            0
+        }
+
+        function c() ~> I32 {
+            #field_count
+        }
+
+        function d() ~> Unit {
+            #inject(`{ }`)
+        }
+    }`);
+}
+
+function e() ~> Unit {
+    comptime read_env(`{ #helper }`);
+}
+
+function main() ~> I32 {
+    d();
+    0
+}

@@ -1,0 +1,16 @@
+class Point {
+    x: I32;
+    y: I32;
+}
+
+comptime {
+    inject(`{
+        function two() ~> #I32 {
+            comptime #field_count(#Point)
+        }
+    }`);
+}
+
+function main() ~> I32 {
+    two()
+}

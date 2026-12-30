@@ -244,7 +244,7 @@ fn attributes_of_injected_classes() {
     assert!(injected.diagnostics().is_empty());
     let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();
     let call = call_span(&mut sources);
-    let decls = lower_injected(&injected, &mut ast, Origin::Block(block), call).unwrap();
+    let decls = lower_injected(&injected, &mut ast, Origin::Block(block), call, &[]).unwrap();
     let [DeclId::Class(class_id)] = decls.as_slice() else {
         panic!("a class expected: {decls:?}");
     };
@@ -279,7 +279,7 @@ fn attributes_of_injected_members() {
     .unwrap();
     let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();
     let call = call_span(&mut sources);
-    let lowered = lower_members(&members, &mut ast, Origin::Block(block), call).unwrap();
+    let lowered = lower_members(&members, &mut ast, Origin::Block(block), call, &[]).unwrap();
     let [MemberId::Field(field_id)] = lowered.as_slice() else {
         panic!("a field expected: {lowered:?}");
     };

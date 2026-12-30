@@ -1,0 +1,11 @@
+function other() ~> I32 {
+    2
+}
+
+function emit() ~> TokenSequence {
+    `{ #other::value() }`
+}
+
+function main() ~> I32 {
+    0
+}

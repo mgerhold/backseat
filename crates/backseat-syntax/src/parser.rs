@@ -777,11 +777,12 @@ enum Item {
 }
 
 impl Item {
-    /// Whether a token of `kind` is this item. `anonymous_class` says
-    /// whether the token is a `class` followed by `{`, which starts a type
-    /// (decision 0020, §7).
-    fn accepts(self, kind: SyntaxKind, anonymous_class: bool) -> bool {
-        if self == Self::TypeName && anonymous_class {
+    /// Whether a token of `kind` is this item. `type_start` says whether
+    /// the token starts a type that is not a name (see
+    /// [`Parser::other_type_start`]): a `class` followed by `{` (decision
+    /// 0020, §7), a bound name or a marked path (decision 0035, §6, §8).
+    fn accepts(self, kind: SyntaxKind, type_start: bool) -> bool {
+        if self == Self::TypeName && type_start {
             return true;
         }
         let expected = match self {
@@ -798,12 +799,12 @@ impl Item {
     }
 
     /// Whether a token of `kind` is one of the items of `header` after this
-    /// one; `anonymous_class` as for [`Item::accepts`].
-    fn later_accepts(self, header: Header, kind: SyntaxKind, anonymous_class: bool) -> bool {
+    /// one; `type_start` as for [`Item::accepts`].
+    fn later_accepts(self, header: Header, kind: SyntaxKind, type_start: bool) -> bool {
         header
             .items()
             .iter()
-            .any(|item| *item > self && item.accepts(kind, anonymous_class))
+            .any(|item| *item > self && item.accepts(kind, type_start))
     }
 
     /// The description of the item in "expected …" messages.
@@ -2299,21 +2300,28 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             }
             if kind != SyntaxKind::Error {
                 let span = self.span(first.range());
-                let diagnostic = self.misplaced(Some(first), span).unwrap_or_else(|| {
-                    Diagnostic::error(format!(
-                        "expected a member, found {}",
-                        self.describe(Some(first))
-                    ))
-                    .with_code(codes::UNEXPECTED_TOKEN)
-                    .with_primary_label_message(span, "expected a member")
-                    .with_help(if self.blocks() {
-                        "a member is a field `name: Type;`, a `function` or a `comptime { … }` \
-                         block, optionally after attributes `[[…]]`"
-                    } else {
-                        "a member is a field `name: Type;` or a `function`, optionally after \
-                         attributes `[[…]]`"
-                    })
+                let bound = (kind == SyntaxKind::BoundName).then(|| {
+                    // A bound name where a field's name is declared
+                    // (decision 0035, §6).
+                    self.unexpected("a name", Some(first), first.range())
                 });
+                let diagnostic = bound
+                    .or_else(|| self.misplaced(Some(first), span))
+                    .unwrap_or_else(|| {
+                        Diagnostic::error(format!(
+                            "expected a member, found {}",
+                            self.describe(Some(first))
+                        ))
+                        .with_code(codes::UNEXPECTED_TOKEN)
+                        .with_primary_label_message(span, "expected a member")
+                        .with_help(if self.blocks() {
+                            "a member is a field `name: Type;`, a `function` or a `comptime { … }` \
+                             block, optionally after attributes `[[…]]`"
+                        } else {
+                            "a member is a field `name: Type;` or a `function`, optionally after \
+                             attributes `[[…]]`"
+                        })
+                    });
                 self.diagnostics.push(diagnostic);
             }
         }
@@ -2556,7 +2564,13 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
         {
             return;
         }
-        let mut diagnostic = self.unexpected(item.description(), found, token.range());
+        // A bound name where a parameter is declared (decision 0035, §6).
+        let expected = if item == ParamItem::Parameter && token.kind() == SyntaxKind::BoundName {
+            "a name"
+        } else {
+            item.description()
+        };
+        let mut diagnostic = self.unexpected(expected, found, token.range());
         if item == ParamItem::TypeName && token.kind() == SyntaxKind::UnitKw {
             // Decision 0013, §7: the type of `unit` is `Unit`.
             diagnostic = diagnostic.with_help(UNIT_TYPE_HELP);
@@ -2598,7 +2612,29 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
     /// `class` followed by `{`, or in the parse mode with splices a splice.
     fn at_type(&self) -> bool {
         self.peek_kind().map(|kind| self.item_kind(kind)) == Some(SyntaxKind::Ident)
-            || self.at_anonymous_class()
+            || self.other_type_start()
+    }
+
+    /// Whether the next tokens start a type that is not a name or a splice:
+    /// an anonymous class, a bound name in injected tokens (decision 0035,
+    /// §6) or, in the parse mode with splices, a marked path (§8).
+    fn other_type_start(&self) -> bool {
+        self.at_anonymous_class()
+            || self.peek_kind() == Some(SyntaxKind::BoundName)
+            || self.at_marked_path()
+    }
+
+    /// Whether the next tokens are, in the parse mode with splices, a
+    /// marked path: `#` directly followed by a name (decision 0035, §8).
+    fn at_marked_path(&self) -> bool {
+        self.splices
+            && self
+                .peek()
+                .is_some_and(|token| is_punct(self.lexed, token, MARKER))
+            && self
+                .next_index()
+                .and_then(|index| self.lexed.tokens().get(index + 1))
+                .is_some_and(|token| token.kind() == SyntaxKind::Ident)
     }
 
     /// Whether the next tokens are `class` followed by `{`, which starts an
@@ -2631,11 +2667,17 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             return;
         }
         let splice = self.peek_kind() == Some(SyntaxKind::SpliceOpen);
+        let marked = self.at_marked_path();
+        let after = if marked {
+            self.non_trivia().nth(2)
+        } else {
+            self.peek_second()
+        };
         let suffix = matches!(
-            self.peek_second().map(Token::kind),
+            after.map(Token::kind),
             Some(SyntaxKind::LParen | SyntaxKind::ColonColon)
         );
-        self.start_node(if suffix || splice {
+        self.start_node(if suffix || splice || marked {
             SyntaxKind::TypeExpr
         } else {
             SyntaxKind::TypeName
@@ -2644,6 +2686,11 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             // In the parse mode with splices; the expression stage parses
             // the splice as an atom of the type position.
             self.bump_splice();
+        } else if marked {
+            // In the parse mode with splices; the expression stage parses
+            // the `#` and the name as an atom of the type position.
+            self.bump();
+            self.bump();
         } else {
             self.bump();
         }
@@ -3034,7 +3081,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
                 return Expected::Stop;
             };
             let kind = self.item_kind(token.kind());
-            let anonymous_class = self.at_anonymous_class();
+            let anonymous_class = self.other_type_start();
             if item.accepts(kind, anonymous_class) {
                 return Expected::Found;
             }
@@ -3071,7 +3118,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             }
             self.start_node(SyntaxKind::ErrorNode);
             while let Some(next) = self.peek_kind().map(|kind| self.item_kind(kind)) {
-                let anonymous_class = self.at_anonymous_class();
+                let anonymous_class = self.other_type_start();
                 if self.at_sync()
                     || next == SyntaxKind::RBrace
                     || (self.header == Header::Extern && next == SyntaxKind::LBrace)
@@ -3187,7 +3234,15 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             return;
         }
         let range = self.label_range(found);
-        let mut diagnostic = self.unexpected(item.description(), found, range);
+        // A bound name where a name is declared (decision 0035, §6).
+        let expected = if matches!(item, Item::Name | Item::ClassName)
+            && found.is_some_and(|token| token.kind() == SyntaxKind::BoundName)
+        {
+            "a name"
+        } else {
+            item.description()
+        };
+        let mut diagnostic = self.unexpected(expected, found, range);
         let found = found.map(Token::kind);
         if item == Item::TypeName && found == Some(SyntaxKind::UnitKw) {
             // Decision 0013, §7: the type of `unit` is `Unit`.
@@ -3253,7 +3308,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
     fn describe(&self, token: Option<Token>) -> String {
         token.map_or_else(
             || "end of file".to_owned(),
-            |token| quote(self.lexed.token_text(token)),
+            |token| describe_token(token.kind(), self.lexed.token_text(token)),
         )
     }
 
@@ -3485,6 +3540,17 @@ pub(crate) fn quote(text: &str) -> String {
         format!("`` {text} ``")
     } else {
         format!("`{text}`")
+    }
+}
+
+/// Describes a token of `kind` with the text `text` in a message: the
+/// quoted text (see [`quote`]), and for a bound name (decision 0035, §7)
+/// ``the bound name `#f` ``, as syntax messages print it as written.
+pub(crate) fn describe_token(kind: SyntaxKind, text: &str) -> String {
+    if kind == SyntaxKind::BoundName {
+        format!("the bound name {}", quote(text))
+    } else {
+        quote(text)
     }
 }
 

@@ -1,0 +1,17 @@
+---
+source: crates/backseat-sema/tests/ide.rs
+expression: program.at_cursors()
+---
+at src/derive.bs:2:9: marked segment `shapes`
+symbol: module
+signature: module shapes
+name: shapes
+location: src/shapes.bs:1:1 ``
+
+at src/derive.bs:2:17: marked segment `Point`
+symbol: class
+signature: export class Point
+name: shapes::Point
+module: `shapes`
+location: src/shapes.bs:1:14 `Point`
+member: x: I32 (written) at src/shapes.bs:2:5

@@ -1,0 +1,29 @@
+class Point {
+    function make() ~> I32 {
+        1
+    }
+}
+
+function helper() ~> I32 {
+    2
+}
+
+comptime {
+    inject(`{ function #helper() ~> I32 { 3 } }`);
+}
+
+comptime {
+    inject(`{ function f(#helper: I32) ~> I32 { 3 } }`);
+}
+
+comptime {
+    inject(`{ import #helper; }`);
+}
+
+comptime {
+    inject(`{ function g() ~> I32 { Point::#helper() } }`);
+}
+
+function main() ~> I32 {
+    0
+}

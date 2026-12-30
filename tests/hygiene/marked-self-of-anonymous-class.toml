@@ -1,0 +1,12 @@
+# `#Self` in an anonymous class expression is `E0023` (not supported yet), labeled on the marked
+# path (decision 0035 §4, §16).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "binding `Self` of an anonymous class is not supported yet"
+line = 4
+column = 16

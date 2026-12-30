@@ -17,5 +17,5 @@ expression: analyzed.rendered()
    │            ───┬──  
    │               ╰──── in `make`, called here
    │ 
-   │ Help: the language has no unary minus yet
+   │ Help: splicing a negative value is not supported yet
 ───╯

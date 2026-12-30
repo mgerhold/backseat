@@ -610,7 +610,8 @@ fn check_renders_the_diagnostics_of_the_hook_fixtures() {
     // The rendered diagnostics of the examples of decision 0026 whose labels, notes and helps
     // the fixtures cannot pin: "A failed hook run" (`E0004`, a duplicate, with labels in
     // `src/shapes.bs` and `src/derive.bs`); "A name of the handler's module" (`E0005`, a name
-    // that is not declared, with the note, without and with the help); a cycle through a hook
+    // that is not declared, with the note and, for a non-exported and an exported `helper`, the
+    // help to bind it where the literal is written, decision 0035 §11); a cycle through a hook
     // run (`E0041`, a circular compile-time dependency between modules, with the hook unit in
     // the chain); "Future events only" rejected (`E0059`, no such static function, with the
     // label at 10:23, the note and the help); "Registrations in the wrong place and wrong
@@ -641,4 +642,54 @@ fn check_renders_the_diagnostics_of_the_hook_fixtures() {
         let error = assert_failure(&workspace.backseat(&["check", &file]));
         insta::assert_snapshot!(format!("check_{name}"), error);
     }
+}
+
+#[test]
+fn the_hygiene_example_dumps_the_bound_name_and_renders_the_help() {
+    // The example "A non-exported helper, and a shadowing name at the insertion site" of
+    // decision 0035: `dump tokens`, `dump cst` and `dump ast` show the marked path of the
+    // literal, and the injected call's callee is the bound name with its referent
+    // (`name #helper → derive::helper`, §7); the BIR calls `derive::helper` (`fn1`), not the
+    // `helper` of `main`.
+    let workspace = Workspace::with_files(&[]);
+    copy_directory(
+        &workspace,
+        "tests/hygiene",
+        "shadowing-name-at-insertion-site",
+    );
+    let project = "shadowing-name-at-insertion-site";
+    for stage in ["tokens", "cst", "ast"] {
+        let output = workspace.backseat(&["dump", stage, project]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        insta::assert_snapshot!(format!("dump_{stage}_hygiene"), stdout(&output));
+    }
+    let ast = stdout(&workspace.backseat(&["dump", "ast", project]));
+    assert!(
+        ast.contains("callee: expr9 name #helper → derive::helper @ file #1 103..110"),
+        "{ast}"
+    );
+    let bir = stdout(&workspace.backseat(&["dump", "bir", project]));
+    assert!(
+        bir.contains("function fn1 derive::helper() ~> I32 {"),
+        "{bir}"
+    );
+    let answer = bir
+        .split("function fn3 main::answer() ~> I32 {")
+        .nth(1)
+        .unwrap();
+    assert!(
+        answer
+            .trim_start()
+            .lines()
+            .take(4)
+            .any(|line| line.contains("call const fn1()")),
+        "{bir}"
+    );
+
+    // Its variant without the marker and without the `helper` of `main`: `E0005` (an undeclared
+    // name) with the note and the help to bind the name where the literal is written (§11).
+    let variant = "without-marker-unresolved";
+    copy_directory(&workspace, "tests/hygiene", variant);
+    let error = assert_failure(&workspace.backseat(&["check", variant]));
+    insta::assert_snapshot!(format!("check_{variant}"), error);
 }

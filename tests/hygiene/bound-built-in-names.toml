@@ -1,0 +1,9 @@
+# Built-in names can be bound (decision 0035 §4): the type `#I32` in a return type and the
+# intrinsic `#field_count` called at compile time with the class `#Point`. Built, run and
+# interpreted.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 2

@@ -1,0 +1,74 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: stdout(&output)
+---
+// module derive (src/derive.bs)
+file @ file #1 0..169
+  function: fn0 export @ 0..131
+    name: "emit_answer" @ 16..27
+    params: params0 @ 27..29
+    return type: type0 name "TokenSequence" @ 33..46
+    body: block0 @ 47..131
+      tail: expr0 tokens @ 53..129
+        token: Whitespace "\n        " @ 55..64
+        token: FunctionKw "function" @ 64..72
+        token: Whitespace " " @ 72..73
+        token: Ident "answer" @ 73..79
+        token: LParen "(" @ 79..80
+        token: RParen ")" @ 80..81
+        token: Whitespace " " @ 81..82
+        token: Arrow "~>" @ 82..84
+        token: Whitespace " " @ 84..85
+        token: Ident "I32" @ 85..88
+        token: Whitespace " " @ 88..89
+        token: LBrace "{" @ 89..90
+        token: Whitespace "\n            " @ 90..103
+        token: Punct "#" @ 103..104
+        token: Ident "helper" @ 104..110
+        token: LParen "(" @ 110..111
+        token: RParen ")" @ 111..112
+        token: Whitespace "\n        " @ 112..121
+        token: RBrace "}" @ 121..122
+        token: Whitespace "\n    " @ 122..127
+        marked: path "helper" @ 103..110
+  function: fn1 @ 133..168
+    name: "helper" @ 142..148
+    params: params1 @ 148..150
+    return type: type1 name "I32" @ 154..157
+    body: block1 @ 158..168
+      tail: expr1 int 26 @ 164..166
+
+// module main (src/main.bs)
+file @ file #2 0..146
+  import: import0 derive::emit_answer @ 0..27
+  function: fn2 @ 29..63
+    name: "helper" @ 38..44
+    params: params2 @ 44..46
+    return type: type2 name "I32" @ 50..53
+    body: block2 @ 54..63
+      tail: expr2 int 0 @ 60..61
+  comptime block: comptime0 main::comptime@7:1 @ 65..104 committed
+    body: block3 @ 74..104
+      statement: stmt0 expression @ 80..102
+        expression: expr6 call @ 80..101
+          callee: expr3 name "inject" @ 80..86
+          arguments: list @ 86..101
+            argument: expr5 call @ 87..100
+              callee: expr4 name "emit_answer" @ 87..98
+              arguments: list @ 98..100
+  function: fn4 @ file #1 64..122 injected by main::comptime@7:1 at 8:5
+    name: "answer" @ file #1 73..79
+    params: params4 @ file #1 79..81
+    return type: type4 name "I32" @ file #1 85..88
+    body: block5 @ file #1 89..122
+      tail: expr10 call @ file #1 103..112
+        callee: expr9 name #helper → derive::helper @ file #1 103..110
+        arguments: list @ file #1 110..112
+  function: fn3 @ 106..145
+    name: "main" @ 115..119
+    params: params3 @ 119..121
+    return type: type3 name "I32" @ 125..128
+    body: block4 @ 129..145
+      tail: expr8 call @ 135..143
+        callee: expr7 name "answer" @ 135..141
+        arguments: list @ 141..143

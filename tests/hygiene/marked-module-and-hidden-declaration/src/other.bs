@@ -1,0 +1,7 @@
+export function exposed() ~> I32 {
+    1
+}
+
+function hidden() ~> I32 {
+    2
+}

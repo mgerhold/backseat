@@ -1,0 +1,12 @@
+# `E0086` (a marker on something that cannot be bound) for a dependent path `#T::Make`: the
+# parameter on its left cannot be bound (decision 0035 §4).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0086"
+message = "the parameter `T` cannot be bound"
+line = 2
+column = 8

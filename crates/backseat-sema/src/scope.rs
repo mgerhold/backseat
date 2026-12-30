@@ -15,6 +15,7 @@ use backseat_ast::{
 use crate::builtins;
 use crate::database::{Database, Definition};
 use crate::evaluation::EvaluationSite;
+use crate::hygiene::Resolution;
 use crate::module::AllModules;
 use crate::qualified::{Candidate, Qualified};
 use crate::tracking::{Key, Record, Tracker};
@@ -673,6 +674,12 @@ pub(crate) struct BodyScopes {
     /// (decision 0025-modules-imports-and-the-scheduler, §7); a path that
     /// denotes a declaration is in `names` as well.
     qualified: HashMap<ExprId, Qualified>,
+    /// The resolution of each marked path of each token-sequence literal,
+    /// by the literal and the index of the marked path (decision
+    /// 0035-hygiene-bound-names, §3).
+    marked: HashMap<(ExprId, usize), Resolution>,
+    /// The keys that the resolution of each marked path read (§10).
+    marked_records: HashMap<(ExprId, usize), Record>,
 }
 
 /// The left side of a path (decision 0020-classes-and-type-values, §8): a
@@ -950,6 +957,33 @@ impl BodyScopes {
         }
     }
 
+    /// Resolves the marked paths `marked` of the literal `literal` in
+    /// `scope`, each with the dependency record of its resolution (decision
+    /// 0035-hygiene-bound-names, §3, §10).
+    fn resolve_marked(
+        &mut self,
+        db: &Database,
+        scope: &Scope<'_, '_>,
+        literal: ExprId,
+        marked: &[backseat_ast::MarkedPath],
+    ) {
+        for (index, path) in marked.iter().enumerate() {
+            let (resolution, record) = self.recording(db, || {
+                crate::hygiene::resolve(
+                    db,
+                    literal,
+                    path,
+                    &|name, at| scope.resolve(db, name, at),
+                    &|name, at| scope.candidate(db, name, at),
+                )
+            });
+            if let Some(record) = record {
+                self.marked_records.insert((literal, index), record);
+            }
+            self.marked.insert((literal, index), resolution);
+        }
+    }
+
     /// Resolves the names of the root expression `root` of `owner` in the
     /// context `context` with the names of `scope` in scope, and records the
     /// owner, the root and the context of it and its subexpressions. `start`
@@ -1056,13 +1090,13 @@ impl BodyScopes {
                             self.pending_functions.push(function);
                         }
                     }
-                    Some(
-                        Expr::Call { .. }
-                        | Expr::IntLiteral(_)
-                        | Expr::Unit
-                        | Expr::TokenSequence(_)
-                        | Expr::Error,
-                    )
+                    // The marked paths of a literal are resolved as the
+                    // same names written at the literal's position
+                    // (decision 0035-hygiene-bound-names, §3).
+                    Some(Expr::TokenSequence(tokens)) => {
+                        self.resolve_marked(db, scope, id, tokens.marked_paths());
+                    }
+                    Some(Expr::Call { .. } | Expr::IntLiteral(_) | Expr::Unit | Expr::Error)
                     | None => {}
                 }
             }
@@ -1203,6 +1237,22 @@ impl BodyScopes {
         }
     }
 
+    /// The resolution of the marked path with the index `index` of the
+    /// token-sequence literal `literal`, or `None` if the literal is not
+    /// part of a body or has no such marked path (decision
+    /// 0035-hygiene-bound-names, §3).
+    ///
+    /// The innermost computation reads the keys that the resolution read
+    /// (§10).
+    pub(crate) fn marked(&self, literal: ExprId, index: usize) -> Option<&Resolution> {
+        if let Some(tracker) = &self.tracker
+            && let Some(record) = self.marked_records.get(&(literal, index))
+        {
+            tracker.merge(record);
+        }
+        self.marked.get(&(literal, index))
+    }
+
     /// What the path `path` denotes if it is part of the module part of a
     /// module-qualified path (decision
     /// 0025-modules-imports-and-the-scheduler, §7), or `None` for any other
@@ -1340,6 +1390,11 @@ impl Scope<'_, '_> {
     /// bindings, then the parameters, then the namespace of the module of
     /// `at` and the built-in scope; `None` if nothing declares it.
     fn resolve(&self, db: &Database, name: &str, at: NodeId) -> Option<Definition> {
+        // A bound name of injected code denotes its referent, without a
+        // lookup (decision 0035-hygiene-bound-names, §6).
+        if let Some(definition) = crate::hygiene::bound_definition(db, at) {
+            return Some(definition);
+        }
         if name == SELF
             && let Some(class) = anonymous_self(db.program_now(), at)
         {

@@ -2273,6 +2273,18 @@ impl Database {
             .or_else(|| self.ast().modules().next())
     }
 
+    /// The referent of the marked path with the index `index` of the
+    /// token-sequence literal `literal`, as the check of its body resolved
+    /// it, or `None` if it has none: an error, or something that cannot be
+    /// bound (decision 0035-hygiene-bound-names, §3, §4, §6).
+    pub(crate) fn marked_referent(
+        &self,
+        literal: ExprId,
+        index: usize,
+    ) -> Option<backseat_ast::Referent> {
+        crate::hygiene::referent(&self.body_scopes().marked(literal, index)?.outcome)
+    }
+
     /// The module whose root the node `node` of the program as it stands is
     /// attached to, or else the module of the file of its span; `None` for
     /// a node of neither.
@@ -3063,6 +3075,13 @@ impl Database {
     ) -> Option<(Cow<'_, str>, Option<Definition>)> {
         match self.program_now().type_expr(type_expr)? {
             TypeExpr::Name(name) => {
+                // A bound name of injected code denotes its referent, without
+                // a lookup (decision 0035-hygiene-bound-names, §6).
+                if let Some(definition) = crate::hygiene::bound_definition(self, type_expr.into()) {
+                    let name = crate::hygiene::bound_name(self, type_expr.into())
+                        .map_or(Cow::Borrowed(name.as_str()), Cow::Owned);
+                    return Some((name, Some(definition)));
+                }
                 if self.body_scopes().is_member_type(type_expr) {
                     let definition = self.body_scopes().member_name(type_expr).cloned();
                     return self.unless_unresolved(type_expr, name, definition);

@@ -1,0 +1,25 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: error
+---
+[E0005] Error: cannot find `helper` in this file
+   ╭─[ without-marker-unresolved/src/derive.bs:4:13 ]
+   │
+ 4 │             helper()
+   │             ───┬──  
+   │                ╰──── not declared
+   │
+   ├─[ without-marker-unresolved/src/main.bs:3:1 ]
+   │
+ 3 │ comptime {
+   │ ────┬───  
+   │     ╰───── injected by this compile-time block
+ 4 │     inject(emit_answer());
+   │     ──────────┬──────────  
+   │               ╰──────────── injected here
+   │ 
+   │ Help: bind it where the literal is written: `#helper`
+   │ 
+   │ Note: these tokens come from module `derive`; injected code is resolved in module `main`, where it is inserted
+───╯
+Error: could not compile `without_marker_unresolved` due to 1 error

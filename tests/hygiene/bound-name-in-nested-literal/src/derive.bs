@@ -1,0 +1,7 @@
+export function emit_nested() ~> TokenSequence {
+    `{ function nested_tokens() ~> TokenSequence { `{ #helper() }` } }`
+}
+
+function helper() ~> I32 {
+    20
+}

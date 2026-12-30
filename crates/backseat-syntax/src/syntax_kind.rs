@@ -90,6 +90,13 @@ pub enum SyntaxKind {
     /// `!` or `#`, which are never combined. Whether it is a run is decided
     /// by its first character.
     Punct,
+    /// A bound name (decision 0035, §6): a name or path marked with `#` in a
+    /// token-sequence literal, resolved where the literal is written, as one
+    /// token of the sequence that the literal's evaluation creates. Its text
+    /// is the marked text without trivia, e.g. `#add_i32` or
+    /// `#shapes::Point`. The lexer never produces one; it only occurs in
+    /// tokens parsed with [`parse_with_origins`](crate::parse_with_origins).
+    BoundName,
     /// A maximal run of unexpected characters, a lone `\r` (not followed
     /// by `\n`) or a byte order mark at the start of the file.
     Error,
@@ -175,6 +182,12 @@ pub enum SyntaxKind {
     /// A splice inside a token-sequence literal (decision 0021, §4): `$(`,
     /// the expression and the matching `)`.
     Splice,
+    /// A marked path inside a token-sequence literal (decision 0035, §2):
+    /// `#` directly followed by a name, and `::` with further names, e.g.
+    /// `#add_i32` or `#shapes::Point`. In the parse mode with splices
+    /// ([`parse_with_splices`](crate::parse_with_splices)), it is the atom
+    /// `#` and a name, on which paths may follow.
+    MarkedPath,
     /// An import declaration (decision 0025, §6): an optional `export` (a
     /// re-export, not supported yet), `import`, the path's names and `::`
     /// tokens, and `;`.
@@ -262,6 +275,7 @@ impl SyntaxKind {
             Self::TokensClose => "TokensClose",
             Self::SpliceOpen => "SpliceOpen",
             Self::Punct => "Punct",
+            Self::BoundName => "BoundName",
             Self::Error => "Error",
             Self::SourceFile => "SourceFile",
             Self::Function => "Function",
@@ -290,6 +304,7 @@ impl SyntaxKind {
             Self::UnsafeBlock => "UnsafeBlock",
             Self::TokenSequence => "TokenSequence",
             Self::Splice => "Splice",
+            Self::MarkedPath => "MarkedPath",
             Self::ImportDecl => "ImportDecl",
             Self::ProjectFile => "ProjectFile",
             Self::ProjectDecl => "ProjectDecl",
@@ -302,7 +317,7 @@ impl SyntaxKind {
 }
 
 /// All kinds in declaration order, i.e. indexed by their raw value.
-const ALL: [SyntaxKind; 66] = [
+const ALL: [SyntaxKind; 68] = [
     SyntaxKind::Whitespace,
     SyntaxKind::LineComment,
     SyntaxKind::BlockComment,
@@ -334,6 +349,7 @@ const ALL: [SyntaxKind; 66] = [
     SyntaxKind::TokensClose,
     SyntaxKind::SpliceOpen,
     SyntaxKind::Punct,
+    SyntaxKind::BoundName,
     SyntaxKind::Error,
     SyntaxKind::SourceFile,
     SyntaxKind::Function,
@@ -362,6 +378,7 @@ const ALL: [SyntaxKind; 66] = [
     SyntaxKind::UnsafeBlock,
     SyntaxKind::TokenSequence,
     SyntaxKind::Splice,
+    SyntaxKind::MarkedPath,
     SyntaxKind::ImportDecl,
     SyntaxKind::ProjectFile,
     SyntaxKind::ProjectDecl,
@@ -400,7 +417,7 @@ mod tests {
         for kind in ALL {
             assert_eq!(SyntaxKind::from_raw(u16::from(kind)), Some(kind));
         }
-        assert_eq!(SyntaxKind::from_raw(66), None);
+        assert_eq!(SyntaxKind::from_raw(68), None);
         assert_eq!(SyntaxKind::from_raw(u16::MAX), None);
     }
 
@@ -437,6 +454,7 @@ mod tests {
                 SyntaxKind::UnsafeBlock,
                 SyntaxKind::TokenSequence,
                 SyntaxKind::Splice,
+                SyntaxKind::MarkedPath,
                 SyntaxKind::ImportDecl,
                 SyntaxKind::ProjectFile,
                 SyntaxKind::ProjectDecl,

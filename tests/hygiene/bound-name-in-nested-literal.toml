@@ -1,0 +1,9 @@
+# A marker in a nested literal belongs to the nested literal (decision 0035 §2, §15 point 5):
+# `derive` injects `nested_tokens`, whose literal `#helper()` is resolved where it is inserted,
+# in `main`, so `nested` calls the `helper` of `main`. Built, run and interpreted.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

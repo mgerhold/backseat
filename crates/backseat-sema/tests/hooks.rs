@@ -1295,7 +1295,12 @@ fn a_name_in_hook_injected_code_is_resolved_where_it_is_inserted() {
              `shapes`, where it is inserted"
         ]
     );
-    assert_eq!(diagnostic.help(), Vec::<String>::new());
+    // A marker at the literal's top level could bind the non-exported `helper` (decision 0035
+    // §11, §15 point 3).
+    assert_eq!(
+        diagnostic.help(),
+        ["bind it where the literal is written: `#helper`"]
+    );
     let labels: Vec<((String, u32, u32), String)> = diagnostic
         .secondary_labels()
         .iter()
@@ -1314,7 +1319,43 @@ fn a_name_in_hook_injected_code_is_resolved_where_it_is_inserted() {
     let [diagnostic] = projected.db.diagnostics().unwrap() else {
         panic!("one diagnostic expected:\n{}", projected.rendered());
     };
-    assert_eq!(diagnostic.help(), ["name it by its path: `derive::helper`"]);
+    assert_eq!(
+        diagnostic.help(),
+        ["bind it where the literal is written: `#helper`"]
+    );
+}
+
+#[test]
+fn a_name_that_the_literal_module_cannot_bind_gets_no_help() {
+    let projected = Projected::new(&[
+        ("main", "function main() ~> I32 {\n    0\n}\n"),
+        (
+            "derive",
+            "export function add_one(T: Type) ~> Unit {
+    inject(`{ function one() ~> I32 { helper() } }`);
+}
+",
+        ),
+        (
+            "shapes",
+            "import derive::add_one;
+
+init {
+    on_class_complete(add_one);
+}
+
+export class Point {
+    x: I32;
+}
+",
+        ),
+    ]);
+    let [diagnostic] = projected.db.diagnostics().unwrap() else {
+        panic!("one diagnostic expected:\n{}", projected.rendered());
+    };
+    assert_eq!(diagnostic.code().unwrap().as_str(), "E0005");
+    assert_eq!(diagnostic.notes().len(), 1, "{}", projected.rendered());
+    assert_eq!(diagnostic.help(), Vec::<String>::new());
 }
 
 #[test]

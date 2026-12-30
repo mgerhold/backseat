@@ -1,0 +1,7 @@
+function emit() ~> TokenSequence {
+    `{ #other #other::hidden() #other::exposed() #other::missing() }`
+}
+
+function main() ~> I32 {
+    0
+}

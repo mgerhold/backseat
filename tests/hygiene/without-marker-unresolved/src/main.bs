@@ -1,0 +1,9 @@
+import derive::emit_answer;
+
+comptime {
+    inject(emit_answer());
+}
+
+function main() ~> I32 {
+    answer()
+}

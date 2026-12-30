@@ -66,7 +66,8 @@
 //!   the token-sequence literal ([`Expr::TokenSequence`]), whose
 //!   [`TokenSequence`] keeps its tokens unparsed, each a [`Token`] with its
 //!   kind, text and span, and lists its splices `$(expression)`, each a
-//!   [`Splice`] with its expression, the path `left::name`
+//!   [`Splice`] with its expression, and its marked paths `#a::b`, each a
+//!   [`MarkedPath`] with its names (decision 0035, §2), the path `left::name`
 //!   ([`Expr::Path`], whose left side is a type position of its own) and
 //!   the anonymous class expression ([`Expr::Class`]);
 //! - error nodes ([`TypeExpr::Error`], [`Expr::Error`]) for parts of
@@ -441,6 +442,17 @@
 //! of the `inject` call (`comptime@5:1 at 6:5`). An injected class is
 //! lowered with its members; attaching it is the caller's.
 //!
+//! The injected tokens may hold **bound names** (decision 0035, §6), each a
+//! [`SyntaxKind::BoundName`](backseat_syntax::SyntaxKind::BoundName) token
+//! with the text `#helper`. The caller passes their [`Referent`]s in token
+//! order; a bound name where a name or type name refers to something
+//! becomes [`Expr::Name`] or [`TypeExpr::Name`] with the bound name's text,
+//! and its referent is recorded in a side table ([`Ast::referent`]), which
+//! never changes after the node is allocated. A bound name without a
+//! referent is lowered as an error node. A bound name as an attribute's
+//! path, `[[#add_fields]]`, gives the attribute the one-segment path
+//! `#add_fields` and records the referent for the [`Attribute`]'s node.
+//!
 //! [`lower_members`] lowers tokens injected into a class, as parsed by
 //! [`backseat_syntax::parse_members`] (decision 0021, §11): its fields and
 //! static functions, with the rules of a class's members, the provenance of
@@ -638,6 +650,11 @@
 //!   (outside a splice) stays tokens, and its splices are not splices of
 //!   the outer literal; a literal inside a splice is an expression with
 //!   its own splices.
+//! - **Marked paths:** each marked path `#a::b` of a literal becomes a
+//!   [`MarkedPath`] of the literal, in source order, with its names and the
+//!   span from `#` to the end of its last name (decision 0035, §2). Its
+//!   tokens stay tokens of the literal; the marked paths of a nested
+//!   literal are its own.
 //! - **Names and calls:** a name reference becomes [`Expr::Name`] and a
 //!   call [`Expr::Call`] with its callee and its [`ArgumentList`]: the
 //!   arguments in source order and the span from `(` to `)`.
@@ -731,7 +748,9 @@
 //! The attributes of a class, function, extern declaration or field are its
 //! first children, in written order, each the line `attribute: attr0
 //! derive::add_fields @ <start>..<end>` with its path, and `with
-//! arguments` after the path for an attribute with arguments.
+//! arguments` after the path for an attribute with arguments. A bound
+//! attribute path of injected code is printed with its referent,
+//! `attribute: attr0 #add_fields → add_fields @ <start>..<end>`.
 //!
 //! An exported declaration has the marker `export` after its ID, as in
 //! `function: fn0 export @ 0..36` and `extern function: extern0 export`,
@@ -747,7 +766,11 @@
 //! line `name: "seen" @ <start>..<end>`; an anonymous class expression is
 //! the line `class` with its class as the child `class`. The splices of a
 //! literal follow its tokens, each the line `splice @ <start>..<end>`
-//! without an ID, with its expression as the child `expression`.
+//! without an ID, with its expression as the child `expression`, and its
+//! marked paths follow its splices, each the line `marked: path "a::b" @
+//! <start>..<end>`. A bound name of injected code is printed with its
+//! referent ([`Ast::referent_name`]), `name #helper → derive::helper` for
+//! a name expression or a type position (decision 0035, §7).
 //!
 //! The line of an injected function, extern declaration, class or field
 //! ends with its origin ([`Ast::injection_note`]), e.g.
@@ -934,6 +957,7 @@ pub use int_value::{IntValue, ParseIntValueError};
 pub use lower::{lower, lower_injected, lower_members, lower_project};
 pub use node::{
     ArgumentList, Attribute, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field,
-    Function, Ident, Import, Init, Param, ParamList, Splice, Stmt, Token, TokenSequence, TypeExpr,
+    Function, Ident, Import, Init, MarkedPath, Param, ParamList, Referent, Splice, Stmt, Token,
+    TokenSequence, TypeExpr,
 };
 pub use provenance::{Origin, Provenance};

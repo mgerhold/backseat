@@ -1,0 +1,53 @@
+---
+source: crates/backseat-ide/tests/navigation.rs
+expression: session.at_cursors()
+---
+## src/derive.bs:6:9
+hover on `helper`:
+```backseat
+function helper() ~> I32
+```
+in module `derive`, [src/derive.bs:1:10](file:///ROOT/src/derive.bs#L1,10)
+definition: file:///ROOT/src/derive.bs:1:10 `helper`
+
+## src/derive.bs:6:21
+hover on `shapes`:
+```backseat
+module shapes
+```
+[src/shapes.bs](file:///ROOT/src/shapes.bs)
+definition: file:///ROOT/src/shapes.bs:1:1 ``
+
+## src/derive.bs:6:29
+hover on `Point`:
+```backseat
+export class Point
+```
+in module `shapes`, [src/shapes.bs:1:14](file:///ROOT/src/shapes.bs#L1,14)
+
+- `function make() ~> I32`, written
+definition: file:///ROOT/src/shapes.bs:1:14 `Point`
+
+## src/derive.bs:6:36
+hover on `make`:
+```backseat
+function make() ~> I32
+```
+static function of `shapes::Point`, in module `shapes`, [src/shapes.bs:2:14](file:///ROOT/src/shapes.bs#L2,14)
+definition: file:///ROOT/src/shapes.bs:2:14 `make`
+
+## src/derive.bs:6:46
+hover on `T`:
+```backseat
+T: Type
+```
+parameter of `derive::emit`, in module `derive`, [src/derive.bs:5:22](file:///ROOT/src/derive.bs#L5,22)
+definition: file:///ROOT/src/derive.bs:5:22 `T`
+
+## src/derive.bs:6:50
+hover: null
+definition: null
+
+## src/derive.bs:6:59
+hover: null
+definition: null

@@ -611,3 +611,53 @@ fn injecting_the_looked_up_static_function_discards_the_failed_value() {
         Ok(Ok(crate::Value::I32(1)))
     );
 }
+
+#[test]
+fn a_marked_name_is_a_lookup_of_its_body() {
+    // Decision 0035-hygiene-bound-names, §10: the marked path `#helper` is resolved when the
+    // body of `probe` is checked, so its slot is in the check's record. Before the block, it
+    // is not found (`E0005`, a name that is not found); the injection of `helper` discards
+    // the check, which then finds it.
+    let db = database(
+        "function main() ~> I32 { 0 }\n\
+         function probe() ~> TokenSequence { `{ #helper() }` }\n\
+         comptime {\n\
+         \x20   inject(`{ function helper() ~> I32 { 42 } }`);\n\
+         \x20   probe();\n\
+         }\n",
+    );
+    stop_before_first_block(&db);
+    let probe = function(&db, "probe");
+    let decl = DeclId::Function(probe);
+    let module = db.entry_module().unwrap();
+    let slot = Key::Name(module, "helper".into());
+    assert_eq!(db.own_check_diagnostics(probe).len(), 1);
+    assert!(db.construction_check(decl).unwrap().record().has(&slot));
+
+    db.program().unwrap();
+    let counters = db.tracker().counters();
+    assert_eq!(counters.invalidations(&slot), 1);
+    assert_eq!(counters.computations(Computed::Check(decl, None)), 2);
+    assert_eq!(counters.discards(Computed::Check(decl, None)), 1);
+    assert_eq!(*db.construction_check(decl).unwrap().value, []);
+    assert_eq!(db.diagnostics().unwrap(), []);
+}
+
+#[test]
+fn a_marked_name_is_not_discarded_by_an_unrelated_injection() {
+    let db = database(
+        "function main() ~> I32 { 0 }\n\
+         function helper() ~> I32 { 42 }\n\
+         function probe() ~> TokenSequence { `{ #helper() }` }\n\
+         comptime {\n\
+         \x20   probe();\n\
+         \x20   inject(`{ function unrelated() ~> I32 { 1 } }`);\n\
+         \x20   probe();\n\
+         }\n",
+    );
+    assert_eq!(db.diagnostics().unwrap(), []);
+    let decl = DeclId::Function(function(&db, "probe"));
+    let counters = db.tracker().counters();
+    assert_eq!(counters.computations(Computed::Check(decl, None)), 1);
+    assert_eq!(counters.discards(Computed::Check(decl, None)), 0);
+}

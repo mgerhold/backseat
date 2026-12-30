@@ -730,7 +730,10 @@ fn splicing_a_negative_value_is_e0057_at_evaluation_and_the_block_rolls_back() {
             ((5, 1), "evaluated at compile time here".to_owned()),
         ]
     );
-    assert_eq!(diagnostic.help(), ["the language has no unary minus yet"]);
+    assert_eq!(
+        diagnostic.help(),
+        ["splicing a negative value is not supported yet"]
+    );
     insta::assert_snapshot!(analyzed.rendered());
     // The block rolled back its first injection.
     let [outcome] = analyzed.db.block_outcomes().unwrap() else {

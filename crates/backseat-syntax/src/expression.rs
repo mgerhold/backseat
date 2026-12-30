@@ -13,8 +13,8 @@ use crate::delimiter::{GroupMatch, match_group};
 use crate::lexer::{Lexed, Token};
 use crate::operator::{OperatorEnvironment, OperatorForm};
 use crate::parser::{
-    Level, MARKER, NOT_IN_LITERAL_LABEL, Parse, Tokens, file_span, quote, raw, split_help,
-    structure, unexpected_marker_unlabeled, unexpected_splice_unlabeled,
+    Level, MARKER, NOT_IN_LITERAL_LABEL, Parse, Tokens, describe_token, file_span, quote, raw,
+    split_help, structure, unexpected_marker_unlabeled, unexpected_splice_unlabeled,
 };
 
 /// The maximum height of the CST of an expression, in nodes: an expression
@@ -604,8 +604,10 @@ impl GroupParser<'_> {
         }
     }
 
-    /// Parses an atom, an integer literal, a name, the unit literal or a
-    /// token-sequence literal, and in the parse mode with splices a splice,
+    /// Parses an atom, an integer literal, a name (also a bound name in
+    /// injected tokens, decision 0035, §6), the unit literal or a
+    /// token-sequence literal, and in the parse mode with splices a splice or
+    /// a marked path,
     /// and returns its position, the height of its tree and whether a `::`
     /// may follow it (only after a name or a splice, decision 0020, §8), or
     /// returns `None` without consuming anything if the next token is not
@@ -618,9 +620,21 @@ impl GroupParser<'_> {
             let height = self.splice(self.end);
             return Some((start, height, true));
         }
+        if self.at_marked_path() {
+            // In the parse mode with splices, a marked path is a unit where
+            // a name may stand (decision 0035, §8); the paths on it follow
+            // as suffixes.
+            self.add_trivia();
+            let start = self.builder.checkpoint();
+            self.builder.start_node(raw(SyntaxKind::MarkedPath));
+            self.add_raw();
+            self.add_raw();
+            self.builder.finish_node();
+            return Some((start, 1, true));
+        }
         let kind = if token == SyntaxKind::IntLiteral {
             SyntaxKind::Literal
-        } else if token == SyntaxKind::Ident {
+        } else if matches!(token, SyntaxKind::Ident | SyntaxKind::BoundName) {
             SyntaxKind::NameRef
         } else if token == SyntaxKind::UnitKw {
             SyntaxKind::UnitLiteral
@@ -640,6 +654,27 @@ impl GroupParser<'_> {
         };
         self.builder.finish_node();
         Some((start, height, kind == SyntaxKind::NameRef))
+    }
+
+    /// Whether the next tokens are, in the parse mode with splices, a marked
+    /// path: `#` directly followed by a name (decision 0035, §8).
+    fn at_marked_path(&self) -> bool {
+        if !self.splices {
+            return false;
+        }
+        let Some(index) = (self.position..self.end).find(|&index| {
+            self.tokens
+                .get(index)
+                .is_some_and(|token| !token.kind().is_trivia())
+        }) else {
+            return false;
+        };
+        self.tokens.get(index).is_some_and(is_marker)
+            && index + 1 < self.end
+            && self
+                .tokens
+                .get(index + 1)
+                .is_some_and(|token| token.kind() == SyntaxKind::Ident)
     }
 
     /// Parses an anonymous class expression, `class_expr = "class" ,
@@ -907,23 +942,135 @@ impl GroupParser<'_> {
         while self.position < contents_end {
             let kind = self.tokens.get(self.position).map(SyntaxToken::kind);
             if kind == Some(SyntaxKind::TokensOpen) {
+                // A nested literal is a unit: its splices and marked paths
+                // belong to it (decision 0021, §4; decision 0035, §2).
                 let nested = self
                     .delimiters
                     .literal(self.position)
                     .map_or(contents_end, |extent| extent.end.min(contents_end));
                 while self.position < nested {
-                    self.add_literal_token();
+                    self.add_raw();
                 }
             } else if splices && kind == Some(SyntaxKind::SpliceOpen) {
                 height = height.max(self.splice(contents_end));
+            } else if splices && self.tokens.get(self.position).is_some_and(is_marker) {
+                self.marked_path(contents_end);
             } else {
-                self.add_literal_token();
+                self.add_raw();
             }
         }
         while self.position < last {
             self.add_raw();
         }
         height
+    }
+
+    /// Parses the marked path whose `#` is the next token, in the contents
+    /// of a literal that end at the token index `stop` (decision 0035, §2):
+    /// `marked_path = "#" , IDENT , { "::" , IDENT } ;`, without trivia
+    /// between `#` and the first name, but with trivia allowed around each
+    /// `::`. It is a [`SyntaxKind::MarkedPath`] node of the literal.
+    ///
+    /// Anything else after `#` is reported, and `#` stays a token of the
+    /// literal: whitespace or a comment (`E0021`, labeled on the trivia), an
+    /// operator run (`E0023`, labeled on `#` and the run), and any other
+    /// token, also the end of the contents (`E0021`, labeled on that token,
+    /// or on `#` at the end).
+    fn marked_path(&mut self, stop: usize) {
+        let Some(marker) = self.tokens.get(self.position).cloned() else {
+            return;
+        };
+        // Only trivia before the end of the contents counts as the end.
+        let at_end = (self.position + 1..stop).all(|index| {
+            self.tokens
+                .get(index)
+                .is_none_or(|token| token.kind().is_trivia())
+        });
+        let next = self
+            .tokens
+            .get(self.position + 1)
+            .filter(|_| !at_end)
+            .cloned();
+        match next {
+            Some(name) if name.kind() == SyntaxKind::Ident => {
+                self.builder.start_node(raw(SyntaxKind::MarkedPath));
+                self.add_raw();
+                self.add_raw();
+                while let Some(last) = self.next_segment(stop) {
+                    while self.position <= last {
+                        self.add_raw();
+                    }
+                }
+                self.builder.finish_node();
+                return;
+            }
+            Some(trivia) if trivia.kind().is_trivia() => {
+                let what = if trivia.kind() == SyntaxKind::Whitespace {
+                    "whitespace"
+                } else {
+                    "comment"
+                };
+                self.error(
+                    Diagnostic::error(format!("unexpected {what} after `#`"))
+                        .with_code(codes::UNEXPECTED_TOKEN)
+                        .with_help("write the name directly after `#`"),
+                    trivia.text_range(),
+                    format!("no {what} allowed here"),
+                );
+            }
+            Some(run) if is_run(&run) => {
+                let range = TextRange::new(marker.text_range().start(), run.text_range().end());
+                self.error_with(
+                    not_supported_yet(Diagnostic::error(
+                        "binding an operator is not supported yet",
+                    )),
+                    range,
+                );
+            }
+            Some(found) => {
+                self.error(
+                    Diagnostic::error(format!(
+                        "expected a name after `#`, found {}",
+                        describe_token(found.kind(), found.text())
+                    ))
+                    .with_code(codes::UNEXPECTED_TOKEN),
+                    found.text_range(),
+                    "expected a name".to_owned(),
+                );
+            }
+            None => {
+                let found = self.tokens.get(stop).map_or_else(
+                    || "end of file".to_owned(),
+                    |token| describe_token(token.kind(), token.text()),
+                );
+                self.error(
+                    Diagnostic::error(format!("expected a name after `#`, found {found}"))
+                        .with_code(codes::UNEXPECTED_TOKEN),
+                    marker.text_range(),
+                    "expected a name after it".to_owned(),
+                );
+            }
+        }
+        self.add_raw();
+    }
+
+    /// The index of the last token of the next segment `:: IDENT` of a
+    /// marked path, with trivia around the `::`, if the tokens before the
+    /// token index `stop` from the current position continue the path.
+    fn next_segment(&self, stop: usize) -> Option<usize> {
+        let non_trivia = |from: usize| {
+            (from..stop).find(|&index| {
+                self.tokens
+                    .get(index)
+                    .is_some_and(|token| !token.kind().is_trivia())
+            })
+        };
+        let separator = non_trivia(self.position)?;
+        if self.tokens.get(separator)?.kind() != SyntaxKind::ColonColon {
+            return None;
+        }
+        let name = non_trivia(separator + 1)?;
+        (self.tokens.get(name)?.kind() == SyntaxKind::Ident).then_some(name)
     }
 
     /// Parses the splice whose `$(` is the next token, in the contents of a
@@ -1037,24 +1184,6 @@ impl GroupParser<'_> {
             index += 1;
         }
         None
-    }
-
-    /// Adds the token at the current position, a token of the contents of
-    /// a token-sequence literal, to the open node like
-    /// [`add_raw`](Self::add_raw). A hygiene marker `#` there is reported
-    /// as not supported yet (`E0023`, decision 0035, §13): bound names
-    /// follow with task 6 of decision 0031, §20.
-    fn add_literal_token(&mut self) {
-        if let Some(token) = self.tokens.get(self.position)
-            && is_marker(token)
-        {
-            let range = token.text_range();
-            self.error_with(
-                not_supported_yet(Diagnostic::error("bound names are not supported yet")),
-                range,
-            );
-        }
-        self.add_raw();
     }
 
     /// Adds the token at the current position, trivia or not, to the open
@@ -1633,6 +1762,7 @@ const fn starts_expression(kind: SyntaxKind) -> bool {
         kind,
         SyntaxKind::IntLiteral
             | SyntaxKind::Ident
+            | SyntaxKind::BoundName
             | SyntaxKind::UnitKw
             | SyntaxKind::TokensOpen
             | SyntaxKind::ComptimeKw
@@ -1674,7 +1804,7 @@ fn unexpected_token(token: &SyntaxToken, expected: &str) -> (Diagnostic, String)
     (
         Diagnostic::error(format!(
             "expected {expected}, found {}",
-            quote(token.text())
+            describe_token(token.kind(), token.text())
         ))
         .with_code(codes::UNEXPECTED_TOKEN),
         format!("expected {expected}"),
@@ -1699,6 +1829,17 @@ fn misplaced(token: &SyntaxToken) -> Option<(Diagnostic, String)> {
 /// Whether `token` is the hygiene marker `#` (decision 0035, §1).
 fn is_marker(token: &SyntaxToken) -> bool {
     token.kind() == SyntaxKind::Punct && token.text() == MARKER
+}
+
+/// Whether `token` is an operator run (decision 0032, §1): a `Punct` whose
+/// first character is a run character.
+fn is_run(token: &SyntaxToken) -> bool {
+    token.kind() == SyntaxKind::Punct
+        && token
+            .text()
+            .chars()
+            .next()
+            .is_some_and(crate::lexer::is_run_character)
 }
 
 /// The diagnostic and its label text for the `Punct` token `token` in an

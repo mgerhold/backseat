@@ -423,13 +423,33 @@ impl Parser<'_, '_> {
         list: &mut AttributeList,
     ) -> Result<(bool, Option<TextRange>), ()> {
         let mut path = String::new();
-        loop {
+        // A bound name of generated code is a whole path (decision 0035,
+        // §6): what follows it is the rest of the attribute.
+        let bound = self
+            .peek()
+            .filter(|token| token.kind() == SyntaxKind::BoundName);
+        if let Some(bound) = bound {
+            path.push_str(self.lexed.token_text(bound));
+            self.bump();
+        }
+        // In the formatter's mode, a marked path `#a::b` stands where the
+        // bound name will (decision 0035, §8).
+        let marked = bound.is_none() && self.at_marked_path();
+        if marked {
+            self.start_node(SyntaxKind::MarkedPath);
+            path.push('#');
+            self.bump();
+        }
+        while bound.is_none() {
             let found = self.peek();
             let segment = found
                 .filter(|token| token.kind() == SyntaxKind::Ident)
                 .map(|token| self.lexed.token_text(token))
                 .filter(|text| *text != "Self");
             let Some(segment) = segment else {
+                if marked {
+                    self.finish_node();
+                }
                 self.attribute_error(list, "an attribute path", found, None);
                 return Err(());
             };
@@ -440,6 +460,9 @@ impl Parser<'_, '_> {
             }
             path.push_str("::");
             self.bump();
+        }
+        if marked {
+            self.finish_node();
         }
         let intrinsic = path.split("::").next() == Some(INTRINSIC);
         let arguments = if self.peek_kind() == Some(SyntaxKind::LParen) {

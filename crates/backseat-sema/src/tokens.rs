@@ -46,7 +46,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use backseat_ast::{Ast, Expr, ExprId, Stmt};
+use backseat_ast::{Ast, Expr, ExprId, Referent, Stmt};
 use backseat_base::{Span, TextRange, TextSize};
 use backseat_interpreter::{SpliceLiteral, TokenSequenceHandle};
 use backseat_syntax::{SyntaxKind, TokenOrigin};
@@ -198,7 +198,8 @@ impl TokenSequences {
 }
 
 /// A token of a token sequence: its kind, its text and its origin (decision
-/// 0021-reflection, §7, §8).
+/// 0021-reflection, §7, §8), and for a bound name its referent (decision
+/// 0035-hygiene-bound-names, §6).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SequenceToken {
     /// The kind of the token, as the lexer produced it or the splice
@@ -208,6 +209,8 @@ pub struct SequenceToken {
     text: Rc<str>,
     /// Where the token comes from.
     origin: TokenOrigin,
+    /// What a bound name refers to; `None` for every other token.
+    referent: Option<Referent>,
 }
 
 impl SequenceToken {
@@ -218,7 +221,32 @@ impl SequenceToken {
             kind,
             text: text.into(),
             origin,
+            referent: None,
         }
+    }
+
+    /// A bound name ([`SyntaxKind::BoundName`]) with the marked text `text`,
+    /// the origin `origin` (the span of its marked path) and the referent
+    /// `referent`, if its marked path was resolved (decision
+    /// 0035-hygiene-bound-names, §6).
+    pub(crate) fn bound(
+        text: impl Into<Rc<str>>,
+        origin: TokenOrigin,
+        referent: Option<Referent>,
+    ) -> Self {
+        Self {
+            kind: SyntaxKind::BoundName,
+            text: text.into(),
+            origin,
+            referent,
+        }
+    }
+
+    /// What the token refers to if it is a bound name whose marked path was
+    /// resolved (decision 0035-hygiene-bound-names, §6).
+    #[must_use]
+    pub const fn referent(&self) -> Option<&Referent> {
+        self.referent.as_ref()
     }
 
     /// The kind of the token.
@@ -270,19 +298,14 @@ impl Sequence {
             return None;
         };
         let span = node_span(db, literal.into());
-        let tokens = tokens
-            .tokens()
-            .iter()
-            .map(|token| {
-                SequenceToken::new(
-                    token.kind(),
-                    token.text(),
-                    TokenOrigin::written(token.span(), span.unwrap_or_else(|| token.span())),
-                )
-            })
-            .collect();
+        let mut written = Written::new(db, literal, tokens);
+        let mut sequence = Vec::new();
+        while let Some(token) = written.next_token() {
+            let literal_span = span.unwrap_or_else(|| token.span());
+            sequence.push(written.sequence_token(token, literal_span));
+        }
         Some(Self {
-            tokens,
+            tokens: sequence.into(),
             end: span.map(closer_span),
         })
     }
@@ -294,6 +317,93 @@ impl Sequence {
             .iter()
             .map(|token| token.taken_over(splice, literal))
             .collect()
+    }
+}
+
+/// The tokens of a literal as written, in order, with each marked path of
+/// the literal taken as one bound name (decision 0035-hygiene-bound-names,
+/// §6).
+pub(crate) struct Written<'ast> {
+    /// The database, which knows the referents of the marked paths.
+    db: &'ast Database,
+    /// The literal.
+    literal: ExprId,
+    /// The tokens that remain.
+    tokens: std::slice::Iter<'ast, backseat_ast::Token>,
+    /// The marked paths that remain, with their indices.
+    marked:
+        std::iter::Peekable<std::iter::Enumerate<std::slice::Iter<'ast, backseat_ast::MarkedPath>>>,
+    /// The marked path whose first token [`next_token`](Self::next_token)
+    /// returned last, if it did.
+    current: Option<(usize, &'ast backseat_ast::MarkedPath)>,
+}
+
+impl<'ast> Written<'ast> {
+    /// The tokens of the literal `literal` with the contents `contents`.
+    pub(crate) fn new(
+        db: &'ast Database,
+        literal: ExprId,
+        contents: &'ast backseat_ast::TokenSequence,
+    ) -> Self {
+        Self {
+            db,
+            literal,
+            tokens: contents.tokens().iter(),
+            marked: contents.marked_paths().iter().enumerate().peekable(),
+            current: None,
+        }
+    }
+
+    /// The next token of the literal. A marked path is returned as its first
+    /// token, `#`, and the rest of its tokens are skipped; then
+    /// [`sequence_token`](Self::sequence_token) makes it the bound name.
+    pub(crate) fn next_token(&mut self) -> Option<&'ast backseat_ast::Token> {
+        let token = self.tokens.next()?;
+        self.current = None;
+        let starts = self.marked.peek().and_then(|(_, marked)| {
+            let span = marked.provenance().span()?;
+            (span.file() == token.span().file()
+                && span.range().start() == token.span().range().start())
+            .then_some(span)
+        });
+        if let Some(span) = starts {
+            self.current = self.marked.next();
+            while self
+                .tokens
+                .as_slice()
+                .first()
+                .is_some_and(|next| next.span().range().end() <= span.range().end())
+            {
+                self.tokens.next();
+            }
+        }
+        Some(token)
+    }
+
+    /// The token of the sequence for `token`, the last token that
+    /// [`next_token`](Self::next_token) returned, written in the literal at
+    /// `literal_span`: the bound name if `token` starts a marked path,
+    /// otherwise the token itself.
+    pub(crate) fn sequence_token(
+        &self,
+        token: &backseat_ast::Token,
+        literal_span: Span,
+    ) -> SequenceToken {
+        match self.current {
+            Some((index, marked)) => {
+                let span = marked.provenance().span().unwrap_or_else(|| token.span());
+                SequenceToken::bound(
+                    marked.bound_text(),
+                    TokenOrigin::written(span, literal_span),
+                    self.db.marked_referent(self.literal, index),
+                )
+            }
+            None => SequenceToken::new(
+                token.kind(),
+                token.text(),
+                TokenOrigin::written(token.span(), literal_span),
+            ),
+        }
     }
 }
 

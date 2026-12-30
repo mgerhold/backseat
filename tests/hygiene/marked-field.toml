@@ -1,0 +1,20 @@
+# A field cannot be named by a marker: `#x` is `E0005` (an undeclared name) with the note on
+# fields, `#Point::x` is `E0059` (no such static function) with its note, as for the same names
+# written at the literal's position (decision 0035 §3).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `x` in this file"
+line = 5
+column = 12
+
+[[diagnostics]]
+severity = "error"
+code = "E0059"
+message = "no static function `x` in class `Point`"
+line = 5
+column = 23

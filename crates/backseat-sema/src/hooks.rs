@@ -905,9 +905,11 @@ fn mismatch(db: &Database, argument: ExprId, handler: FunctionId) -> Option<Diag
 /// `E0006` at `label` in code that the run `run` injected from a literal of
 /// another module than the one it inserts into: ``these tokens come from
 /// module `derive`; injected code is resolved in module `shapes`, where it
-/// is inserted``, and, if the literal's module has a written exported
-/// declaration of the name, the help ``name it by its path:
-/// `derive::helper` `` in place of the import help.
+/// is inserted``, and, if a marker at the literal's top level could bind
+/// the name (a declaration of the literal's module, exported or not, an
+/// import or a built-in name), the help ``bind it where the literal is
+/// written: `#helper` `` in place of the import help (decision
+/// 0035-hygiene-bound-names, §11).
 pub(crate) fn with_tokens_note(
     db: &Database,
     diagnostic: Diagnostic,
@@ -937,9 +939,9 @@ pub(crate) fn with_tokens_note(
         path(inserted)
     );
     let name = db.source_text_of(label).unwrap_or_default().to_owned();
-    let input = db.ast();
-    let exported = crate::imports::written_decl(input, source, &name)
-        .is_some_and(|decl| crate::imports::is_exported(input, decl));
+    // A marker at the literal's top level could bind the name (decision
+    // 0035-hygiene-bound-names, §11, §15 point 3).
+    let bindable = crate::scope::module_candidate(db, Some(source), &name).is_some();
     let mut rebuilt = Diagnostic::new(diagnostic.severity(), diagnostic.message());
     if let Some(code) = diagnostic.code() {
         rebuilt = rebuilt.with_code(code.clone());
@@ -962,8 +964,8 @@ pub(crate) fn with_tokens_note(
             rebuilt = rebuilt.with_help(help.clone());
         }
     }
-    if exported {
-        rebuilt = rebuilt.with_help(format!("name it by its path: `{}::{name}`", path(source)));
+    if bindable {
+        rebuilt = rebuilt.with_help(format!("bind it where the literal is written: `#{name}`"));
     }
     rebuilt
 }

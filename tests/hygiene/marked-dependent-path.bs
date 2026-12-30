@@ -1,0 +1,7 @@
+function emit(T: Type) ~> TokenSequence {
+    `{ #T::Make() }`
+}
+
+function main() ~> I32 {
+    0
+}

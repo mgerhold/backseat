@@ -1,0 +1,43 @@
+# The checks at the insertion site apply to a bound token, labeled at its origin in the literal
+# (decision 0035 §6, §16): `E0051` (an extern call outside an unsafe context) for `#putchar`;
+# `E0007` (not a type) for a function in a type position; `E0008` (an intrinsic that is not
+# called); `E0048` (a compile-time-only operation reachable at runtime) for `#inject`; and
+# `E0047` (not a single identifier) for `read_env` with a bound token.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0051"
+message = "call of the unsafe function `putchar` requires an `unsafe` block"
+line = 10
+column = 13
+
+[[diagnostics]]
+severity = "error"
+code = "E0007"
+message = "expected a type, found function `helper`"
+line = 13
+column = 23
+
+[[diagnostics]]
+severity = "error"
+code = "E0008"
+message = "intrinsic `field_count` is not a value"
+line = 18
+column = 13
+
+[[diagnostics]]
+severity = "error"
+code = "E0048"
+message = "`inject` can only be called at compile time"
+line = 22
+column = 13
+
+[[diagnostics]]
+severity = "error"
+code = "E0047"
+message = "the argument of `read_env` is not a single identifier"
+line = 28
+column = 14

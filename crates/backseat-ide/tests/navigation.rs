@@ -269,6 +269,27 @@ fn a_value_known_per_call_is_hovered_as_such_and_the_name_after_a_dependent_path
 }
 
 #[test]
+fn the_names_of_marked_paths_are_hovered_and_lead_to_their_definitions() {
+    // Decision 0035-hygiene-bound-names, §9: each name of a marked path answers for what it
+    // names, also in a path that cannot be bound (`E0086`, a marker on something that cannot
+    // be bound); a plain name in the literal and an undeclared marked name answer nothing.
+    let mut session = Session::project(&[
+        (
+            "derive.bs",
+            "function helper() ~> I32 {\n    26\n}\n\n\
+             export function emit(T: Type) ~> TokenSequence {\n    \
+             `{ #⌖helper() + #⌖shapes::⌖Point::⌖make() + #⌖T + ⌖plain + #⌖helpr }`\n}\n",
+        ),
+        (
+            "shapes.bs",
+            "export class Point {\n    function make() ~> I32 { 1 }\n}\n",
+        ),
+        ("main.bs", "function main() ~> I32 {\n    0\n}\n"),
+    ]);
+    insta::assert_snapshot!(session.at_cursors());
+}
+
+#[test]
 fn a_module_without_a_file_has_no_location() {
     let mut session = Session::project(&[
         ("a/b.bs", "export function f() ~> I32 { 1 }\n"),
