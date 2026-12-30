@@ -188,6 +188,7 @@
 
 mod class;
 mod function;
+mod grammar;
 mod imports;
 mod input;
 mod literal;

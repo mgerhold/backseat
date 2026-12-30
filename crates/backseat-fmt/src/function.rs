@@ -161,6 +161,10 @@ struct Unit {
 
 /// Writes the declaration or member `declaration`.
 pub(crate) fn write_declaration(writer: &mut Writer<'_, '_>, declaration: &Declaration) {
+    if crate::grammar::handles(declaration) {
+        crate::grammar::write(writer, declaration);
+        return;
+    }
     let layout = FunctionLayout::new(writer.input(), declaration, writer.depth());
     layout.write(writer);
 }
