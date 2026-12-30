@@ -2178,6 +2178,37 @@ impl Database {
         self.markers().marker(Printed::Type(handle))
     }
 
+    /// The name of the built-in type `name` of `core` for a diagnostic
+    /// (decision 0033-core-library-and-prelude, §9): its plain name if no
+    /// module of the program shadows it, else the marker that a diagnostic
+    /// about a module that shadows it prints as `core::I32` (see
+    /// [`Printed::Builtin`]).
+    pub(crate) fn builtin_marker(&self, name: &'static str) -> String {
+        let ast = self.program_now();
+        if ast.modules().all(|module| self.prints_plain(module, name)) {
+            name.to_owned()
+        } else {
+            self.markers().marker(Printed::Builtin(name))
+        }
+    }
+
+    /// Whether a diagnostic about the module `module` names the built-in
+    /// type `name` of `core` by its plain name (decision
+    /// 0033-core-library-and-prelude, §9): in `core` itself, and where the
+    /// module reaches it through the prelude, neither declaring nor
+    /// importing the name.
+    pub(crate) fn prints_plain(&self, module: ModuleId, name: &str) -> bool {
+        if crate::library::core_module(self.program_now()) == Some(module) {
+            return true;
+        }
+        self.imports().name(module, name).is_none()
+            && self.scope().declaration(module, name).is_none()
+            && matches!(
+                self.prelude_now(module, name),
+                Some(Definition::BuiltinType(_))
+            )
+    }
+
     /// The name of the declaration `decl` for a diagnostic: in a project the
     /// marker of its name, which a diagnostic about another module prints as
     /// its path (see [`crate::instance`]); in a single file its plain name.
@@ -3276,10 +3307,10 @@ pub(crate) fn type_name(db: &Database, ty: &Type) -> Option<String> {
     let ast = db.program_now();
     match ty {
         Type::Anonymous(handle) => Some(db.type_marker(*handle)),
-        Type::I32 => Some("I32".to_owned()),
-        Type::Unit => Some("Unit".to_owned()),
-        Type::TokenSequence => Some("TokenSequence".to_owned()),
-        Type::Type => Some("Type".to_owned()),
+        Type::I32 => Some(db.builtin_marker("I32")),
+        Type::Unit => Some(db.builtin_marker("Unit")),
+        Type::TokenSequence => Some(db.builtin_marker("TokenSequence")),
+        Type::Type => Some(db.builtin_marker("Type")),
         Type::Class(class) => {
             ast.decl_name(DeclId::Class(*class))?;
             db.decl_marker(DeclId::Class(*class))

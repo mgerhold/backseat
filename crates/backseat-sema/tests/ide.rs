@@ -43,10 +43,14 @@ impl Program {
         let file = sources.add("hover.bs", text.as_str()).unwrap();
         let parse = backseat_syntax::parse(file, &text).unwrap();
         assert_eq!(parse.diagnostics().as_slice(), [], "{text}");
-        let db = Database::new(
-            text.as_str(),
-            backseat_ast::lower(&parse).unwrap(),
-            parse.diagnostics().clone(),
+        let core = backseat_library::add_core(&mut sources).unwrap();
+        let db = Database::from_project(
+            Project::single_file(
+                text.as_str(),
+                backseat_ast::lower(&parse).unwrap(),
+                parse.diagnostics().clone(),
+            )
+            .with_core_file(core),
         );
         let cursors = offsets.into_iter().map(|offset| (file, offset)).collect();
         Self {
@@ -85,9 +89,10 @@ impl Program {
                 parse.diagnostics().clone(),
             ));
         }
+        let core = backseat_library::add_core(&mut sources).unwrap();
         Self {
             sources,
-            db: Database::from_project(project),
+            db: Database::from_project(project.with_core_file(core)),
             cursors,
         }
     }

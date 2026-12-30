@@ -11,10 +11,11 @@ use std::sync::Arc;
 use backseat_base::{FileId, SourceMap, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_project::{LoadError, LoadedProject, Overlay, PROJECT_FILE_NAME, ProjectDirectory};
-use backseat_sema::{CancellationFlag, Database, ExecutionPolicy, Frontend};
+use backseat_sema::{CancellationFlag, Database, ExecutionPolicy, Frontend, Project};
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 
 use crate::document::{DocumentId, DocumentVersion};
+use crate::library::core_file;
 use crate::navigate::{self, Files, Hover, Location};
 use crate::project::{Membership, ProjectId};
 use crate::publish::{AnalyzedFile, FileKey, FileName, Publication, place, text_of};
@@ -499,6 +500,12 @@ fn analyzed_files(
         .modules()
         .iter()
         .map(|module| (module.file(), directory.join(module.file_path())));
+    // The embedded `core` library is the last file of the source map (decision
+    // 0033-core-library-and-prelude, §13).
+    let core = sources
+        .iter()
+        .find(|(_, file)| file.name() == backseat_library::CORE_SOURCE_NAME)
+        .map(|(id, _)| core_file(id));
     std::iter::once(project_file)
         .chain(modules)
         .map(|(id, path)| {
@@ -519,6 +526,7 @@ fn analyzed_files(
                 },
             )
         })
+        .chain(core)
         .collect()
 }
 
@@ -588,9 +596,14 @@ fn analyze_single_file(document: &OpenFile, flag: &CancellationFlag, hooks: &Hoo
     let loaded = sources
         .add(display.as_str(), &*document.text)
         .map_err(LoadError::from)
-        .and_then(|id| Ok((id, backseat_syntax::parse(id, &document.text)?)))
-        .and_then(|(id, parse)| Ok((id, backseat_ast::lower(&parse)?, parse)));
-    let (id, ast, parse) = match loaded {
+        .and_then(|id| {
+            // The embedded `core` library follows the file (decision
+            // 0033-core-library-and-prelude, §13).
+            let core = backseat_library::add_core(&mut sources)?;
+            Ok((id, core, backseat_syntax::parse(id, &document.text)?))
+        })
+        .and_then(|(id, core, parse)| Ok((id, core, backseat_ast::lower(&parse)?, parse)));
+    let (id, core, ast, parse) = match loaded {
         Ok(loaded) => loaded,
         Err(error) => {
             return load_failure(
@@ -607,21 +620,26 @@ fn analyze_single_file(document: &OpenFile, flag: &CancellationFlag, hooks: &Hoo
         return Outcome::Canceled;
     }
     hooks.reach(PausePoint::BeforeAnalysis);
-    let mut database = Database::new(&*document.text, ast, parse.diagnostics().clone());
+    let project = Project::single_file(&*document.text, ast, parse.diagnostics().clone())
+        .with_core_file(core);
+    let mut database = Database::from_project(project);
     configure(&mut database, flag, hooks);
     let Ok(diagnostics) = database.diagnostics() else {
         return Outcome::Canceled;
     };
-    let files = [(
-        id,
-        AnalyzedFile {
-            name: file,
-            version: Some(document.version),
-            text: Arc::clone(&document.text),
-            display,
-            own: true,
-        },
-    )];
+    let files = [
+        (
+            id,
+            AnalyzedFile {
+                name: file,
+                version: Some(document.version),
+                text: Arc::clone(&document.text),
+                display,
+                own: true,
+            },
+        ),
+        core_file(core),
+    ];
     let publications = place(&files, id, diagnostics);
     Outcome::Completed {
         publications,

@@ -23,10 +23,13 @@ definition: file:///ROOT/hover.bs:2:5 `x`
 ## hover.bs:6:5
 hover on `inject`:
 ```backseat
-function inject(tokens: TokenSequence) ~> Unit
+export function inject(tokens: TokenSequence) ~> Unit
 ```
-built in
-definition: null
+in module `core`, [<core>/core.bs:30:17](backseat-core:/core.bs#L30,17)
+
+Injects the declarations of `tokens` at the position of the running compile-time block or
+hook. Compile-time only.
+definition: backseat-core:/core.bs:30:17 `inject`
 
 ## hover.bs:6:24
 hover: null

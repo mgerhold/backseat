@@ -19,7 +19,7 @@ use backseat_ir::Program;
 use backseat_project::{Input, LoadedModule, LoadedProject, ProjectDirectory, ProjectFiles};
 use backseat_sema::{
     CheckedBir, Database, Environment, EvaluationErrorKind, ExecutionPolicy, InterpretError,
-    Refusal, Value,
+    Project, Refusal, Value,
 };
 use backseat_syntax::Parse;
 
@@ -168,7 +168,8 @@ impl Compilation {
     /// of a project passed directly is compiled alone, and its imports are `E0065`.
     ///
     /// The file is added to a new source map under its path as given (lossily converted to
-    /// UTF-8), which is the name that rendered diagnostics show.
+    /// UTF-8), which is the name that rendered diagnostics show; the embedded `core` library
+    /// follows it as `<core>/core.bs` (decision 0033-core-library-and-prelude, §13).
     ///
     /// # Errors
     ///
@@ -193,9 +194,14 @@ impl Compilation {
         })?;
         let mut sources = SourceMap::new();
         let file = sources.add(path.display().to_string(), text.as_str())?;
+        // The embedded `core` library follows the file (decision 0033-core-library-and-prelude,
+        // §13), so its diagnostics and locations render as `<core>/core.bs`.
+        let core = backseat_library::add_core(&mut sources)?;
         let parse = backseat_syntax::parse(file, &text).map_err(InternalError::from)?;
         let ast = backseat_ast::lower(&parse).map_err(InternalError::from)?;
-        let mut database = Database::new(text, ast, parse.diagnostics().clone());
+        let project =
+            Project::single_file(text, ast, parse.diagnostics().clone()).with_core_file(core);
+        let mut database = Database::from_project(project);
         database.set_environment(Rc::new(ProcessEnvironment));
         Ok(Self {
             path,

@@ -401,6 +401,17 @@ pub(crate) fn declaration_of(ast: &Ast, definition: &Definition) -> Option<DeclI
         .find(|&decl| intrinsic_definition(ast, core, decl).as_ref() == Some(definition))
 }
 
+/// The span of the name of the declaration of the intrinsic function
+/// `intrinsic` in `core`, for the label ``intrinsic declared here``.
+pub(crate) fn intrinsic_name_span(db: &Database, intrinsic: Intrinsic) -> Option<Span> {
+    match declaration_of(db.program_now(), &Definition::Intrinsic(intrinsic))? {
+        DeclId::Function(function) => {
+            crate::resolve::callable_name_span(db, crate::ty::Callable::Function(function))
+        }
+        DeclId::ExternFunction(_) | DeclId::Class(_) | DeclId::ComptimeBlock(_) => None,
+    }
+}
+
 /// The span of the path of the attribute `attribute` of `ast`, from its
 /// first segment to its last; else the attribute's.
 fn path_span(ast: &Ast, attribute: AttributeId) -> Option<Span> {

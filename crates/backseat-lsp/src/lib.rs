@@ -99,6 +99,16 @@
 //! otherwise; without `textDocument.uri` it is answered with
 //! `InvalidParams`.
 //!
+//! **`backseat/coreDocument`** (decision 0033-core-library-and-prelude,
+//! §13): the request with the parameter `{ "uri": … }` answers
+//! `{ "text": … }`, the embedded source of `core`, for the read-only virtual
+//! document `backseat-core:/core.bs`, and `null` for another URI; without
+//! `uri` it is answered with `InvalidParams`. Hover links, go-to-definition
+//! and related information that point into `core` carry that URI. The
+//! server neither analyzes nor publishes diagnostics for a document of the
+//! scheme `backseat-core:`: its `didOpen`, `didChange` and `didClose` are
+//! ignored.
+//!
 //! **Hover and go-to-definition** (decision 0028 §8, §9): the server
 //! converts the position of `textDocument/hover` and
 //! `textDocument/definition` to a byte offset with the document's current

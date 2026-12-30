@@ -81,7 +81,7 @@
 //! let files = loaded.files();
 //! assert_eq!(files.name(), Some("demo"));
 //! let names: Vec<&str> = files.sources().iter().map(|(_, file)| file.name()).collect();
-//! assert_eq!(names, ["demo/project.bs", "demo/src/main.bs"]);
+//! assert_eq!(names, ["demo/project.bs", "demo/src/main.bs", "<core>/core.bs"]);
 //! let database = backseat_sema::Database::from_project(loaded.into_parts().0);
 //! assert!(!database.has_errors()?);
 //! # Ok::<(), Box<dyn std::error::Error>>(())

@@ -12,6 +12,9 @@ publish.workspace = true
 backseat-ast = { path = "../backseat-ast" }
 backseat-base = { path = "../backseat-base" }
 backseat-diagnostics = { path = "../backseat-diagnostics" }
+# The embedded `core` library, whose file the loader adds to the source map after the program's
+# files (decision 0033-core-library-and-prelude, §13).
+backseat-library = { path = "../backseat-library" }
 # The project input of the database (`Project`, `ProjectModule`), which the loader builds
 # (owner, #388).
 backseat-sema = { path = "../backseat-sema" }

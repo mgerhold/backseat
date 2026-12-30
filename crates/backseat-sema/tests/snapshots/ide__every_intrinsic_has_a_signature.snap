@@ -2,14 +2,14 @@
 source: crates/backseat-sema/tests/ide.rs
 expression: "signatures.join(\"\\n\")"
 ---
-function read_env(name: TokenSequence) ~> I32
-function inject(tokens: TokenSequence) ~> Unit
-function field_count(type: Type) ~> I32
-function FieldType(type: Type, index: I32) ~> Type
-function field_name(type: Type, index: I32) ~> TokenSequence
-function same_type(first: Type, second: Type) ~> I32
-function Memoize(factory) ~> Type
-function on_class_complete(handler) ~> Unit
+export function read_env(name: TokenSequence) ~> I32
+export function inject(tokens: TokenSequence) ~> Unit
+export function field_count(T: Type) ~> I32
+export function FieldType(T: Type, index: I32) ~> Type
+export function field_name(T: Type, index: I32) ~> TokenSequence
+export function same_type(T: Type, U: Type) ~> I32
+export function Memoize
+export function on_class_complete
 function add_i32(lhs: I32, rhs: I32) ~> I32
 function sub_i32(lhs: I32, rhs: I32) ~> I32
 function mul_i32(lhs: I32, rhs: I32) ~> I32

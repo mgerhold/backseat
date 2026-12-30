@@ -104,6 +104,12 @@ pub(crate) enum Printed {
     /// in a diagnostic about its own module, its path otherwise
     /// (`shapes::Point`).
     Decl(DeclId),
+    /// The name of a built-in type of `core` (decision
+    /// 0033-core-library-and-prelude, §9): its plain name where the prelude
+    /// reaches it in the module of the diagnostic's primary label, and
+    /// without a diagnostic module; `core::I32` where that module declares
+    /// or imports the name.
+    Builtin(&'static str),
 }
 
 /// The names that markers stand for, for the input revision.
@@ -180,6 +186,7 @@ pub(crate) fn render_diagnostic(db: &Database, diagnostic: Diagnostic) -> Diagno
 fn name(db: &Database, printed: Printed, context: Option<ModuleId>) -> String {
     match printed {
         Printed::Decl(decl) => decl_name(db, decl, context).unwrap_or_else(|| "?".to_owned()),
+        Printed::Builtin(name) => builtin_name(db, name, context),
         Printed::Type(handle) => db
             .creations()
             .name(db, handle)
@@ -199,6 +206,16 @@ fn name(db: &Database, printed: Printed, context: Option<ModuleId>) -> String {
                 )
             },
         ),
+    }
+}
+
+/// The name of the built-in type `name` of `core` in a diagnostic about the
+/// module `context` (see [`Printed::Builtin`]).
+fn builtin_name(db: &Database, name: &str, context: Option<ModuleId>) -> String {
+    if context.is_some_and(|module| !db.prints_plain(module, name)) {
+        format!("{}::{name}", backseat_library::CORE_MODULE)
+    } else {
+        name.to_owned()
     }
 }
 

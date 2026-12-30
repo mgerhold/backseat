@@ -32,8 +32,10 @@ location: hover.bs:4:5 `x`
 
 at hover.bs:4:8: type name `I32`
 symbol: built-in type
-signature: I32
+signature: export class I32
 name: I32
+module: `core`
+location: <core>/core.bs:7:14 `I32`
 
 at hover.bs:5:14: declaration `origin`
 symbol: function
@@ -143,7 +145,9 @@ location: hover.bs:15:17 `value`
 
 at hover.bs:17:12: name `read_env`
 symbol: intrinsic
-signature: function read_env(name: TokenSequence) ~> I32
+signature: export function read_env(name: TokenSequence) ~> I32
 name: read_env
+module: `core`
+location: <core>/core.bs:25:17 `read_env`
 
 at hover.bs:17:24: no name

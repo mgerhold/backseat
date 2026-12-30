@@ -47,6 +47,9 @@ const REGISTER_CAPABILITY: &str = lsp::RegistrationRequest::METHOD.as_str();
 /// Method of the custom request for the project of a document (decision
 /// 0028 §12).
 const PROJECT: &str = "backseat/project";
+/// Method of the custom request for the text of the read-only virtual
+/// document of `core` (decision 0033-core-library-and-prelude, §13).
+const CORE_DOCUMENT: &str = "backseat/coreDocument";
 /// Method of the test-only request for the module paths of a document's
 /// project, answered by its worker.
 #[cfg(test)]
@@ -228,6 +231,7 @@ impl<'a> Server<'a> {
             (Phase::Running, DOCUMENT_SYMBOL) => self.document_symbol(request),
             (Phase::Running, FORMATTING) => self.formatting(request),
             (Phase::Running, PROJECT) => self.project(request),
+            (Phase::Running, CORE_DOCUMENT) => self.core_document(request),
             (Phase::Running, HOVER) => self.hover(request),
             (Phase::Running, DEFINITION) => self.definition(request),
             (Phase::Running, CODE_ACTION) => self.code_action(request),
@@ -370,6 +374,23 @@ impl<'a> Server<'a> {
                 "executable": info.executable().map(|path| uri::file_uri(&path)),
             })
         });
+        self.respond(Response::new_ok(request.id, result))
+    }
+
+    /// Answers `backseat/coreDocument` (decision 0033 §13), whose parameters
+    /// are `{ "uri": … }`, with `{ "text": … }`, the embedded source of
+    /// `core` for its virtual document `backseat-core:/core.bs`, or `null`
+    /// for another URI.
+    fn core_document(&self, request: Request) -> Result<(), ServerError> {
+        let Some(uri) = request.params.get("uri").and_then(Value::as_str) else {
+            return self.respond_error(
+                request.id,
+                ErrorCode::InvalidParams,
+                format!("invalid parameters of `{CORE_DOCUMENT}`: expected `uri`"),
+            );
+        };
+        let result = backseat_ide::core_document_text(uri)
+            .map_or(Value::Null, |text| json!({ "text": text }));
         self.respond(Response::new_ok(request.id, result))
     }
 
@@ -554,6 +575,10 @@ impl<'a> Server<'a> {
             return Ok(());
         };
         let item = params.text_document;
+        // The read-only virtual document of `core` is not analyzed (decision 0033 §13).
+        if backseat_ide::is_core_document(&item.uri.0) {
+            return Ok(());
+        }
         let path = uri::file_path(&item.uri.0);
         let opened = self.workspace.open(
             &DocumentId::new(item.uri.0),
@@ -580,6 +605,9 @@ impl<'a> Server<'a> {
             return Ok(());
         };
         let uri = params.text_document.text_document_identifier.uri;
+        if backseat_ide::is_core_document(&uri.0) {
+            return Ok(());
+        }
         let Some(lsp::TextDocumentContentChangeEvent::TextDocumentContentChangeWholeDocument(
             change,
         )) = params.content_changes.into_iter().next_back()
@@ -609,6 +637,9 @@ impl<'a> Server<'a> {
         else {
             return Ok(());
         };
+        if backseat_ide::is_core_document(&params.text_document.uri.0) {
+            return Ok(());
+        }
         match self
             .workspace
             .close(&DocumentId::new(params.text_document.uri.0))
