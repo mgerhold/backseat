@@ -4,7 +4,8 @@
 //! blocks, statements, unit literal and token sequences of decisions 0013
 //! and 0016, the parameters, extern declarations and unsafe blocks of
 //! decision 0017, the imports, exports and project files of decision 0025,
-//! and the initializations of decision 0026:
+//! the initializations of decision 0026, and the runs, reserved characters
+//! and hygiene marker `#` of decisions 0032 and 0035:
 //! the concatenated token texts and the CST text (of the structural and of
 //! the full CST) equal the input, the tokens and the CSTs are well-formed and
 //! follow the trivia attachment rule, every diagnostic span lies within the
@@ -304,6 +305,17 @@ const PROJECT_FILES: &[&str] = &[
 /// Hand-written valid and invalid inputs.
 const CORPUS: &[&str] = &[
     "",
+    // Runs, runs next to fixed tokens and comments, reserved characters and
+    // the marker `#` (decision 0032, §1; decision 0035, §1).
+    "a+=b x*-1 x * -1 ~~> a::-b a!=b x..y ::: -> => */ <> |> == +-*/%<>=&|^~:",
+    "+//c\n+/* c */-~><::+:: :- -:",
+    "! ? . @ # $ \\ ' \" ` [ ] ## [[ ]] +#- !! ..",
+    "function main() ~> I32 { comptime let x =-1; a <> b; x*-1 }",
+    "function f(x:-I32, y::I32) ~> I32 { #x }",
+    "class A { x:-I32; #y: I32; }",
+    "import a::**; import b::*-; import c::-*;",
+    "#x function main() ~> I32 { `{ #helper(1) `{ #x }` $(#y) $(`{ #z }`) }` }",
+    "comptime { inject(`{ #helper }`); }",
     " ",
     "\n",
     "\r\n",
@@ -1292,6 +1304,20 @@ const FRAGMENTS: &[&str] = &[
     "import",
     "export",
     "project",
+    "-",
+    "<",
+    "%",
+    "&",
+    "|",
+    "^",
+    "+=",
+    "|>",
+    "#",
+    "!",
+    "?",
+    "@",
+    "[",
+    "]",
 ];
 
 #[test]

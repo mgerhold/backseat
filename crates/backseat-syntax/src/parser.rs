@@ -1305,16 +1305,14 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             Some(token) if !self.ends_before(token.kind()) => token.range(),
             Some(_) | None => TextRange::empty(export.range().end()),
         };
-        let diagnostic = if found.is_some_and(|token| token.kind() == SyntaxKind::SpliceOpen) {
-            unexpected_splice(self.span(range))
-        } else {
+        let diagnostic = self.misplaced(found, self.span(range)).unwrap_or_else(|| {
             Diagnostic::error(format!(
                 "expected a declaration after `export`, found {}",
                 self.describe(found)
             ))
             .with_code(codes::UNEXPECTED_TOKEN)
             .with_primary_label_message(self.span(range), "expected a declaration")
-        };
+        });
         self.diagnostics.push(diagnostic);
     }
 
@@ -1390,7 +1388,9 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
     }
 
     /// Reports the glob or group of an import if one starts at the next
-    /// token, right after a `::`, and returns whether it does. A group is
+    /// token, right after a `::`, and returns whether it does. A longer
+    /// run that starts with `*` is reported as an unexpected token with
+    /// the help to add a space (decision 0032, §2). A group is
     /// skipped into an error node up to the `}` that closes it, or up to
     /// the next declaration.
     fn unsupported_import_part(&mut self) -> bool {
@@ -1399,6 +1399,11 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
         };
         if is_punct(self.lexed, token, "*") {
             self.report_unsupported_import("glob imports are not supported yet");
+            true
+        } else if let Some(help) = self.split_help('*', Some(token)) {
+            // Decision 0032, §2: the glob `*` is matched by its text, so a
+            // longer run that starts with it is no glob.
+            self.report_expected(Flag::Header, "a name or `*`", Some(token), Some(&help));
             true
         } else if token.kind() == SyntaxKind::LBrace {
             self.report_unsupported_import("import groups are not supported yet");
@@ -1525,9 +1530,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             return;
         }
         let span = self.span(first.range());
-        let diagnostic = if first.kind() == SyntaxKind::SpliceOpen {
-            unexpected_splice(span)
-        } else {
+        let diagnostic = self.misplaced(Some(first), span).unwrap_or_else(|| {
             let help = if is_access_keyword(first.kind()) {
                 // Decision 0020, §2.
                 "access modifiers apply to class members"
@@ -1544,7 +1547,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             .with_code(codes::UNEXPECTED_TOKEN)
             .with_primary_label_message(span, "expected a declaration")
             .with_help(help)
-        };
+        });
         self.diagnostics.push(diagnostic);
     }
 
@@ -1618,9 +1621,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             "compile-time code among the members of a class is a block: `comptime { … }`"
         };
         let message = format!("expected `{{`, found {}", self.describe(next));
-        let diagnostic = if next.is_some_and(|token| token.kind() == SyntaxKind::SpliceOpen) {
-            unexpected_splice(self.span(range))
-        } else {
+        let diagnostic = self.misplaced(next, self.span(range)).unwrap_or_else(|| {
             let diagnostic = Diagnostic::error(message)
                 .with_code(codes::UNEXPECTED_TOKEN)
                 .with_primary_label_message(self.span(range), "expected `{`");
@@ -1630,7 +1631,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             } else {
                 diagnostic
             }
-        };
+        });
         self.diagnostics.push(diagnostic);
     }
 
@@ -1715,9 +1716,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             // The label lies within the error node, right after `init`.
             Some(_) | None => TextRange::empty(keyword_end),
         };
-        let diagnostic = if next.is_some_and(|token| token.kind() == SyntaxKind::SpliceOpen) {
-            unexpected_splice(self.span(range))
-        } else {
+        let diagnostic = self.misplaced(next, self.span(range)).unwrap_or_else(|| {
             let diagnostic =
                 Diagnostic::error(format!("expected `{{`, found {}", self.describe(next)))
                     .with_code(codes::UNEXPECTED_TOKEN)
@@ -1728,7 +1727,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             } else {
                 diagnostic
             }
-        };
+        });
         self.diagnostics.push(diagnostic);
     }
 
@@ -2191,7 +2190,8 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
         if colon.is_some_and(|token| is_punct(self.lexed, token, ":")) {
             self.bump();
         } else {
-            self.report_expected(Flag::Header, "`:`", colon, None);
+            let help = self.split_help(':', colon);
+            self.report_expected(Flag::Header, "`:`", colon, help.as_deref());
             if !self.at_type() {
                 self.skip_member_rest(true);
                 self.finish_node();
@@ -2257,9 +2257,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             }
             if kind != SyntaxKind::Error {
                 let span = self.span(first.range());
-                let diagnostic = if kind == SyntaxKind::SpliceOpen {
-                    unexpected_splice(span)
-                } else {
+                let diagnostic = self.misplaced(Some(first), span).unwrap_or_else(|| {
                     Diagnostic::error(format!(
                         "expected a member, found {}",
                         self.describe(Some(first))
@@ -2272,7 +2270,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
                     } else {
                         "a member is a field `name: Type;` or a `function`"
                     })
-                };
+                });
                 self.diagnostics.push(diagnostic);
             }
         }
@@ -2520,6 +2518,11 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
         if item == ParamItem::TypeName && token.kind() == SyntaxKind::UnitKw {
             // Decision 0013, §7: the type of `unit` is `Unit`.
             diagnostic = diagnostic.with_help(UNIT_TYPE_HELP);
+        } else if item == ParamItem::Colon
+            && let Some(help) = self.split_help(':', found)
+        {
+            // Decision 0032, §2: the `:` is matched by its text.
+            diagnostic = diagnostic.with_help(help);
         }
         self.diagnostics.push(diagnostic);
     }
@@ -3157,8 +3160,8 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
     /// name", was expected where `found` (`None` for the end of the file)
     /// was found, with the primary label "expected …" at `range`.
     fn unexpected(&self, expected: &str, found: Option<Token>, range: TextRange) -> Diagnostic {
-        if found.is_some_and(|token| token.kind() == SyntaxKind::SpliceOpen) {
-            return unexpected_splice(self.span(range));
+        if let Some(diagnostic) = self.misplaced(found, self.span(range)) {
+            return diagnostic;
         }
         Diagnostic::error(format!(
             "expected {expected}, found {}",
@@ -3166,6 +3169,33 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
         ))
         .with_code(codes::UNEXPECTED_TOKEN)
         .with_primary_label_message(self.span(range), format!("expected {expected}"))
+    }
+
+    /// The diagnostic `E0021` for `found` if it is a token that is only
+    /// allowed inside a token-sequence literal, with the primary label at
+    /// `span`: ``unexpected `$(` `` for a splice opener (decision 0021,
+    /// §3) and ``unexpected `#` `` for the hygiene marker (decision 0035,
+    /// §1). `None` for any other token.
+    fn misplaced(&self, found: Option<Token>, span: Span) -> Option<Diagnostic> {
+        let token = found?;
+        if token.kind() == SyntaxKind::SpliceOpen {
+            Some(unexpected_splice(span))
+        } else if is_punct(self.lexed, token, MARKER) {
+            Some(
+                unexpected_marker_unlabeled()
+                    .with_primary_label_message(span, NOT_IN_LITERAL_LABEL),
+            )
+        } else {
+            None
+        }
+    }
+
+    /// The help for the run `found` where the one-character run `expected`
+    /// is matched by its text (decision 0032, §2): ``add a space: `= -` ``,
+    /// which splits the run after the expected character, if `found` is a
+    /// longer run that starts with it, and `None` otherwise.
+    fn split_help(&self, expected: char, found: Option<Token>) -> Option<String> {
+        found.and_then(|token| split_help(expected, token.kind(), self.lexed.token_text(token)))
     }
 
     /// Describes `token` (`None` for the end of the file) in a message.
@@ -3343,7 +3373,30 @@ const fn is_access_keyword(kind: SyntaxKind) -> bool {
 /// The diagnostic `E0021` for a `$(` at `span` outside a token-sequence
 /// literal (decision 0021, §3).
 fn unexpected_splice(span: Span) -> Diagnostic {
-    unexpected_splice_unlabeled().with_primary_label_message(span, UNEXPECTED_SPLICE_LABEL)
+    unexpected_splice_unlabeled().with_primary_label_message(span, NOT_IN_LITERAL_LABEL)
+}
+
+/// The text of the hygiene marker, a reserved one-character
+/// [`SyntaxKind::Punct`] token (decision 0035, §1).
+pub(crate) const MARKER: &str = "#";
+
+/// The diagnostic `E0021` for a `#` outside the contents of a
+/// token-sequence literal (decision 0035, §1), without its primary label.
+pub(crate) fn unexpected_marker_unlabeled() -> Diagnostic {
+    Diagnostic::error("unexpected `#`")
+        .with_code(codes::UNEXPECTED_TOKEN)
+        .with_help("a bound name `#name` is only allowed inside a token-sequence literal")
+}
+
+/// The help for a token of `kind` with the text `text` where the
+/// one-character run `expected` is matched by its text (decision 0032,
+/// §2): ``add a space: `= -` ``, which splits the run after the expected
+/// character, if the token is a longer run that starts with it, and `None`
+/// otherwise.
+pub(crate) fn split_help(expected: char, kind: SyntaxKind, text: &str) -> Option<String> {
+    let rest = text.strip_prefix(expected)?;
+    (kind == SyntaxKind::Punct && !rest.is_empty())
+        .then(|| format!("add a space: `{expected} {rest}`"))
 }
 
 /// The diagnostic `E0021` for a `$(` outside a token-sequence literal
@@ -3354,9 +3407,9 @@ pub(crate) fn unexpected_splice_unlabeled() -> Diagnostic {
         .with_help("a splice `$(…)` is only allowed inside a token-sequence literal")
 }
 
-/// The primary label text of the diagnostic for a `$(` outside a
+/// The primary label text of the diagnostic for a `$(` or a `#` outside a
 /// token-sequence literal.
-pub(crate) const UNEXPECTED_SPLICE_LABEL: &str = "not inside a token sequence";
+pub(crate) const NOT_IN_LITERAL_LABEL: &str = "not inside a token sequence";
 
 /// Whether `token` of `lexed` is the [`SyntaxKind::Punct`] token `text`,
 /// e.g. the `:` of a parameter.

@@ -80,10 +80,27 @@
 //!   ([`SyntaxKind::TokensOpen`]) and `` }` `` ([`SyntaxKind::TokensClose`]),
 //!   which are matched longest first, left to right, without trivia between
 //!   their two characters: `` }`{ `` is `` }` `` followed by `{`, `:::` is
-//!   `::` followed by `:`, and `$ (` is no splice opener. Every other ASCII
-//!   symbol character, including `=`, a single `:` or `$` and a backtick
-//!   that is not part of a delimiter, is a single-character
-//!   [`SyntaxKind::Punct`]; the `:` of a parameter or a field is one.
+//!   `::` followed by `:`, and `$ (` is no splice opener.
+//! - **Runs** (decision 0032, §1): every maximal sequence of adjacent
+//!   *run characters* `+ - * / % < > = & | ^ ~ :`, without trivia between
+//!   them, is one [`SyntaxKind::Punct`] token: `+=`, `<>`, `|>`, `*-` and
+//!   `==` are one token each. The fixed tokens are matched first, and a run
+//!   ends where one of them would begin: `~~>` is `~` followed by `~>`,
+//!   `+//x` is `+` followed by a line comment, `+/* c */` is `+` followed by
+//!   a block comment, `:::` is `::` followed by `:`, and `a::-b` is `a`,
+//!   `::`, `-`, `b`; `->`, `=>` and `*/` outside a comment are runs. The
+//!   lexer never looks at operator declarations or imports.
+//! - **Reserved characters** (decision 0032, §1): every other ASCII symbol
+//!   character, `! ? . @ # $ \ ' "`, the backtick (outside a delimiter),
+//!   `[` and `]`, is a one-character [`SyntaxKind::Punct`] that is never
+//!   combined: `a!=b` is `a`, `!`, `=`, `b`, and `x..y` is `x`, `.`, `.`,
+//!   `y`. Whether a `Punct` is a run is decided by its first character.
+//!   `#` is the hygiene marker (decision 0035, §1); see
+//!   [Text-matched positions and the marker](#text-matched-positions-and-the-marker).
+//! - Tokens are never lexed again: tokens that splices or concatenation
+//!   place next to each other stay separate tokens, so a `-` from `$(a)`
+//!   followed by a `-` from `$(b)` is never the run `--` (decision 0032,
+//!   §1; decision 0021, §6).
 //! - **Any other character** outside comments is unexpected; a maximal run
 //!   of such characters is one [`SyntaxKind::Error`] token.
 //!   A lone `\r` (not followed by `\n`) and a byte order mark at the start
@@ -175,7 +192,10 @@
 //! block          = "{" , token_group , "}" ;
 //! ```
 //!
-//! `":"` is a [`SyntaxKind::Punct`] token with the text `:`. An import may
+//! `":"` is a [`SyntaxKind::Punct`] token with the text `:`, a run of one
+//! character (see
+//! [Text-matched positions and the marker](#text-matched-positions-and-the-marker)),
+//! and so is the glob `*` of an import. An import may
 //! have a single name (`import shapes;`), which name resolution rejects.
 //! `project IDENT ";"` at the top level is recognized as a `project`
 //! declaration outside `project.bs`, an error, although `project` is no
@@ -329,7 +349,9 @@
 //!   first stray token is an access keyword, the help is that access
 //!   modifiers apply to class members instead; if it is a `$(`, the
 //!   diagnostic is "unexpected `$(`", with the help that a splice is only
-//!   allowed inside a token-sequence literal.
+//!   allowed inside a token-sequence literal, and if it is a `#`,
+//!   "unexpected `#`", with the help that a bound name is only allowed
+//!   inside one.
 //! - **Imports** (decision 0025, §6): an import after the first
 //!   declaration of the file (a function, an extern function, a class or a
 //!   compile-time block; not stray tokens or a `project` declaration) is
@@ -580,7 +602,9 @@
 //! type_arguments = postfix_expr ;                  (* a type position *)
 //! ```
 //!
-//! `"="` is a [`SyntaxKind::Punct`] token with the text `=`, `";"` a
+//! `"="` is a [`SyntaxKind::Punct`] token with the text `=`, a run of one
+//! character (see
+//! [Text-matched positions and the marker](#text-matched-positions-and-the-marker)), `";"` a
 //! [`SyntaxKind::Semicolon`]. `comptime` followed by `let` starts a
 //! `comptime let`; anything else that starts an expression starts an
 //! expression, which is an expression statement if `;` follows it and the
@@ -1006,6 +1030,33 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
+//! # Text-matched positions and the marker
+//!
+//! The built-in syntax matches some [`SyntaxKind::Punct`] tokens by their
+//! text (decision 0032, §2): the `=` of `comptime let`, the `:` of
+//! parameters and fields and the glob `*` of an import. There each is a run
+//! of one character. A longer run there is ``expected `=`, found `=-` ``
+//! (`E0021`, an unexpected token), labeled on the run; when the run starts
+//! with the expected character, the help ``add a space: `= -` `` splits it
+//! after that character (``expected `:`, found `:-` `` with ``add a space:
+//! `: -` ``). In place of the glob, a longer run that starts with `*` is
+//! ``expected a name or `*`, found `**` `` with ``add a space: `* *` ``; any
+//! other token there stays ``expected a name, found … ``. A `::` where `:`
+//! is expected keeps ``expected `:`, found `::` `` without the help, since
+//! `::` is a fixed token, not a run.
+//!
+//! The reserved character `#` is the hygiene marker (decision 0035, §1).
+//! Outside the contents of a token-sequence literal, also inside a splice's
+//! expression, it is ``unexpected `#` `` (`E0021`), labeled on `#` "not
+//! inside a token sequence", with the help ``a bound name `#name` is only
+//! allowed inside a token-sequence literal``, wherever the structural
+//! parser or the expression stage reports the token found, as for `$(`.
+//! Inside a literal, also a nested one, the expression stage reports it
+//! when it takes the literal's contents: ``bound names are not supported
+//! yet`` (`E0023`), labeled on `#`, until bound names follow (decision
+//! 0035, §13; task 6 of decision 0031, §20). As every problem of a body, it
+//! is only reported if it is the body's first.
+//!
 //! # Diagnostic codes
 //!
 //! Every lexical and syntax diagnostic has a code (development guide §6.1).
@@ -1022,10 +1073,10 @@
 //! | `E0018` | Byte order mark | "byte order mark is not allowed" |
 //! | `E0019` | Bidirectional formatting character in a comment | "bidirectional formatting character … in a comment" |
 //! | `E0020` | Identifier not in Unicode Normalization Form C | "identifier … is not in Unicode Normalization Form C" |
-//! | `E0021` | Unexpected token | "expected …, found …" (structural parser and expression stage, including stray top-level tokens, a malformed parameter list or `comptime let`, a top-level `comptime` without `{`, a body after an extern header, a missing body, `unsafe` without `{` or `extern`, an empty statement, a class without a name, a token that cannot start a member, a malformed field or field initializer, `x::I32` in a parameter, an unclosed argument group of a type position, a `::` without a name, `class` without `{`, an empty splice, a malformed import path, `export` without a declaration or after `unsafe`, a missing project name or `;` in `project.bs`, `init` without `{` and `init` among the members of a class), "unexpected `` }` ``", "unexpected `::`", "unexpected `$(`", "classes are only declared at the top level", "imports must come before the declarations of a file", "an initialization must come directly after the imports" |
+//! | `E0021` | Unexpected token | "expected …, found …" (structural parser and expression stage, including stray top-level tokens, a malformed parameter list or `comptime let`, a top-level `comptime` without `{`, a body after an extern header, a missing body, `unsafe` without `{` or `extern`, an empty statement, a class without a name, a token that cannot start a member, a malformed field or field initializer, `x::I32` in a parameter, an unclosed argument group of a type position, a `::` without a name, `class` without `{`, an empty splice, a malformed import path, `export` without a declaration or after `unsafe`, a missing project name or `;` in `project.bs`, `init` without `{` and `init` among the members of a class; a longer run where `=`, `:` or the glob `*` is matched by its text, with the help "add a space: …"), "unexpected `` }` ``", "unexpected `::`", "unexpected `$(`", "unexpected `#`" (the marker outside a token-sequence literal), "classes are only declared at the top level", "imports must come before the declarations of a file", "an initialization must come directly after the imports" |
 //! | `E0022` | Unclosed delimiter | "unclosed `{`" (also of a class), "unclosed token sequence", "unclosed `$(`" |
-//! | `E0023` | Syntax not supported yet | "unsafe functions are not supported yet", "ABI names are not supported yet", "access modifiers are not supported yet", "extern declarations in classes are not supported yet", "nested classes are not supported yet", "compile-time blocks in anonymous classes are not supported yet", "bindings are not supported in unsafe blocks yet", "parenthesized expressions are not supported yet", "nested blocks are not supported yet", "runtime `let` bindings are not supported yet", "bindings are not supported in compile-time blocks yet", "compile-time blocks in function bodies are not supported yet", "integer literal suffixes are not supported", "glob imports are not supported yet", "import aliases are not supported yet", "import groups are not supported yet", "re-exports are not supported yet", "imports in injected code are not supported yet", "exporting compile-time blocks is not supported yet", "class members cannot be exported", "injected declarations cannot be exported", "initializations cannot be exported", "injecting initializations is not supported yet" |
-//! | `E0024` | Operator not in the operator environment | "unsupported operator …" |
+//! | `E0023` | Syntax not supported yet | "unsafe functions are not supported yet", "ABI names are not supported yet", "access modifiers are not supported yet", "extern declarations in classes are not supported yet", "nested classes are not supported yet", "compile-time blocks in anonymous classes are not supported yet", "bindings are not supported in unsafe blocks yet", "parenthesized expressions are not supported yet", "nested blocks are not supported yet", "runtime `let` bindings are not supported yet", "bindings are not supported in compile-time blocks yet", "compile-time blocks in function bodies are not supported yet", "integer literal suffixes are not supported", "glob imports are not supported yet", "import aliases are not supported yet", "import groups are not supported yet", "re-exports are not supported yet", "imports in injected code are not supported yet", "exporting compile-time blocks is not supported yet", "class members cannot be exported", "injected declarations cannot be exported", "initializations cannot be exported", "injecting initializations is not supported yet", "bound names are not supported yet" (the marker `#` in a token-sequence literal, until bound names follow) |
+//! | `E0024` | Operator not in the operator environment | "unsupported operator …" (naming the whole run, e.g. `` `<>` ``) |
 //! | `E0025` | Expression nested too deeply | "expression is nested too deeply" |
 //! | `E0037` | `comptime` inside a compile-time context (also a type position or a splice in one) | "nested `comptime` is not allowed" |
 //! | `E0052` | `extern` without `unsafe` | "extern functions must be declared `unsafe`" |
