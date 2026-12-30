@@ -19,11 +19,17 @@ pub enum InterpretOutcome {
     /// `main` was not run: the file has no `main` function, or `main` or a function it calls
     /// has errors, which [`Compilation::diagnostics`](crate::Compilation::diagnostics) reports.
     NotPerformed,
-    /// The run failed with a program error, an exhausted step budget or an exceeded call-depth
-    /// limit. The message names the error and the call stack, innermost first, e.g.
-    /// "interpreting `main` exceeded its budget of 10000000 steps (in `g`, called from
-    /// `main`)".
-    Failed(String),
+    /// The run failed with a program error, such as an exhausted step budget, an exceeded
+    /// call-depth limit or an arithmetic overflow (decision 0033-core-library-and-prelude, §6).
+    Failed {
+        /// The error and the call stack, innermost first, e.g. "interpreting `main` exceeded
+        /// its budget of 10000000 steps (in `g`, called from `main`)".
+        message: String,
+        /// The code of the diagnostic that compile-time evaluation reports for the error, where
+        /// it follows from the error alone (`backseat_sema::InterpretError::program_error_code`),
+        /// e.g. `E0082` (arithmetic overflow).
+        code: Option<&'static str>,
+    },
     /// The run stopped at a call of the extern function with this name, which the interpreter
     /// cannot call (decision 0017-first-output-slice, §8). The differential comparison is not
     /// applicable to such a program; only its native result can be checked.
@@ -63,7 +69,8 @@ pub(crate) fn failure_message(db: &Database, error: &EvaluationError) -> String 
         | EvaluationErrorKind::Internal(_)
         | EvaluationErrorKind::Mismatch { .. }
         | EvaluationErrorKind::PathCallArgumentCount { .. }
-        | EvaluationErrorKind::PathCallArgumentType { .. }) => {
+        | EvaluationErrorKind::PathCallArgumentType { .. }
+        | EvaluationErrorKind::ArithmeticOverflow { .. }) => {
             format!("interpreting `main` failed: {kind}")
         }
     };
@@ -233,6 +240,23 @@ mod tests {
         assert_eq!(
             failure_message(&database(), &error),
             "interpreting `main` failed: the host rejected the request (in `main`)"
+        );
+    }
+
+    #[test]
+    fn an_overflow_names_the_operation_and_the_frames_that_contain_it() {
+        // `mul_i32` overflowed in `g`, called from `f`, called from `main`.
+        let error = EvaluationError {
+            kind: EvaluationErrorKind::ArithmeticOverflow {
+                intrinsic: backseat_ir::Intrinsic::MulI32,
+                operands: Box::new([65536, 65536]),
+            },
+            stack: vec![frame(None), frame(Some(1)), frame(Some(0)), frame(None)],
+        };
+        assert_eq!(
+            failure_message(&database(), &error),
+            "interpreting `main` failed: arithmetic overflow: `65536 * 65536` does not fit in \
+             `I32` (in `g`, called from `f`, called from `main`)"
         );
     }
 }

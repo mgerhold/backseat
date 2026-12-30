@@ -341,9 +341,13 @@ pub enum TerminatorKind {
     /// An intrinsic is not a function, so this is not a [`Call`](Self::Call)
     /// with a function operand: the intrinsic has no [`FuncId`] and no
     /// body. The interpreter executes it in one step without pushing a
-    /// frame, by calling the host method of the intrinsic; native code
-    /// generation lowers it as a trap, because semantic analysis rejects
-    /// every intrinsic call that the native program could execute.
+    /// frame, by calling the host method of the intrinsic or, for
+    /// `same_type` and the arithmetic intrinsics, by computing it itself.
+    /// Native code generation lowers a function that calls a
+    /// compile-time-only intrinsic as a trap, because semantic analysis
+    /// rejects every such call that the native program could execute, and
+    /// implements the arithmetic intrinsics with an overflow check that traps
+    /// (decision 0033-core-library-and-prelude, §5).
     Intrinsic {
         /// The called intrinsic.
         intrinsic: Intrinsic,

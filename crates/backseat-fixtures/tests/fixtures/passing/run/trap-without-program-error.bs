@@ -1,0 +1,2 @@
+trap
+interpret error E0042 interpreting `main` exceeded its budget of 10 steps

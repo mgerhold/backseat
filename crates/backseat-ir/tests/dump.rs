@@ -375,6 +375,54 @@ fn intrinsic_calls_and_copies() {
 }
 
 #[test]
+fn arithmetic_intrinsic_calls() {
+    // `function f(a: I32, b: I32) ~> I32 { let sum = add_i32(a, b); neg_i32(sum) }`
+    // as semantic analysis would lower it, if a program could name the intrinsics.
+    let mut program = Program::new();
+    let mut function = Function::new("f", [Type::I32, Type::I32], Type::I32).unwrap();
+    let sum = function.add_local(Type::I32).unwrap();
+    function
+        .add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::intrinsic(
+                Intrinsic::AddI32,
+                vec![
+                    Operand::Copy(LocalId::new(1).into()),
+                    Operand::Copy(LocalId::new(2).into()),
+                ],
+                sum.into(),
+                BlockId::new(1),
+            ),
+        ))
+        .unwrap();
+    function
+        .add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::intrinsic(
+                Intrinsic::NegI32,
+                vec![Operand::Copy(sum.into())],
+                LocalId::RETURN_PLACE.into(),
+                BlockId::new(2),
+            ),
+        ))
+        .unwrap();
+    function
+        .add_block(BasicBlock::with_terminator(
+            Vec::new(),
+            Terminator::return_(),
+        ))
+        .unwrap();
+    program.add_function(function).unwrap();
+    assert_eq!(program.validate(), Ok(()));
+    let dump = program.dump();
+    assert!(
+        dump.contains("%3 = intrinsic add_i32(copy %1, copy %2) on_return bb1"),
+        "{dump}"
+    );
+    insta::assert_snapshot!(dump);
+}
+
+#[test]
 fn invalid_program() {
     let mut program = Program::new();
     program

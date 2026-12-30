@@ -704,7 +704,8 @@ impl Compilation {
     /// (`backseat_sema::Database::entry_function`), the one that the checked BIR program
     /// records for code generation: `main` of the module `main` in a project, the file's `main`
     /// in a single file (decision 0025-modules-imports-and-the-scheduler, §9). A run that exhausts
-    /// the step budget or exceeds the call-depth limit is [`InterpretOutcome::Failed`] with a
+    /// the step budget, exceeds the call-depth limit or overflows in an arithmetic intrinsic is
+    /// [`InterpretOutcome::Failed`] with the code of the program error and a
     /// message that names the error and the call stack. A run that reaches a call of an extern
     /// function stops there, since the interpreter cannot call C functions (decision
     /// 0017-first-output-slice, §7, §8), and is [`InterpretOutcome::ExternCall`] with the
@@ -737,25 +738,34 @@ impl Compilation {
                 | Value::Function(_)
                 | Value::Memoized(_)),
             ) => Err(InternalError::MainResult { ty: value.ty() }.into()),
-            Err(InterpretError::NotPerformed) => Ok(InterpretOutcome::NotPerformed),
-            Err(InterpretError::Failed(error)) => match error.kind {
-                EvaluationErrorKind::Host(Refusal::Extern(function)) => {
-                    Ok(InterpretOutcome::ExternCall {
-                        function: extern_function_name(&self.database, function),
-                    })
+            Err(failure) => {
+                let code = failure.program_error_code();
+                match failure {
+                    InterpretError::NotPerformed => Ok(InterpretOutcome::NotPerformed),
+                    InterpretError::Failed(error) => match error.kind {
+                        EvaluationErrorKind::Host(Refusal::Extern(function)) => {
+                            Ok(InterpretOutcome::ExternCall {
+                                function: extern_function_name(&self.database, function),
+                            })
+                        }
+                        EvaluationErrorKind::Host(_)
+                        | EvaluationErrorKind::Internal(_)
+                        | EvaluationErrorKind::StepBudgetExhausted { .. }
+                        | EvaluationErrorKind::CallDepthExceeded { .. }
+                        | EvaluationErrorKind::Mismatch { .. }
+                        | EvaluationErrorKind::PathCallArgumentCount { .. }
+                        | EvaluationErrorKind::PathCallArgumentType { .. }
+                        | EvaluationErrorKind::ArithmeticOverflow { .. } => {
+                            Ok(InterpretOutcome::Failed {
+                                message: failure_message(&self.database, &error),
+                                code,
+                            })
+                        }
+                    },
+                    InterpretError::Internal(error) => {
+                        Err(InternalError::Interpretation(error).into())
+                    }
                 }
-                EvaluationErrorKind::Host(_)
-                | EvaluationErrorKind::Internal(_)
-                | EvaluationErrorKind::StepBudgetExhausted { .. }
-                | EvaluationErrorKind::CallDepthExceeded { .. }
-                | EvaluationErrorKind::Mismatch { .. }
-                | EvaluationErrorKind::PathCallArgumentCount { .. }
-                | EvaluationErrorKind::PathCallArgumentType { .. } => Ok(InterpretOutcome::Failed(
-                    failure_message(&self.database, &error),
-                )),
-            },
-            Err(InterpretError::Internal(error)) => {
-                Err(InternalError::Interpretation(error).into())
             }
         }
     }
@@ -1211,11 +1221,12 @@ mod tests {
         });
         assert_eq!(
             compilation.interpret_main().unwrap(),
-            InterpretOutcome::Failed(
-                "interpreting `main` exceeded its budget of 2 steps \
-                 (in `g`, called from `f`, called from `main`)"
-                    .to_owned()
-            )
+            InterpretOutcome::Failed {
+                message: "interpreting `main` exceeded its budget of 2 steps \
+                          (in `g`, called from `f`, called from `main`)"
+                    .to_owned(),
+                code: Some("E0042"),
+            }
         );
     }
 
@@ -1229,11 +1240,12 @@ mod tests {
         });
         assert_eq!(
             compilation.interpret_main().unwrap(),
-            InterpretOutcome::Failed(
-                "interpreting `main` exceeded the call depth limit of 3 \
-                 (in `f` (3 times), called from `main`)"
-                    .to_owned()
-            )
+            InterpretOutcome::Failed {
+                message: "interpreting `main` exceeded the call depth limit of 3 \
+                          (in `f` (3 times), called from `main`)"
+                    .to_owned(),
+                code: Some("E0043"),
+            }
         );
     }
 

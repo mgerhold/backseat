@@ -6,17 +6,22 @@
 //!
 //! - `compile success` / `compile failure`: the compile outcome. Default:
 //!   failure if an error diagnostic is emitted, success otherwise.
-//! - `exit <status>`, `timeout`, `abnormal <description>`: how the program
-//!   terminates. Default: exit status 0.
+//! - `exit <status>`, `trap`, `timeout`, `abnormal <description>`: how the
+//!   program terminates (`trap`: by the trap signal of its target). Default:
+//!   exit status 0.
 //! - `print <text>`: the program writes `<text>` and a newline to stdout.
 //! - `run` / `norun`: run the program even without, or do not run it
 //!   despite, a `[run]` table. By default the stub runs the program if and
 //!   only if the fixture has a `[run]` table, like a real outcome function.
 //! - `interpret <value>`, `interpret not-performed`, `interpret failed
+//!   <message>` (a program error without a code), `interpret error <code>
+//!   <message>` (a program error with a code), `interpret internal
 //!   <message>`, `interpret not-applicable` (stopped at an extern call): how
-//!   the interpretation of `main` ends. `nointerpret`: `main`
-//!   is not interpreted. Default: if the fixture has a `[run]` table, `main`
-//!   returns its expected exit status; otherwise `main` is not interpreted.
+//!   the interpretation of `main` ends. `nointerpret`: `main` is not
+//!   interpreted. Default: if the fixture has a `[run]` table, `main` returns
+//!   its expected exit status, or for `trap = true` fails with a program
+//!   error with the code `program-error`; otherwise `main` is not
+//!   interpreted.
 //! - `crash <message>`: the outcome function fails with `<message>`.
 //! - `^<severity>[<code>]: <message>` anywhere in a line (the code is
 //!   optional): a diagnostic whose primary label starts at the `^`. Several
@@ -37,7 +42,8 @@ use std::path::Path;
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_diagnostics::{Diagnostic, Diagnostics, Severity};
 use backseat_fixtures::{
-    CompileOutcome, Fixture, ObservedInterpretation, ObservedOutcome, ObservedRun, Termination,
+    CompileOutcome, ExpectedEnd, Fixture, ObservedInterpretation, ObservedOutcome, ObservedRun,
+    Termination,
 };
 
 /// The stub outcome function: interprets the directives of `fixture`.
@@ -58,10 +64,13 @@ pub(crate) fn outcome(fixture: &Fixture) -> Result<ObservedOutcome, String> {
         termination: Termination::Exited(0),
         stdout: String::new(),
         run: fixture.expectations().run().is_some(),
-        interpretation: fixture
-            .expectations()
-            .run()
-            .map(|run| ObservedInterpretation::Returned(run.exit_status())),
+        interpretation: fixture.expectations().run().map(|run| match run.end() {
+            ExpectedEnd::ExitStatus(status) => ObservedInterpretation::Returned(*status),
+            ExpectedEnd::Trap { program_error } => ObservedInterpretation::Failed {
+                message: String::from("a program error"),
+                code: program_error.clone(),
+            },
+        }),
         diagnostics: Diagnostics::new(),
     };
     for (name, text) in &files {
@@ -133,6 +142,7 @@ impl State {
                             .map_err(|_| format!("invalid exit status `{status}`"))?,
                     );
                 }
+                ("trap", "") => self.termination = Termination::Trapped,
                 ("timeout", "") => self.termination = Termination::TimedOut,
                 ("abnormal", description) => {
                     self.termination = Termination::Abnormal(description.to_owned());
@@ -150,14 +160,7 @@ impl State {
                     self.interpretation = Some(ObservedInterpretation::NotApplicable);
                 }
                 ("interpret", argument) => {
-                    self.interpretation = Some(match argument.strip_prefix("failed ") {
-                        Some(message) => ObservedInterpretation::Failed(message.to_owned()),
-                        None => ObservedInterpretation::Returned(
-                            argument
-                                .parse()
-                                .map_err(|_| format!("invalid interpreted value `{argument}`"))?,
-                        ),
-                    });
+                    self.interpretation = Some(interpretation(argument)?);
                 }
                 ("nointerpret", "") => self.interpretation = None,
                 ("crash", message) => return Err(message.to_owned()),
@@ -177,6 +180,31 @@ impl State {
         }
         Ok(())
     }
+}
+
+/// The interpretation that the argument of an `interpret` directive other
+/// than `not-performed` and `not-applicable` describes.
+fn interpretation(argument: &str) -> Result<ObservedInterpretation, String> {
+    if let Some(message) = argument.strip_prefix("failed ") {
+        return Ok(ObservedInterpretation::Failed {
+            message: message.to_owned(),
+            code: None,
+        });
+    }
+    if let Some(rest) = argument.strip_prefix("error ") {
+        let (code, message) = rest.split_once(' ').unwrap_or((rest, ""));
+        return Ok(ObservedInterpretation::Failed {
+            message: message.to_owned(),
+            code: Some(code.to_owned()),
+        });
+    }
+    if let Some(message) = argument.strip_prefix("internal ") {
+        return Ok(ObservedInterpretation::Internal(message.to_owned()));
+    }
+    argument
+        .parse()
+        .map(ObservedInterpretation::Returned)
+        .map_err(|_| format!("invalid interpreted value `{argument}`"))
 }
 
 /// Adds every `.bs` file below `directory` to `files`, recursively and in

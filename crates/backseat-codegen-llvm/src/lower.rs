@@ -27,8 +27,19 @@ const BACKSEAT_MAIN_SYMBOL: &str = "backseat.main";
 const ENTRY_POINT_SYMBOL: &str = "main";
 
 /// The LLVM intrinsic that the body of a function involving `TokenSequence` or `Type` calls
-/// (decision 0016, §2; decision 0020, §6).
+/// (decision 0016, §2; decision 0020, §6), and the overflowing path of an arithmetic intrinsic
+/// (decision 0033, §5).
 const TRAP_INTRINSIC: &str = "llvm.trap";
+
+/// The LLVM intrinsic of a checked signed addition (decision 0033, §5).
+const SIGNED_ADD_WITH_OVERFLOW: &str = "llvm.sadd.with.overflow";
+
+/// The LLVM intrinsic of a checked signed subtraction, also of a negation `0 - x` (decision
+/// 0033, §5).
+const SIGNED_SUB_WITH_OVERFLOW: &str = "llvm.ssub.with.overflow";
+
+/// The LLVM intrinsic of a checked signed multiplication (decision 0033, §5).
+const SIGNED_MUL_WITH_OVERFLOW: &str = "llvm.smul.with.overflow";
 
 /// Owns the LLVM state that lowered modules live in.
 ///
@@ -199,8 +210,9 @@ fn internal(message: impl Display) -> LoweringError {
 ///   *involves* it, because its return type, a parameter or another local has the type
 ///   [`Type::TokenSequence`] or an instruction uses a [`Constant::TokenSequence`], keeps its
 ///   place in the module but gets a body that only traps: a call of `llvm.trap` followed by
-///   `unreachable`. So does a function that calls a compiler intrinsic (decision 0015, §5),
-///   which is compile-time-only; every intrinsic takes a token sequence anyway. A `TokenSequence` return type is lowered as `void`, and a `TokenSequence`
+///   `unreachable`. So does a function that calls a compile-time-only intrinsic
+///   ([`Intrinsic::is_compile_time_only`](backseat_ir::Intrinsic::is_compile_time_only);
+///   decision 0015, §5, as amended by decision 0033, §5). A `TokenSequence` return type is lowered as `void`, and a `TokenSequence`
 ///   parameter is left out like a unit parameter. Semantic analysis guarantees that the native
 ///   program never executes such a function (`E0048`); a function that merely calls a function
 ///   returning another type is lowered normally.
@@ -217,6 +229,16 @@ fn internal(message: impl Display) -> LoweringError {
 ///   parameter `argk` in its local and then branches to `bb0`. The extra block is needed because
 ///   LLVM's entry block must not have predecessors, while a BIR terminator may jump back to
 ///   `bb0`. LLVM can promote the allocas to SSA values later.
+/// - The arithmetic intrinsics are not compile-time-only: native code implements them (decision
+///   0033, §5). A call of `add_i32`, `sub_i32` or `mul_i32` calls
+///   `llvm.sadd.with.overflow.i32`, `llvm.ssub.with.overflow.i32` or
+///   `llvm.smul.with.overflow.i32` with its operands, and `neg_i32` calls
+///   `llvm.ssub.with.overflow.i32` with `0` and its operand. The overflow flag branches to a block
+///   `overflow`, which calls `llvm.trap` followed by `unreachable`; otherwise a block
+///   `no_overflow` stores the result in the destination and branches to the call's target
+///   block. Only the overflowing path traps, so on x86-64 Linux a process that overflows ends
+///   by `SIGILL` (decision 0033, §6), and a function that calls only arithmetic intrinsics is
+///   lowered normally.
 /// - Each BIR block `bbk` becomes an LLVM block `bbk`. An assignment becomes a `store`, `return`
 ///   loads the return place and returns it (`ret void` in a unit function), and a call
 ///   terminator becomes an LLVM `call` whose result is stored in the destination, followed by a
@@ -482,10 +504,15 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
     /// Fills the block `start`, the only block of a function involving `TokenSequence` or
     /// `Type`, with a call of `llvm.trap` followed by `unreachable`.
     fn define_trap(&self, start: LlvmBlock<'ctx>) -> Result<(), LoweringError> {
+        self.builder.position_at_end(start);
+        self.build_trap()
+    }
+
+    /// Adds a call of `llvm.trap` followed by `unreachable` at the position of the builder.
+    fn build_trap(&self) -> Result<(), LoweringError> {
         let trap = Intrinsic::find(TRAP_INTRINSIC)
             .and_then(|trap| trap.get_declaration(self.module, &[]))
             .ok_or_else(|| internal(format!("the intrinsic `{TRAP_INTRINSIC}` is missing")))?;
-        self.builder.position_at_end(start);
         self.builder.build_call(trap, &[], "").map_err(internal)?;
         self.builder.build_unreachable().map_err(internal)?;
         Ok(())
@@ -554,10 +581,11 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
 /// Whether `function` involves a compile-time-only type, `TokenSequence` (decision 0016, §2),
 /// `Type` (decision 0020, §6) or a memoized factory (decision 0022, §8): its return type, a
 /// parameter or another local has the type, or a
-/// statement or terminator uses a constant of it; or whether it calls an intrinsic, which is
-/// compile-time-only (decision 0015, §5), or splices (decision 0021, §5); or whether it checks
+/// statement or terminator uses a constant of it; or whether it calls a compile-time-only
+/// intrinsic (decision 0015, §5), or splices (decision 0021, §5); or whether it checks
 /// a value known per call or calls a dependent path (decision 0029, §8). Such a function is
-/// lowered with a body that traps.
+/// lowered with a body that traps. A call of an arithmetic intrinsic, which is not
+/// compile-time-only (decision 0033, §5), does not make a function compile-time-only.
 fn is_compile_time_only(function: &Function) -> bool {
     let is_tokens = |operand: &Operand| {
         matches!(
@@ -586,8 +614,10 @@ fn is_compile_time_only(function: &Function) -> bool {
                         TerminatorKind::Call { callee, args, .. } => {
                             is_tokens(callee) || args.iter().any(is_tokens)
                         }
-                        TerminatorKind::Intrinsic { .. }
-                        | TerminatorKind::Splice { .. }
+                        TerminatorKind::Intrinsic { intrinsic, .. } => {
+                            intrinsic.is_compile_time_only()
+                        }
+                        TerminatorKind::Splice { .. }
                         | TerminatorKind::Class { .. }
                         | TerminatorKind::PathCall { .. } => true,
                     })
@@ -746,12 +776,12 @@ impl<'ctx> FunctionBody<'_, '_, 'ctx> {
                 }
                 self.branch(*target)?;
             }
-            // A function that calls an intrinsic is lowered as a trap.
-            TerminatorKind::Intrinsic { intrinsic, .. } => {
-                return Err(internal(format!(
-                    "the call of the intrinsic {intrinsic} cannot be lowered"
-                )));
-            }
+            TerminatorKind::Intrinsic {
+                intrinsic,
+                args,
+                destination,
+                target,
+            } => self.checked_arithmetic(*intrinsic, args, *destination, *target)?,
             // A function that splices creates a token sequence and is lowered
             // as a trap.
             TerminatorKind::Splice { literal, .. } => {
@@ -774,6 +804,76 @@ impl<'ctx> FunctionBody<'_, '_, 'ctx> {
             }
         }
         Ok(())
+    }
+
+    /// Lowers a call of the arithmetic intrinsic `intrinsic` with `args` (see
+    /// [`lower_program`]): the LLVM overflow intrinsic, a branch on its overflow flag to a
+    /// trapping block, and otherwise the store of the result in `destination` and a branch to
+    /// `target`. A function that calls a compile-time-only intrinsic is lowered as a trap, so
+    /// such a call is an internal error here.
+    fn checked_arithmetic(
+        &self,
+        intrinsic: backseat_ir::Intrinsic,
+        args: &[Operand],
+        destination: Place,
+        target: BlockId,
+    ) -> Result<(), LoweringError> {
+        use backseat_ir::Intrinsic as Bir;
+        let (name, lhs, rhs) = match (intrinsic, args) {
+            (Bir::AddI32, &[lhs, rhs]) => (SIGNED_ADD_WITH_OVERFLOW, Some(lhs), rhs),
+            (Bir::SubI32, &[lhs, rhs]) => (SIGNED_SUB_WITH_OVERFLOW, Some(lhs), rhs),
+            (Bir::MulI32, &[lhs, rhs]) => (SIGNED_MUL_WITH_OVERFLOW, Some(lhs), rhs),
+            // `-x` is `0 - x`.
+            (Bir::NegI32, &[operand]) => (SIGNED_SUB_WITH_OVERFLOW, None, operand),
+            _ => {
+                return Err(internal(format!(
+                    "the call of the intrinsic {intrinsic} cannot be lowered"
+                )));
+            }
+        };
+        let i32_type = self.lowerer.i32_type();
+        let lhs = match lhs {
+            Some(lhs) => self.i32_operand(lhs)?,
+            None => i32_type.const_zero(),
+        };
+        let rhs = self.i32_operand(rhs)?;
+        let checked = Intrinsic::find(name)
+            .and_then(|checked| checked.get_declaration(self.lowerer.module, &[i32_type.into()]))
+            .ok_or_else(|| internal(format!("the intrinsic `{name}` is missing")))?;
+        let pair = self
+            .builder()
+            .build_call(checked, &[lhs.into(), rhs.into()], "checked")
+            .map_err(internal)?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| internal(format!("`{name}` returns no value")))?
+            .into_struct_value();
+        let result = self
+            .builder()
+            .build_extract_value(pair, 0, "result")
+            .map_err(internal)?;
+        let overflowed = self
+            .builder()
+            .build_extract_value(pair, 1, "overflowed")
+            .map_err(internal)?
+            .into_int_value();
+        let current = self
+            .builder()
+            .get_insert_block()
+            .ok_or_else(|| internal("the builder has no block"))?;
+        let context = self.lowerer.context;
+        let no_overflow = context.insert_basic_block_after(current, "no_overflow");
+        let overflow = context.insert_basic_block_after(current, "overflow");
+        self.builder()
+            .build_conditional_branch(overflowed, overflow, no_overflow)
+            .map_err(internal)?;
+        self.builder().position_at_end(overflow);
+        self.lowerer.build_trap()?;
+        self.builder().position_at_end(no_overflow);
+        self.builder()
+            .build_store(self.data_slot(destination.local())?, result)
+            .map_err(internal)?;
+        self.branch(target)
     }
 
     /// Branches to the LLVM block of the BIR block `target`.

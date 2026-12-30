@@ -32,6 +32,12 @@
 //!   call of an extern function ([`InterpretOutcome::ExternCall`]) is
 //!   [`ObservedInterpretation::NotApplicable`], for which the harness checks only the native
 //!   result (decision 0017-first-output-slice, §8).
+//! - A run that failed with a program error is [`ObservedInterpretation::Failed`] with the code
+//!   that the driver names for it ([`InterpretOutcome::Failed`]), which a fixture with
+//!   `trap = true` expects; an internal compiler error of the run is
+//!   [`ObservedInterpretation::Internal`], a mismatch. A program that ends by the trap signal of
+//!   the target (`Target::trap_signal`, `SIGILL` on x86-64 Linux) is [`Termination::Trapped`],
+//!   any other signal [`Termination::Abnormal`] (decision 0033-core-library-and-prelude, §7).
 //!
 //! A [`DriverError`] (an unreadable file, a missing or failing linker, an internal compiler
 //! error) or a disagreement between [`Compilation::has_errors`] and the build result makes the
@@ -60,6 +66,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write as _};
 use std::net::{Ipv4Addr, UdpSocket};
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::thread::{self, JoinHandle};
@@ -67,8 +74,8 @@ use std::time::{Duration, Instant};
 
 use backseat_diagnostics::Diagnostics;
 use backseat_driver::{
-    BuildOptions, BuildOutcome, Compilation, DEFAULT_TARGET, DriverError, InterpretOutcome,
-    LinkerDriver, Lld, musl_dir_from_environment,
+    BuildOptions, BuildOutcome, Compilation, DEFAULT_TARGET, DriverError, InternalError,
+    InterpretOutcome, LinkerDriver, Lld, musl_dir_from_environment,
 };
 use backseat_fixtures::{
     CompileOutcome, Fixture, ObservedInterpretation, ObservedOutcome, ObservedRun, Termination,
@@ -229,11 +236,26 @@ fn outcome(fixture: &Fixture) -> Result<ObservedOutcome, OutcomeError> {
 }
 
 /// Interprets the `main` function of `compilation` and reports how the interpretation ended.
+///
+/// An internal compiler error of the run is [`ObservedInterpretation::Internal`], which the
+/// harness reports as a mismatch; every other [`DriverError`] fails the fixture.
 fn interpret(compilation: &Compilation) -> Result<ObservedInterpretation, OutcomeError> {
-    Ok(match compilation.interpret_main()? {
+    let outcome = match compilation.interpret_main() {
+        Ok(outcome) => outcome,
+        Err(DriverError::Internal(error @ InternalError::Interpretation(_))) => {
+            return Ok(ObservedInterpretation::Internal(
+                DriverError::Internal(error).to_string(),
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    Ok(match outcome {
         InterpretOutcome::Returned(value) => ObservedInterpretation::Returned(value),
         InterpretOutcome::NotPerformed => ObservedInterpretation::NotPerformed,
-        InterpretOutcome::Failed(message) => ObservedInterpretation::Failed(message),
+        InterpretOutcome::Failed { message, code } => ObservedInterpretation::Failed {
+            message,
+            code: code.map(String::from),
+        },
         // The interpreter cannot call C functions: the comparison is not applicable (decision
         // 0017-first-output-slice, §8).
         InterpretOutcome::ExternCall { .. } => ObservedInterpretation::NotApplicable,
@@ -298,16 +320,24 @@ fn execute_with_args(
         });
     }
 
-    let termination = status.map_or(Termination::TimedOut, |status| {
-        status.code().map_or_else(
-            || Termination::Abnormal(status.to_string()),
-            Termination::Exited,
-        )
-    });
+    let termination = status.map_or(Termination::TimedOut, termination);
     Ok(ObservedRun::new(
         termination,
         String::from_utf8_lossy(&stdout),
     ))
+}
+
+/// How a program that ended with `status` terminated: with its exit status, by the trap signal
+/// of the fixtures' target (decision 0033-core-library-and-prelude, §7), or abnormally, e.g.
+/// by another signal.
+fn termination(status: ExitStatus) -> Termination {
+    if let Some(code) = status.code() {
+        return Termination::Exited(code);
+    }
+    if status.signal() == Some(DEFAULT_TARGET.trap_signal()) {
+        return Termination::Trapped;
+    }
+    Termination::Abnormal(status.to_string())
 }
 
 /// The command that runs `program` with `args` in new user and network namespaces (decision
