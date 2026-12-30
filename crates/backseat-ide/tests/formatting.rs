@@ -34,7 +34,12 @@ fn format(text: &str) -> Formatting {
 /// Checks that `formatting` of `document` is the result of
 /// `backseat_fmt::format` for the document's text.
 fn assert_matches_the_formatter(document: &Document, formatting: &Formatting) {
-    let formatted = backseat_fmt::format(document.file(), document.text()).unwrap();
+    let formatted = backseat_fmt::format(
+        document.file(),
+        document.text(),
+        &backseat_fmt::OperatorEnvironment::new(),
+    )
+    .unwrap();
     let expected = formatting.new_text().unwrap_or_else(|| document.text());
     assert_eq!(formatted.text(), expected);
 }

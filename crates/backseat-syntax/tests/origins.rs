@@ -168,7 +168,7 @@ fn a_taken_over_token_keeps_its_span_and_records_its_splice() {
     let [(message, labeled, _)] = &file.diagnostics(&parse)[..] else {
         panic!("expected one diagnostic: {:?}", parse.diagnostics());
     };
-    assert_eq!(message, "unsupported operator `+`");
+    assert_eq!(message, "unknown operator `+`");
     assert_eq!(labeled, "+");
     // The function runs from its first to its last token, which lie in the first literal.
     let function = parse.source_file().functions().next().unwrap();
@@ -209,7 +209,7 @@ fn tokens_that_splices_place_next_to_each_other_stay_separate_tokens() {
     let [(message, labeled, _)] = &file.diagnostics(&parse)[..] else {
         panic!("expected one diagnostic: {:?}", parse.diagnostics());
     };
-    assert_eq!(message, "unsupported operator `-`");
+    assert_eq!(message, "unknown operator `-`");
     assert_eq!(labeled, "$(x)");
 }
 

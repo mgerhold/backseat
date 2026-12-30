@@ -465,10 +465,10 @@ fn missing_arrow_and_return_type() {
 #[test]
 fn unexpected_token_before_body() {
     assert_single(
-        "function main() ~> I32 + 1 { 42 }",
-        "expected `{`, found `+`",
+        "function main() ~> I32 _ { 42 }",
+        "expected `{`, found `_`",
         23,
-        "+",
+        "_",
     );
 }
 
@@ -1046,4 +1046,32 @@ fn parameters_have_nodes() {
             ("b".to_owned(), ":".to_owned(), "Unit".to_owned()),
         ]
     );
+}
+
+#[test]
+fn operators_and_parentheses_in_type_positions() {
+    // Decision 0032, §15: an operator or `(` at the top of a type position is
+    // `E0023`, whatever the environment.
+    let operators = "operators in type positions are not supported yet";
+    assert_single("function f() ~> I32 + 1 { 42 }", operators, 20, "+");
+    assert_single("class C { x: -I32; }", operators, 13, "-");
+    assert_single("function f(x: *I32) ~> I32 { 42 }", operators, 14, "*");
+    assert_single(
+        "class C { x: (I32); }",
+        "parenthesized types are not supported yet",
+        13,
+        "(",
+    );
+    for text in ["function f() ~> I32 + 1 { 42 }", "class C { x: (I32); }"] {
+        let diagnostic = &diagnostics(text)[0];
+        assert_eq!(
+            diagnostic.code().map(DiagnosticCode::as_str),
+            Some("E0023"),
+            "{text:?}"
+        );
+        assert_eq!(
+            diagnostic.primary_label().unwrap().message(),
+            Some("not supported yet")
+        );
+    }
 }

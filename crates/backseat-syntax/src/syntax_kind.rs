@@ -165,6 +165,16 @@ pub enum SyntaxKind {
     ClassExpr,
     /// A compile-time expression: `comptime` followed by its operand.
     ComptimeExpr,
+    /// A parenthesized expression (decision 0032, §11): `(`, the expression
+    /// and `)`.
+    ParenExpr,
+    /// An infix operator application (decision 0032, §12): the left
+    /// operand, the operator (a [`Punct`](Self::Punct) token) and the right
+    /// operand.
+    InfixExpr,
+    /// A prefix operator application (decision 0032, §12): the operator (a
+    /// [`Punct`](Self::Punct) token) and the operand.
+    PrefixExpr,
     /// An unsafe block, an expression (decision 0017, §5): the `unsafe`
     /// keyword followed by a [`Block`](Self::Block) whose token group holds
     /// the parsed statements and tail expression.
@@ -277,6 +287,9 @@ impl SyntaxKind {
             Self::Path => "Path",
             Self::ClassExpr => "ClassExpr",
             Self::ComptimeExpr => "ComptimeExpr",
+            Self::ParenExpr => "ParenExpr",
+            Self::InfixExpr => "InfixExpr",
+            Self::PrefixExpr => "PrefixExpr",
             Self::UnsafeBlock => "UnsafeBlock",
             Self::TokenSequence => "TokenSequence",
             Self::Splice => "Splice",
@@ -290,7 +303,7 @@ impl SyntaxKind {
 }
 
 /// All kinds in declaration order, i.e. indexed by their raw value.
-const ALL: [SyntaxKind; 64] = [
+const ALL: [SyntaxKind; 67] = [
     SyntaxKind::Whitespace,
     SyntaxKind::LineComment,
     SyntaxKind::BlockComment,
@@ -347,6 +360,9 @@ const ALL: [SyntaxKind; 64] = [
     SyntaxKind::Path,
     SyntaxKind::ClassExpr,
     SyntaxKind::ComptimeExpr,
+    SyntaxKind::ParenExpr,
+    SyntaxKind::InfixExpr,
+    SyntaxKind::PrefixExpr,
     SyntaxKind::UnsafeBlock,
     SyntaxKind::TokenSequence,
     SyntaxKind::Splice,
@@ -386,7 +402,7 @@ mod tests {
         for kind in ALL {
             assert_eq!(SyntaxKind::from_raw(u16::from(kind)), Some(kind));
         }
-        assert_eq!(SyntaxKind::from_raw(64), None);
+        assert_eq!(SyntaxKind::from_raw(67), None);
         assert_eq!(SyntaxKind::from_raw(u16::MAX), None);
     }
 
@@ -420,6 +436,9 @@ mod tests {
                 SyntaxKind::Path,
                 SyntaxKind::ClassExpr,
                 SyntaxKind::ComptimeExpr,
+                SyntaxKind::ParenExpr,
+                SyntaxKind::InfixExpr,
+                SyntaxKind::PrefixExpr,
                 SyntaxKind::UnsafeBlock,
                 SyntaxKind::TokenSequence,
                 SyntaxKind::Splice,

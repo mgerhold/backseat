@@ -14,7 +14,10 @@ use backseat_ast::{
     Stmt, Token, TokenSequence, TypeExpr, lower,
 };
 use backseat_base::{LineIndex, SourceMap};
-use backseat_syntax::{SyntaxKind, parse, parse_structure};
+use backseat_syntax::{
+    Associativity, Fixity, OperatorEnvironment, SyntaxKind, parse, parse_structure,
+    parse_with_environment,
+};
 
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
 const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
@@ -83,9 +86,41 @@ fn lower_text(text: &str) -> (SourceMap, Ast) {
 /// Renders the source text, the AST dump and the syntax diagnostics of
 /// `text`, for snapshots.
 fn render(text: &str) -> String {
+    render_with(text, &OperatorEnvironment::new())
+}
+
+/// An environment with the left-associative infix operators `+` and `*`
+/// and the prefix operator `-`, in the groups `Additive < Multiplicative <
+/// Negation`.
+fn operators() -> OperatorEnvironment {
+    let mut environment = OperatorEnvironment::new();
+    let additive = environment.add_group("Additive");
+    let multiplicative = environment.add_group("Multiplicative");
+    let negation = environment.add_group("Negation");
+    environment.add_relation(multiplicative, additive).unwrap();
+    environment.add_relation(negation, multiplicative).unwrap();
+    environment.add_infix("+", additive, Associativity::Left);
+    environment.add_infix("*", multiplicative, Associativity::Left);
+    environment.add_prefix("-", negation);
+    environment
+}
+
+/// Parses and lowers `text` with `environment` and returns the source map
+/// and the AST.
+fn lower_with(text: &str, environment: &OperatorEnvironment) -> (SourceMap, Ast) {
     let mut sources = SourceMap::new();
     let file = sources.add("test.bs", text).unwrap();
-    let parse = parse(file, text).unwrap();
+    let parse = parse_with_environment(file, text, environment).unwrap();
+    let ast = lower(&parse).unwrap();
+    (sources, ast)
+}
+
+/// Renders the source text, the AST dump and the syntax diagnostics of
+/// `text`, parsed with `environment`, for snapshots.
+fn render_with(text: &str, environment: &OperatorEnvironment) -> String {
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", text).unwrap();
+    let parse = parse_with_environment(file, text, environment).unwrap();
     let ast = lower(&parse).unwrap();
     let mut output = format!(
         "--- source ---\n{text}\n--- ast ---\n{}",
@@ -300,7 +335,9 @@ fn literal_value(literal: &str) -> Option<IntValue> {
         | Expr::Unit
         | Expr::TokenSequence(_)
         | Expr::Path { .. }
-        | Expr::Class(_)) => {
+        | Expr::Class(_)
+        | Expr::Group { .. }
+        | Expr::Operator { .. }) => {
             panic!("unexpected expression {other:?}")
         }
     }
@@ -1505,4 +1542,106 @@ fn single_file(provenance: backseat_ast::Provenance) -> Ast {
 /// test begins.
 fn first_module(ast: &Ast) -> backseat_ast::ModuleId {
     ast.modules().next().unwrap()
+}
+
+#[test]
+fn operators_and_parentheses() {
+    // Decision 0032, §12 and §18: operator applications with symbol and
+    // fixity, groups with their inner expression.
+    insta::assert_snapshot!(
+        [
+            "function main() ~> I32 { -a * (b + c) + f((1))(2) }",
+            "function main() ~> I32 { comptime let x = (1) + - -2; (comptime x) * ((x)) }",
+        ]
+        .map(|text| render_with(text, &operators()))
+        .join("\n")
+    );
+}
+
+#[test]
+fn erroneous_operators_and_parentheses() {
+    insta::assert_snapshot!(
+        [
+            "function main() ~> I32 { 1 + }",
+            "function main() ~> I32 { f(1 +, -) }",
+            "function main() ~> I32 { (1 }",
+            "function main() ~> I32 { () }",
+            "function main() ~> I32 { (1, 2) }",
+            "function main() ~> I32 { 1 2 + 3 }",
+        ]
+        .map(|text| render_with(text, &operators()))
+        .join("\n")
+    );
+}
+
+#[test]
+fn operator_and_group_spans() {
+    // An operator application spans its operands, a group its parentheses.
+    let text = "function main() ~> I32 { -a * (b + c) }";
+    let (sources, ast) = lower_with(text, &operators());
+    let file = file_module(&ast);
+    let (_, function) = ast.functions(file).next().unwrap();
+    let tail = ast.block(function.body()).unwrap().tail().unwrap();
+    let span_text = |id: ExprId| {
+        sources
+            .resolve(ast.provenance(id).unwrap().span().unwrap())
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(span_text(tail), "-a * (b + c)");
+    let Some(Expr::Operator {
+        symbol,
+        fixity,
+        operands,
+    }) = ast.expr(tail)
+    else {
+        panic!("expected an operator application");
+    };
+    assert_eq!((symbol.text(), *fixity), ("*", Fixity::Infix));
+    let [negation, group] = operands.as_slice() else {
+        panic!("expected two operands");
+    };
+    assert_eq!(span_text(*negation), "-a");
+    assert!(matches!(
+        ast.expr(*negation),
+        Some(Expr::Operator { fixity: Fixity::Prefix, operands, .. }) if operands.len() == 1
+    ));
+    assert_eq!(span_text(*group), "(b + c)");
+    let Some(Expr::Group { inner }) = ast.expr(*group) else {
+        panic!("expected a group");
+    };
+    assert_eq!(span_text(*inner), "b + c");
+    assert_eq!(ast.ungrouped(*group), *inner);
+    assert_eq!(ast.ungrouped(*inner), *inner);
+}
+
+#[test]
+fn deeply_nested_operators_and_parentheses_lower() {
+    // The deepest chains and nestings that the parser accepts.
+    for body in [
+        format!("x{}", " + x".repeat(255)),
+        format!("{}x{}", "(".repeat(255), ")".repeat(255)),
+        format!("{}x", "- ".repeat(255)),
+    ] {
+        let text = format!("function main() ~> I32 {{ {body} }}");
+        let mut sources = SourceMap::new();
+        let file = sources.add("deep.bs", text.as_str()).unwrap();
+        let parse = parse_with_environment(file, &text, &operators()).unwrap();
+        assert_eq!(parse.diagnostics().as_slice(), []);
+        let ast = lower(&parse).unwrap();
+        let (_, function) = ast.functions(file_module(&ast)).next().unwrap();
+        let mut current = ast.block(function.body()).unwrap().tail().unwrap();
+        let mut depth = 0;
+        loop {
+            current = match ast.expr(current) {
+                Some(Expr::Group { inner }) => *inner,
+                Some(Expr::Operator { operands, .. }) => operands[0],
+                _ => break,
+            };
+            depth += 1;
+        }
+        assert_eq!(depth, 255);
+        assert_eq!(ast.expr(current), Some(&Expr::Name("x".into())));
+        assert!(ast.dump(&LineIndex::new(&text).unwrap()).lines().count() > 255);
+    }
 }

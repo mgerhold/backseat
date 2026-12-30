@@ -96,7 +96,9 @@ impl Iterator for ExprWalk<'_> {
                         .extend(args.iter().rev().map(|&arg| WalkEvent::Enter(arg)));
                     self.pending.push(WalkEvent::Enter(*callee));
                 }
-                Some(Expr::Comptime { operand }) => self.pending.push(WalkEvent::Enter(*operand)),
+                Some(Expr::Comptime { operand } | Expr::Group { inner: operand }) => {
+                    self.pending.push(WalkEvent::Enter(*operand));
+                }
                 Some(Expr::Unsafe { body }) => {
                     if let Some(block) = self.ast.block(*body) {
                         let statements = block.statements().iter().filter_map(|&statement| {
@@ -135,12 +137,15 @@ impl Iterator for ExprWalk<'_> {
                         .extend(children.iter().rev().map(|&child| WalkEvent::Enter(child)));
                 }
                 // The left side of a path is a type position, which the
-                // scopes walk as an owner of its own.
+                // scopes walk as an owner of its own. The operands of an
+                // operator are not analyzed until operators are supported
+                // (`E0023`).
                 Some(
                     Expr::IntLiteral(_)
                     | Expr::Name(_)
                     | Expr::Unit
                     | Expr::Path { .. }
+                    | Expr::Operator { .. }
                     | Expr::Error,
                 )
                 | None => {}

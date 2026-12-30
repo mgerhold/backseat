@@ -18,7 +18,7 @@
 use backseat_syntax::{Fragment, SyntaxNode};
 
 use crate::class;
-use crate::input::{Element, Input};
+use crate::input::{Element, Input, NO_OPERATORS};
 use crate::plan;
 use crate::writer::Writer;
 
@@ -120,7 +120,13 @@ impl<'a> Literal<'a> {
                 let level = writer.line_level();
                 writer.text(OPEN);
                 writer.line_break(level + 1, false);
-                let input = Input::new(writer.input().file(), text, root, *first_column);
+                let input = Input::new(
+                    writer.input().file(),
+                    text,
+                    root,
+                    *first_column,
+                    &NO_OPERATORS,
+                );
                 let mut nested = Writer::nested(&input, writer);
                 if *members {
                     let items = plan::plan_members(&input, root, &[]);

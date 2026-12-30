@@ -1060,6 +1060,8 @@ impl BodyScopes {
                         | Expr::IntLiteral(_)
                         | Expr::Unit
                         | Expr::TokenSequence(_)
+                        | Expr::Group { .. }
+                        | Expr::Operator { .. }
                         | Expr::Error,
                     )
                     | None => {}

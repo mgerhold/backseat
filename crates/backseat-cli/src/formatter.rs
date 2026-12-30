@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 use backseat_base::SourceMap;
 use backseat_diagnostics::{ColorMode, Diagnostic, DiagnosticCode, Renderer, Severity};
 use backseat_driver::DriverError;
+use backseat_fmt::OperatorEnvironment;
 use backseat_project::{Input, LoadError};
 
 use crate::args::FmtArgs;
@@ -143,7 +144,7 @@ fn format_file(
         }
     };
     let formatted = match kind {
-        FileKind::Source => backseat_fmt::format(file, &text),
+        FileKind::Source => backseat_fmt::format(file, &text, &OperatorEnvironment::new()),
         FileKind::ProjectFile => backseat_fmt::format_project_file(file, &text),
     };
     let formatted = match formatted {

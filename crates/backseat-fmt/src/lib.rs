@@ -92,8 +92,28 @@
 //!   continuation line one level deeper; line comments and multi-line block comments always end
 //!   their line. The lines of a multi-line block comment move together with its first line. In
 //!   a comment-only body, each comment is on its own line.
+//! - Operators (decision 0032, §17): infix operators with one space on both sides
+//!   (`a + b * c`), prefix operators attached to their operand (`-x`, `-(a + b)`), except for
+//!   one space before an operand that starts with a run (`- -x`), so that two runs are never
+//!   written next to each other. Parentheses `(a + b)` have no space inside and are never
+//!   inserted or removed. Positions inside an operator application and inside parentheses are
+//!   continuation positions for comments. The bodies are parsed with the operator environment
+//!   that [`format()`] is given; a body with an operator that is not in it (`E0024`),
+//!   operators that need parentheses (`E0079`) or a silent stop at an operator of an error
+//!   group (decision 0032, §7) is erroneous and kept as written.
+//! - Long operator chains (decision 0032, §17): the **outermost chain** of an expression (the
+//!   operator applications at its top, below a `comptime` and through prefix operators, not
+//!   inside parentheses, arguments, literals or blocks) is **broken** when a comment at its
+//!   top level forces a line break or when its flat text, with the text before it on its line
+//!   and the `,`, `)` or `;` that follows it, does not fit in 100 columns (measured up to the
+//!   first line break that the output must contain); inside a flat argument list it stays
+//!   flat. A broken chain keeps its first operand on the line where the expression starts and
+//!   starts a new line, one level deeper, before each operator of its loosest group on its
+//!   spine (for a left-associative group the left operands of the same group, for a
+//!   right-associative one the right operands); other chains and parentheses are never broken
+//!   at operators.
 //! - Lines are at most 100 columns wide (in Unicode scalar values, trailing comments not
-//!   counted) where calls can be split: calls are split from the outermost inwards, one argument
+//!   counted) where calls and operator chains can be split: calls are split from the outermost inwards, one argument
 //!   per line with a trailing comma and the `)` on its own line. The `,`, `(` or `;` that
 //!   follows a call is counted; there is no line break after `comptime` or `=`. An author's
 //!   trailing comma, or a comment that forces a line break inside the argument list, keeps the
@@ -137,12 +157,13 @@
 //!
 //! ```
 //! use backseat_base::SourceMap;
+//! use backseat_syntax::OperatorEnvironment;
 //!
 //! let text = "function answer()~>I32{42}\nfunction main() ~> I32 { answer( ) }";
 //! let mut sources = SourceMap::new();
 //! let file = sources.add("answer.bs", text)?;
 //!
-//! let formatted = backseat_fmt::format(file, text)?;
+//! let formatted = backseat_fmt::format(file, text, &OperatorEnvironment::new())?;
 //! assert!(formatted.diagnostics().is_empty());
 //! assert_eq!(
 //!     formatted.text(),
@@ -161,7 +182,7 @@ mod writer;
 
 use backseat_base::{FileId, TextRange};
 use backseat_diagnostics::Diagnostics;
-pub use backseat_syntax::TextTooLargeError;
+pub use backseat_syntax::{OperatorEnvironment, TextTooLargeError};
 
 use backseat_syntax::SyntaxNode;
 
@@ -209,7 +230,12 @@ impl Formatted {
     }
 }
 
-/// Formats `text`, the source text of `file` (decision 0008): a module or a single file.
+/// Formats `text`, the source text of `file` (decision 0008): a module or a single file, whose
+/// bodies are parsed with the operators of `environment` (decision 0032, §17).
+///
+/// The environment is the operator set of the module; until operator sets are supplied
+/// (decision 0031, §20, tasks 3 and 10), callers pass the empty environment,
+/// [`OperatorEnvironment::new`]. The formatter never executes code.
 ///
 /// `file` is only used for the spans of the returned diagnostics.
 ///
@@ -217,13 +243,18 @@ impl Formatted {
 ///
 /// Returns [`TextTooLargeError`] if `text` is too large to be parsed (more than `u32::MAX`
 /// bytes).
-pub fn format(file: FileId, text: &str) -> Result<Formatted, TextTooLargeError> {
-    let parse = backseat_syntax::parse(file, text)?;
+pub fn format(
+    file: FileId,
+    text: &str,
+    environment: &OperatorEnvironment,
+) -> Result<Formatted, TextTooLargeError> {
+    let parse = backseat_syntax::parse_with_environment(file, text, environment)?;
     Ok(format_parse(
         file,
         text,
         &parse.syntax(),
         parse.diagnostics(),
+        environment,
     ))
 }
 
@@ -245,18 +276,20 @@ pub fn format_project_file(file: FileId, text: &str) -> Result<Formatted, TextTo
         text,
         &parse.syntax(),
         parse.diagnostics(),
+        &input::NO_OPERATORS,
     ))
 }
 
-/// Formats `text`, the source text of `file`, whose CST is rooted at `root`, given its lexical
-/// and syntax diagnostics.
+/// Formats `text`, the source text of `file`, whose CST is rooted at `root` and was parsed with
+/// `environment`, given its lexical and syntax diagnostics.
 fn format_parse(
     file: FileId,
     text: &str,
     root: &SyntaxNode,
     diagnostics: &Diagnostics,
+    environment: &OperatorEnvironment,
 ) -> Formatted {
-    let input = Input::new(file, text, root, 0);
+    let input = Input::new(file, text, root, 0, environment);
     let plan = plan::plan(&input, root, diagnostics.as_slice());
     let mut verbatim_regions = Vec::new();
     plan::verbatim_regions(&plan.items, &mut verbatim_regions);

@@ -61,8 +61,12 @@
 //!   [`TokenSequence`] keeps its tokens unparsed, each a [`Token`] with its
 //!   kind, text and span, and lists its splices `$(expression)`, each a
 //!   [`Splice`] with its expression, the path `left::name`
-//!   ([`Expr::Path`], whose left side is a type position of its own) and
-//!   the anonymous class expression ([`Expr::Class`]);
+//!   ([`Expr::Path`], whose left side is a type position of its own),
+//!   the anonymous class expression ([`Expr::Class`]), grouping
+//!   parentheses ([`Expr::Group`], whose inner expression semantic analysis
+//!   treats as the group itself, see [`Ast::ungrouped`]) and the unresolved
+//!   operator application ([`Expr::Operator`] with its symbol, fixity and
+//!   operands, decision 0032, §11 and §12);
 //! - error nodes ([`TypeExpr::Error`], [`Expr::Error`]) for parts of
 //!   erroneous source that cannot be lowered, such as a malformed integer
 //!   literal.

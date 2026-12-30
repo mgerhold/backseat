@@ -1,5 +1,6 @@
 ---
 source: crates/backseat-syntax/tests/expression_dump.rs
+assertion_line: 205
 expression: "render_body(\"-1\")"
 ---
 SourceFile@0..29
@@ -27,5 +28,5 @@ SourceFile@0..29
         Whitespace@27..28 " "
       RBrace@28..29 "}"
 --- diagnostics ---
-error: unsupported operator `-` @ 25..26 "-"
-  label: not an operator here
+error: unknown operator `-` @ 25..26 "-"
+  label: not an active operator here

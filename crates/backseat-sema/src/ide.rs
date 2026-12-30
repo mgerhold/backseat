@@ -969,14 +969,23 @@ impl<'db> Names<'db> {
                 self.pending
                     .extend(args.iter().map(|&arg| Visit::Expr(arg)));
             }
-            Some(Expr::Comptime { operand }) => self.pending.push(Visit::Expr(*operand)),
+            Some(Expr::Comptime { operand } | Expr::Group { inner: operand }) => {
+                self.pending.push(Visit::Expr(*operand));
+            }
             Some(Expr::Unsafe { body }) => self.pending.push(Visit::Block(*body)),
             Some(Expr::Path { left, name }) => {
                 self.ident(name.as_ref(), NameNode::PathName(id));
                 self.pending.push(Visit::Type(*left));
             }
             Some(Expr::Class(class)) => self.pending.push(Visit::Class(*class)),
-            Some(Expr::IntLiteral(_) | Expr::Unit | Expr::TokenSequence(_) | Expr::Error)
+            // The operands of an operator are not analyzed (`E0023`).
+            Some(
+                Expr::IntLiteral(_)
+                | Expr::Unit
+                | Expr::TokenSequence(_)
+                | Expr::Operator { .. }
+                | Expr::Error,
+            )
             | None => {}
         }
     }

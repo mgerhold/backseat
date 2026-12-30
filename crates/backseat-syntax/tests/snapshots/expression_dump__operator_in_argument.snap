@@ -1,5 +1,6 @@
 ---
 source: crates/backseat-syntax/tests/expression_dump.rs
+assertion_line: 200
 expression: "render_body(\"f(1 + 2, 3)\")"
 ---
 SourceFile@0..38
@@ -41,5 +42,5 @@ SourceFile@0..38
         Whitespace@36..37 " "
       RBrace@37..38 "}"
 --- diagnostics ---
-error: unsupported operator `+` @ 29..30 "+"
-  label: not an operator here
+error: unknown operator `+` @ 29..30 "+"
+  label: not an active operator here

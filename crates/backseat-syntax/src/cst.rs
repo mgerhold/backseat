@@ -300,6 +300,25 @@ typed_node!(
 );
 
 typed_node!(
+    /// A parenthesized expression ([`SyntaxKind::ParenExpr`], decision
+    /// 0032, §11): `(`, the inner expression and `)`, e.g. `(a + b)`.
+    ParenExpr
+);
+
+typed_node!(
+    /// An infix operator application ([`SyntaxKind::InfixExpr`], decision
+    /// 0032, §12): the left operand, the operator and the right operand,
+    /// e.g. `a + b`.
+    InfixExpr
+);
+
+typed_node!(
+    /// A prefix operator application ([`SyntaxKind::PrefixExpr`], decision
+    /// 0032, §12): the operator and the operand, e.g. `-x`.
+    PrefixExpr
+);
+
+typed_node!(
     /// An unsafe block ([`SyntaxKind::UnsafeBlock`], decision 0017, §5):
     /// `unsafe { … }`, an expression whose body holds statements and an
     /// optional tail expression.
@@ -433,9 +452,11 @@ impl AstNode for Stmt {
     }
 }
 
-/// An expression: a literal, a name, a call, a path, a compile-time
-/// expression, an unsafe block, the unit literal, a token-sequence literal
-/// or an anonymous class.
+/// An expression of the expression stage.
+///
+/// It is a literal, a name, a call, a path, a compile-time expression, an
+/// unsafe block, the unit literal, a token-sequence literal, an anonymous
+/// class, a parenthesized expression or an operator application.
 ///
 /// Error nodes are not expressions: where the expression stage finds no
 /// valid expression, the tree has an [`SyntaxKind::ErrorNode`] or nothing.
@@ -459,6 +480,12 @@ pub enum Expr {
     Path(Path),
     /// An anonymous class.
     Class(ClassExpr),
+    /// A parenthesized expression.
+    Paren(ParenExpr),
+    /// An infix operator application.
+    Infix(InfixExpr),
+    /// A prefix operator application.
+    Prefix(PrefixExpr),
 }
 
 impl AstNode for Expr {
@@ -476,6 +503,9 @@ impl AstNode for Expr {
                 | SyntaxKind::TokenSequence
                 | SyntaxKind::Path
                 | SyntaxKind::ClassExpr
+                | SyntaxKind::ParenExpr
+                | SyntaxKind::InfixExpr
+                | SyntaxKind::PrefixExpr
         )
     }
 
@@ -499,6 +529,12 @@ impl AstNode for Expr {
             Some(Self::Path(Path { syntax }))
         } else if kind == SyntaxKind::ClassExpr {
             Some(Self::Class(ClassExpr { syntax }))
+        } else if kind == SyntaxKind::ParenExpr {
+            Some(Self::Paren(ParenExpr { syntax }))
+        } else if kind == SyntaxKind::InfixExpr {
+            Some(Self::Infix(InfixExpr { syntax }))
+        } else if kind == SyntaxKind::PrefixExpr {
+            Some(Self::Prefix(PrefixExpr { syntax }))
         } else {
             None
         }
@@ -515,6 +551,9 @@ impl AstNode for Expr {
             Self::TokenSequence(tokens) => &tokens.syntax,
             Self::Path(path) => &path.syntax,
             Self::Class(class) => &class.syntax,
+            Self::Paren(paren) => &paren.syntax,
+            Self::Infix(infix) => &infix.syntax,
+            Self::Prefix(prefix) => &prefix.syntax,
         }
     }
 }
@@ -1161,6 +1200,64 @@ impl ComptimeExpr {
 
     /// The operand, the expression evaluated at compile time. For
     /// `comptime f()()`, it is the call `f()()`.
+    #[must_use]
+    pub fn operand(&self) -> Option<Expr> {
+        child_node(&self.syntax)
+    }
+}
+
+impl ParenExpr {
+    /// The opening `(`.
+    #[must_use]
+    pub fn l_paren(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::LParen)
+    }
+
+    /// The inner expression, which is missing in erroneous source (`()`).
+    #[must_use]
+    pub fn inner(&self) -> Option<Expr> {
+        child_node(&self.syntax)
+    }
+
+    /// The closing `)`, which is missing if the body ends before it.
+    #[must_use]
+    pub fn r_paren(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::RParen)
+    }
+}
+
+impl InfixExpr {
+    /// The left operand.
+    #[must_use]
+    pub fn lhs(&self) -> Option<Expr> {
+        child_node(&self.syntax)
+    }
+
+    /// The operator token, a [`SyntaxKind::Punct`] run.
+    #[must_use]
+    pub fn operator(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Punct)
+    }
+
+    /// The right operand, which is missing in erroneous source.
+    #[must_use]
+    pub fn rhs(&self) -> Option<Expr> {
+        let operator = self.operator()?;
+        self.syntax
+            .children()
+            .filter(|child| child.text_range().start() >= operator.text_range().end())
+            .find_map(Expr::cast)
+    }
+}
+
+impl PrefixExpr {
+    /// The operator token, a [`SyntaxKind::Punct`] run.
+    #[must_use]
+    pub fn operator(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Punct)
+    }
+
+    /// The operand, which is missing in erroneous source.
     #[must_use]
     pub fn operand(&self) -> Option<Expr> {
         child_node(&self.syntax)

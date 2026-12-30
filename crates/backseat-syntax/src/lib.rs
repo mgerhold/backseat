@@ -11,7 +11,7 @@
 //! [Rowan](https://docs.rs/rowan).
 //!
 //! [`parse`] is the entry point for the later stages and tools: it runs both
-//! parsing stages with the core operator environment and returns the full
+//! parsing stages with the empty operator environment and returns the full
 //! CST. [`parse_structure`] runs only the structural parser, and
 //! [`parse_with_environment`] runs both stages with another
 //! [`OperatorEnvironment`]. [`parse_tokens`] parses the tokens of a
@@ -568,18 +568,20 @@
 //! # Expression parser
 //!
 //! The expression stage is the third parsing stage of decision record 0005,
-//! §10 (the second is the construction of the operator environment, which
-//! is fixed in Milestone 1). It is a Pratt parser: literals and names are
-//! its atoms, and every operator comes from the [`OperatorEnvironment`]
-//! passed to it. [`parse`] uses the
-//! [core environment](OperatorEnvironment::core), which contains only the
-//! postfix call and the postfix path `::` (decision 0020, §8). Compile-time
-//! syntax is core syntax, not part of the environment. The stage parses the
+//! §10 (the second is the construction of the operator environment). It is
+//! a shift/reduce parser over operator frames (decision 0032, §14): literals
+//! and names are its atoms, calls, paths and grouping parentheses are built
+//! in, and every infix and prefix operator comes from the
+//! [`OperatorEnvironment`] passed to it, with its precedence group and
+//! associativity. [`parse`] uses the empty environment, which has no
+//! operators, until the operator sets of a module are built (decision 0031,
+//! §20). Compile-time syntax is core syntax, not part of the environment.
+//! The stage parses the
 //! token group of every body, the type positions with argument groups,
 //! paths or anonymous classes, and the splices of token-sequence literals
 //! according to the expression grammar of decision 0005, §8, as amended by
 //! decisions 0009, §3, 0013, §1, 0016, §1, 0017, Grammar, 0020, Grammar,
-//! 0021, Grammar, and 0022, §2:
+//! 0021, Grammar, 0022, §2, and 0032, Grammar:
 //!
 //! ```text
 //! body_contents   = { statement } , [ expression ] ;  (* a function body *)
@@ -588,11 +590,14 @@
 //! statement      = comptime_let | expr_stmt ;
 //! comptime_let   = "comptime" , "let" , IDENT , "=" , expression , ";" ;
 //! expr_stmt      = expression , ";" ;
-//! expression     = comptime_expr | unsafe_block | postfix_expr ;
+//! expression     = comptime_expr | operator_expr ;
 //! comptime_expr  = "comptime" , expression ;
+//! operator_expr  = operand , { INFIX_OP , operand } ;  (* grouped by the environment *)
+//! operand        = PREFIX_OP , operand | unsafe_block | postfix_expr ;
 //! unsafe_block   = "unsafe" , "{" , unsafe_contents , "}" ;
-//! postfix_expr   = primary , { call_suffix | path_suffix } ;
-//! primary        = INT | IDENT | "unit" | token_sequence | class_expr ;
+//! postfix_expr   = primary , { call_suffix | path_suffix } ;  (* no path after paren_expr *)
+//! primary        = INT | IDENT | "unit" | token_sequence | class_expr | paren_expr ;
+//! paren_expr     = "(" , expression , ")" ;
 //! token_sequence = "`{" , { token | splice } , "}`" ;  (* tokens unparsed *)
 //! splice         = "$(" , expression , ")" ;
 //! class_expr     = "class" , class_body ;         (* member rules *)
@@ -611,7 +616,11 @@
 //! tail expression if the body ends after it. `comptime` followed by
 //! anything but `let` starts a compile-time expression, a prefix with the
 //! lowest precedence: its operand is the whole expression to its right, so
-//! `comptime f()()` evaluates `f()()`. The whole body of a compile-time
+//! `comptime f()()` evaluates `f()()`, and `comptime a + b` evaluates
+//! `a + b`. `comptime` stands only at the start of an expression, of an
+//! argument or of parenthesized contents, never as the operand of an
+//! operator (decision 0032, §10): `(comptime f)(x)` applies it to `f`
+//! alone. The whole body of a compile-time
 //! block is a compile-time context (decision 0013, §1), and so is a type
 //! position (decision 0020, §7). The body of an initialization is parsed
 //! as that of a compile-time block, with its `init` keyword as the start of
@@ -626,8 +635,25 @@
 //! rules of the structural parser, and the bodies of its members as any
 //! other bodies, each in a context of its own. A `::` follows a name, a
 //! call or another path; `comptime` applies to the whole path to its right,
-//! as to a call. An unsafe block is an expression but not a primary, so it takes
-//! no call suffix, and like any expression it needs a `;` as a statement.
+//! as to a call. An unsafe block is an operand but not a primary, so it takes
+//! no call suffix (decision 0017, §5), and like any expression it needs a
+//! `;` as a statement. Parentheses take a call suffix but no path:
+//! `(f)(x)` calls `f`, while `(Point)::seen()` is ``unexpected `::` ``.
+//!
+//! **Operators** (decision 0032, §3, §8, §9, §14): an infix operator is a
+//! run ([`SyntaxKind::Punct`]) that is an active infix operator of the
+//! environment and follows a complete operand; a prefix operator is an
+//! active prefix run where an operand starts. When an infix operator
+//! follows an operand, it is compared with the innermost open operator:
+//! one of a higher group shifts, one of a lower group reduces, equal groups
+//! shift if both are right-associative and reduce if both are
+//! left-associative; every other case, and unrelated groups, need
+//! parentheses (`E0079`). A prefix operator's operand extends over infix
+//! operators of higher groups and ends before lower ones; an infix operator
+//! of its own or of an unrelated group needs parentheses. As the right
+//! operand of an infix operator, and inside another prefix operator, a
+//! prefix operator needs no relation (`a * -b`, `- -x`). Operators that
+//! never meet need no relation (`a %% b + c * d`).
 //! Its contents are parsed recursively; a compile-time context around it
 //! continues inside it.
 //!
@@ -649,7 +675,11 @@
 //! the callee expression and a [`SyntaxKind::ArgumentList`] node with the
 //! `(`, the argument expressions, the `,` tokens and the `)`, or a
 //! [`SyntaxKind::ComptimeExpr`] node with the `comptime` keyword and the
-//! operand expression, or a [`SyntaxKind::UnsafeBlock`] node with the
+//! operand expression, or a [`SyntaxKind::ParenExpr`] node with the `(`, the
+//! expression and the `)` if it is closed, or a [`SyntaxKind::InfixExpr`]
+//! node with the left operand, the operator token and the right operand, or
+//! a [`SyntaxKind::PrefixExpr`] node with the operator token and the
+//! operand, or a [`SyntaxKind::UnsafeBlock`] node with the
 //! `unsafe` keyword and a [`SyntaxKind::Block`] node (the `{`, a token
 //! group with the parsed contents, and the `}` if it is closed), or a
 //! [`SyntaxKind::Path`] node with the left expression, the `::` and the name
@@ -698,7 +728,8 @@
 //!
 //! Missing parts are absent: an empty body has no expression, `f(,)` has an
 //! argument list with only `(`, `,` and `)`, an argument list that the body
-//! ends in lacks its `)`, and `comptime )` has no operand. Skipped tokens are
+//! ends in lacks its `)`, `comptime )` has no operand and `f(1 +)` has an
+//! infix application without its right operand. Skipped tokens are
 //! wrapped in [`SyntaxKind::ErrorNode`]s; error nodes are not expressions
 //! ([`cst::Expr`]). A nested `comptime` (see below) is parsed like any other,
 //! so it is a [`SyntaxKind::ComptimeExpr`] inside the operand or
@@ -729,7 +760,12 @@
 //!   `comptime let x = 1 comptime x` is a statement without `;` followed by
 //!   the tail expression.
 //! - **Without an operand,** a compile-time expression ends after its
-//!   `comptime`.
+//!   `comptime`, and an operator application after its operator.
+//! - **Inside parentheses,** the tokens after a problem up to the matching
+//!   `)` form one error node, and parsing continues after it.
+//! - **Operators that need parentheses** (`E0079`) end the body: the
+//!   remaining tokens form one error node. So do the problems of the
+//!   operators of an error group (decision 0032, §7), silently.
 //! - **Unsafe blocks:** an `unsafe` without `{` forms an unsafe block with
 //!   only the keyword. Inside an unsafe block, the tokens after a problem
 //!   up to the block's `}` form one error node, and parsing continues after
@@ -746,9 +782,23 @@
 //!
 //! The messages are:
 //!
-//! - "unsupported operator `+`" for a `Punct` token where an expression or
-//!   an operator may stand, and for a `(` after an expression if the
-//!   environment has no call operator;
+//! - for a run where an operand or an operator may stand that is not an
+//!   active operator of the position (`E0024`, "not an active operator
+//!   here"): "`*` is not a prefix operator" or "`~` is not an infix
+//!   operator" if the other fixity is active, else "unknown operator `<>`";
+//!   with the help "add a space between the operators: `* -`" if the run
+//!   splits into an active operator of the position followed by active
+//!   prefix operators (the first split from the left). A reserved character
+//!   and the runs `=`, `:` and `=>` are unexpected tokens instead;
+//! - "the operators `<+` and `+>` cannot be combined without parentheses"
+//!   (`E0079`) on the later operator, with a secondary label on the earlier
+//!   one, a note on the reason and the help "add parentheses around the
+//!   operation that comes first";
+//! - "expected an expression, found `comptime`" for a `comptime` as the
+//!   operand of an operator, with the help to put it in parentheses;
+//! - "expected an expression, found `)`" for `()`, with the help "the unit
+//!   value is `unit`"; "tuples are not supported yet" (`E0023`) on the first
+//!   `,` of `(a, b)`; "expected `)`, found …" after parenthesized contents;
 //! - "runtime `let` bindings are not supported yet" for a `let` that does
 //!   not follow `comptime`, anywhere in a function body outside unsafe
 //!   blocks;
@@ -759,9 +809,8 @@
 //!   keywords), in a compile-time block;
 //! - "compile-time blocks in function bodies are not supported yet" for a
 //!   `{` after `comptime` in a function body;
-//! - "parenthesized expressions are not supported yet" and "nested blocks
-//!   are not supported yet" for a `(` or another `{` where an expression is
-//!   expected;
+//! - "nested blocks are not supported yet" for another `{` where an
+//!   expression is expected;
 //! - "nested `comptime` is not allowed" for a `comptime` inside a
 //!   compile-time context (the body of a compile-time block, the operand of
 //!   a compile-time expression or the initializer of a `comptime let`), with
@@ -784,7 +833,7 @@
 //! - "classes are only declared at the top level" on the name of a named
 //!   class in an expression;
 //! - "unexpected `::`" after a literal, `unit`, a token sequence, an
-//!   anonymous class or an unsafe block, with the help that the left side of
+//!   anonymous class, an unsafe block or parentheses, with the help that the left side of
 //!   `::` is a type name or a call that returns a type, and "expected a
 //!   name, found …" after a `::`;
 //! - "unexpected `$(`" for a splice outside a token-sequence literal, with
@@ -795,27 +844,33 @@
 //!   problems of its members are those of the structural parser;
 //! - "nested `comptime` is not allowed" also for a `comptime` in a type
 //!   position, with the secondary label on the type position, and in a
-//!   splice of a literal in a compile-time context.
+//!   splice of a literal in a compile-time context;
+//! - "operators in type positions are not supported yet" and "parenthesized
+//!   types are not supported yet" (`E0023`, decision 0032, §15) for an
+//!   operator or a `(` at the top of a type position, whatever the
+//!   environment; the arguments of a call in a type position are ordinary
+//!   expressions.
 //!
 //! The primary label is on the token found; at the end of a body, it is on
 //! the `}` that closes the body (at the end of a splice, on its `)`).
 //!
 //! ## Depth limit
 //!
-//! The expression parser keeps open argument lists and compile-time
-//! expressions on an explicit stack; it recurses only into the contents of
+//! The expression parser keeps open argument lists, compile-time
+//! expressions, parentheses and operator applications on an explicit stack; it recurses only into the contents of
 //! unsafe blocks. Rowan, however, drops and compares trees recursively, so
 //! the height of an expression's tree is limited to 256 nodes. Each call
 //! adds a level to its callee and two levels to its arguments, so
 //! `f(f(…f()…))` can nest 128 calls and `f()()…` can chain 255 calls; a
 //! compile-time expression adds a level to its operand, a path adds a level
-//! to its left side, an unsafe block and an anonymous class (decision 0020,
+//! to its left side, an operator application is one level higher than its
+//! highest operand, parentheses add a level to their contents, an unsafe block and an anonymous class (decision 0020,
 //! §2) count as one level around their contents, and a splice counts as two
 //! levels (the literal and the splice) around its expression, which also
 //! bounds the recursion. A call, compile-time expression, path, unsafe
-//! block, anonymous class or splice beyond the limit is reported as
-//! "expression is nested too deeply" on its `(`, `comptime`, `::`,
-//! `unsafe`, `class` or `$(`, and the rest of the body forms one error
+//! block, anonymous class, splice, operator application or parentheses
+//! beyond the limit is reported as "expression is nested too deeply" on its
+//! `(`, `comptime`, `::`, `unsafe`, `class`, `$(` or operator, and the rest of the body forms one error
 //! node. The statement node of an initializer is not part of the
 //! expression's height.
 //!
@@ -830,7 +885,7 @@
 //! ```
 //! use backseat_base::SourceMap;
 //! use backseat_syntax::cst::Expr;
-//! use backseat_syntax::{OperatorEnvironment, parse, parse_with_environment};
+//! use backseat_syntax::{Associativity, OperatorEnvironment, parse, parse_with_environment};
 //!
 //! let mut sources = SourceMap::new();
 //! let text = "function main() ~> I32 { answer() }";
@@ -853,10 +908,19 @@
 //! assert_eq!(callee.ident().unwrap().text(), "answer");
 //! assert_eq!(call.argument_list().unwrap().arguments().count(), 0);
 //!
-//! // Without the call operator, the call is rejected.
-//! let parse = parse_with_environment(file, text, &OperatorEnvironment::new())?;
-//! let messages: Vec<_> = parse.diagnostics().iter().map(|d| d.message()).collect();
-//! assert_eq!(messages, ["unsupported operator `(`"]);
+//! // Operators come from the environment: without it, `+` is unknown.
+//! let text = "function main() ~> I32 { 1 + 2 }";
+//! let messages: Vec<_> = backseat_syntax::parse(file, text)?
+//!     .diagnostics()
+//!     .iter()
+//!     .map(|d| d.message().to_owned())
+//!     .collect();
+//! assert_eq!(messages, ["unknown operator `+`"]);
+//! let mut environment = OperatorEnvironment::new();
+//! let additive = environment.add_group("Additive");
+//! environment.add_infix("+", additive, Associativity::Left);
+//! let parse = parse_with_environment(file, text, &environment)?;
+//! assert!(parse.diagnostics().is_empty());
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
@@ -864,7 +928,7 @@
 //!
 //! [`parse_tokens`] parses a run of tokens from inside a file, such as the
 //! contents of a token-sequence literal that compile-time code passes to
-//! `inject`, as a source file: the structural parser, the core operator
+//! `inject`, as a source file: the structural parser, the empty operator
 //! environment and the expression stage, with the same grammar, recovery
 //! and diagnostics as for a file. The tokens are not lexed again; each
 //! keeps its kind and text, and their position in the file is the
@@ -1075,9 +1139,10 @@
 //! | `E0020` | Identifier not in Unicode Normalization Form C | "identifier … is not in Unicode Normalization Form C" |
 //! | `E0021` | Unexpected token | "expected …, found …" (structural parser and expression stage, including stray top-level tokens, a malformed parameter list or `comptime let`, a top-level `comptime` without `{`, a body after an extern header, a missing body, `unsafe` without `{` or `extern`, an empty statement, a class without a name, a token that cannot start a member, a malformed field or field initializer, `x::I32` in a parameter, an unclosed argument group of a type position, a `::` without a name, `class` without `{`, an empty splice, a malformed import path, `export` without a declaration or after `unsafe`, a missing project name or `;` in `project.bs`, `init` without `{` and `init` among the members of a class; a longer run where `=`, `:` or the glob `*` is matched by its text, with the help "add a space: …"), "unexpected `` }` ``", "unexpected `::`", "unexpected `$(`", "unexpected `#`" (the marker outside a token-sequence literal), "classes are only declared at the top level", "imports must come before the declarations of a file", "an initialization must come directly after the imports" |
 //! | `E0022` | Unclosed delimiter | "unclosed `{`" (also of a class), "unclosed token sequence", "unclosed `$(`" |
-//! | `E0023` | Syntax not supported yet | "unsafe functions are not supported yet", "ABI names are not supported yet", "access modifiers are not supported yet", "extern declarations in classes are not supported yet", "nested classes are not supported yet", "compile-time blocks in anonymous classes are not supported yet", "bindings are not supported in unsafe blocks yet", "parenthesized expressions are not supported yet", "nested blocks are not supported yet", "runtime `let` bindings are not supported yet", "bindings are not supported in compile-time blocks yet", "compile-time blocks in function bodies are not supported yet", "integer literal suffixes are not supported", "glob imports are not supported yet", "import aliases are not supported yet", "import groups are not supported yet", "re-exports are not supported yet", "imports in injected code are not supported yet", "exporting compile-time blocks is not supported yet", "class members cannot be exported", "injected declarations cannot be exported", "initializations cannot be exported", "injecting initializations is not supported yet", "bound names are not supported yet" (the marker `#` in a token-sequence literal, until bound names follow) |
-//! | `E0024` | Operator not in the operator environment | "unsupported operator …" (naming the whole run, e.g. `` `<>` ``) |
-//! | `E0025` | Expression nested too deeply | "expression is nested too deeply" |
+//! | `E0023` | Syntax not supported yet | "unsafe functions are not supported yet", "ABI names are not supported yet", "access modifiers are not supported yet", "extern declarations in classes are not supported yet", "nested classes are not supported yet", "compile-time blocks in anonymous classes are not supported yet", "bindings are not supported in unsafe blocks yet", "nested blocks are not supported yet", "runtime `let` bindings are not supported yet", "bindings are not supported in compile-time blocks yet", "compile-time blocks in function bodies are not supported yet", "integer literal suffixes are not supported", "glob imports are not supported yet", "import aliases are not supported yet", "import groups are not supported yet", "re-exports are not supported yet", "imports in injected code are not supported yet", "exporting compile-time blocks is not supported yet", "class members cannot be exported", "injected declarations cannot be exported", "initializations cannot be exported", "injecting initializations is not supported yet", "bound names are not supported yet" (the marker `#` in a token-sequence literal, until bound names follow), "tuples are not supported yet" (on the first `,` of `(a, b)`), "operators in type positions are not supported yet", "parenthesized types are not supported yet" |
+//! | `E0024` | Operator not in the operator environment | "unknown operator …" (naming the whole run, e.g. `` `<>` ``), "`*` is not a prefix operator", "`~` is not an infix operator", with the help "add a space between the operators: …" if the run splits |
+//! | `E0025` | Expression nested too deeply | "expression is nested too deeply" (calls, `comptime`, operators and parentheses each add a level) |
+//! | `E0079` | Operators that need parentheses | "the operators `<+` and `+>` cannot be combined without parentheses" |
 //! | `E0037` | `comptime` inside a compile-time context (also a type position or a splice in one) | "nested `comptime` is not allowed" |
 //! | `E0052` | `extern` without `unsafe` | "extern functions must be declared `unsafe`" |
 //! | `E0055` | A project name that does not start with a lowercase letter | "project … must start with a lowercase letter" |
@@ -1099,7 +1164,8 @@ pub use cst::{BackseatLanguage, SyntaxElement, SyntaxNode, SyntaxToken};
 pub use lexer::{Lexed, TextTooLargeError, Token, lex};
 pub use literal::IntLiteralDigits;
 pub use operator::{
-    Associativity, Fixity, Operator, OperatorEnvironment, OperatorForm, Precedence,
+    Associativity, CycleError, Fixity, GroupId, GroupOrder, InfixOperator, OperatorEnvironment,
+    PrefixOperator,
 };
 pub use origin::{SpanMap, TokenOrigin};
 pub use parser::{

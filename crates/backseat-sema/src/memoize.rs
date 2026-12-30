@@ -97,6 +97,8 @@ pub(crate) fn check_arguments(
 /// The diagnostic `E0060` for the argument `arg` of `Memoize` if it is not
 /// a memoizable factory.
 fn argument_problem(db: &Database, arg: ExprId) -> Option<Diagnostic> {
+    // A group is its contents (decision 0032-operator-syntax, §11).
+    let arg = db.program_now().ungrouped(arg);
     let span = node_span(db, arg.into());
     let ty = match db.program_now().expr(arg)? {
         Expr::Path { .. } if !is_name(db, arg) => return None,
@@ -140,6 +142,8 @@ fn argument_problem(db: &Database, arg: ExprId) -> Option<Diagnostic> {
         | Expr::Unit
         | Expr::TokenSequence(_)
         | Expr::Class(_)
+        | Expr::Group { .. }
+        | Expr::Operator { .. }
         | Expr::Error => db.type_of_now(arg)?,
     };
     let label = match ty {

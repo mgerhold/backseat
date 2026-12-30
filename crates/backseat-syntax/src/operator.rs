@@ -3,215 +3,377 @@
 //! Decision 6 (architecture §8) stages parsing into structural parsing,
 //! operator environment construction and expression parsing. An
 //! [`OperatorEnvironment`] is the data passed from the second stage to the
-//! third: the expression parser knows no operator of its own and accepts
-//! exactly the operators of its environment. In Milestone 1 there are no
-//! operator declarations, so the environment is the fixed
-//! [core environment](OperatorEnvironment::core) of decision 0005, §10.
-//! Operator declarations and their activation are Milestone 4 work; the enums
-//! below are `#[non_exhaustive]` because that work adds variants to them.
+//! third (decision 0032, §13): the **infix** and **prefix** operators that
+//! are active in a module, keyed by symbol (the text of a run, decision
+//! 0032, §1) and fixity, each with its **precedence group**, and for an
+//! infix operator its [`Associativity`]; and the groups with the
+//! precomputed **relation** of decision 0032, §7, so that the parser
+//! compares two groups in constant time.
+//!
+//! Calls `f(x)`, paths `T::name` and grouping parentheses `(x)` are built
+//! into the expression parser, with the highest precedence; they are not
+//! entries of an environment (decision 0031, §3; decision 0032, §13).
+//! Operators come from libraries: the operator set of a module (decision
+//! 0033, §11) is built without executing code and turned into an
+//! environment. The [empty environment](OperatorEnvironment::new) has no
+//! operators; every run in an expression is then an unknown operator
+//! (`E0024`).
 
-/// The syntactic form of an operator: which tokens it consists of and what
-/// it applies to.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[non_exhaustive]
-pub enum OperatorForm {
-    /// The call `callee(arguments)`: a `(`, comma-separated argument
-    /// expressions with an optional trailing comma, and a `)`, applied to the
-    /// callee expression on its left (decision 0005, §8).
-    Call,
-    /// The path `left::name`: a `::` and a name, applied to the type
-    /// expression on its left (decision 0020, §8).
-    Path,
+use std::collections::BTreeMap;
+
+/// A precedence group of an [`OperatorEnvironment`], identified by its
+/// index in the environment.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct GroupId(u32);
+
+impl GroupId {
+    /// The index of the group in its environment.
+    fn index(self) -> usize {
+        usize::try_from(self.0).unwrap_or(usize::MAX)
+    }
 }
 
 /// Where an operator stands relative to its operands.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[non_exhaustive]
-pub enum Fixity {
-    /// After its operand, like the call `f()`.
-    Postfix,
-}
-
-/// How repeated applications of operators of equal precedence group.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[non_exhaustive]
-pub enum Associativity {
-    /// To the left: `f()()` is `(f())()`.
-    Left,
-}
-
-/// The precedence of an operator: an operator of higher precedence binds
-/// tighter.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct Precedence(u16);
+pub enum Fixity {
+    /// Between its two operands: `a + b`.
+    Infix,
+    /// Before its operand: `-x`.
+    Prefix,
+}
 
-impl Precedence {
-    /// The highest precedence.
-    pub const MAX: Self = Self(u16::MAX);
-
-    /// The precedence with the level `level`; higher levels bind tighter.
+impl Fixity {
+    /// The word for the fixity in messages and dumps: `infix` or `prefix`.
     #[must_use]
-    pub const fn new(level: u16) -> Self {
-        Self(level)
-    }
-
-    /// The level of the precedence.
-    #[must_use]
-    pub const fn level(self) -> u16 {
-        self.0
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Infix => "infix",
+            Self::Prefix => "prefix",
+        }
     }
 }
 
-/// An operator of an [`OperatorEnvironment`]: its form, fixity, precedence
-/// and associativity.
+/// How chained applications of infix operators of one group group
+/// (decision 0032, §8).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Operator {
-    /// The syntactic form.
-    form: OperatorForm,
-    /// Where the operator stands relative to its operands.
-    fixity: Fixity,
-    /// How tightly the operator binds.
-    precedence: Precedence,
-    /// How repeated applications group.
+pub enum Associativity {
+    /// To the left: `a - b - c` is `(a - b) - c`.
+    Left,
+    /// To the right: `a ~~ b ~~ c` is `a ~~ (b ~~ c)`.
+    Right,
+    /// Not at all: the operator cannot be chained with an operator of its
+    /// own group without parentheses.
+    None,
+}
+
+/// How two precedence groups relate (decision 0032, §7).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum GroupOrder {
+    /// The same group.
+    Equal,
+    /// The first group binds tighter than the second.
+    Greater,
+    /// The first group binds less tightly than the second.
+    Less,
+    /// No declared relation, or an error group is involved.
+    Unrelated,
+}
+
+/// An active infix operator: its group and associativity.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct InfixOperator {
+    /// The precedence group.
+    group: GroupId,
+    /// How chained applications group.
     associativity: Associativity,
 }
 
-impl Operator {
-    /// The call operator of the core environment (decision 0005, §10): the
-    /// postfix call form, left associative, with the highest precedence.
-    pub const CALL: Self = Self::new(
-        OperatorForm::Call,
-        Fixity::Postfix,
-        Precedence::MAX,
-        Associativity::Left,
-    );
-
-    /// The path operator of the core environment (decision 0020, Grammar):
-    /// the postfix `::` form with the precedence and the associativity of
-    /// the call, so `Box(I32)::get()` is `((Box(I32))::get)()`.
-    pub const PATH: Self = Self::new(
-        OperatorForm::Path,
-        Fixity::Postfix,
-        Precedence::MAX,
-        Associativity::Left,
-    );
-
-    /// An operator with the given properties.
+impl InfixOperator {
+    /// The precedence group.
     #[must_use]
-    pub const fn new(
-        form: OperatorForm,
-        fixity: Fixity,
-        precedence: Precedence,
-        associativity: Associativity,
-    ) -> Self {
-        Self {
-            form,
-            fixity,
-            precedence,
-            associativity,
-        }
+    pub const fn group(self) -> GroupId {
+        self.group
     }
 
-    /// The syntactic form.
-    #[must_use]
-    pub const fn form(self) -> OperatorForm {
-        self.form
-    }
-
-    /// Where the operator stands relative to its operands.
-    #[must_use]
-    pub const fn fixity(self) -> Fixity {
-        self.fixity
-    }
-
-    /// How tightly the operator binds.
-    #[must_use]
-    pub const fn precedence(self) -> Precedence {
-        self.precedence
-    }
-
-    /// How repeated applications group.
+    /// How chained applications group.
     #[must_use]
     pub const fn associativity(self) -> Associativity {
         self.associativity
     }
 }
 
-/// The operators that the expression parser accepts.
+/// An active prefix operator: its group.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct PrefixOperator {
+    /// The precedence group.
+    group: GroupId,
+}
+
+impl PrefixOperator {
+    /// The precedence group.
+    #[must_use]
+    pub const fn group(self) -> GroupId {
+        self.group
+    }
+}
+
+/// A precedence group of an environment.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Group {
+    /// The printable name, e.g. `core::Additive`.
+    name: String,
+    /// Whether the group stands for an unknown group (decision 0032, §7):
+    /// it is unrelated to every group, and the parser stops silently where
+    /// it would need its relation.
+    error: bool,
+}
+
+/// The edge that [`OperatorEnvironment::add_relation`] rejected because it
+/// would make the relation cyclic (decision 0032, §7, `E0078`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, thiserror::Error)]
+#[error("the relation between the groups would be cyclic")]
+pub struct CycleError;
+
+/// The operators that the expression parser accepts, with their groups and
+/// the relation between the groups (decision 0032, §13).
 ///
-/// Literals and names are atoms of the parser, not operators, so they are
-/// accepted with every environment. An environment contains at most one
-/// operator per form and fixity.
-///
-/// With only postfix operators, precedence and associativity do not change
-/// the parse: a postfix operator applies to the whole expression on its left,
-/// so repeated applications group to the left. They are part of the
-/// environment for the operators that Milestone 4 adds.
+/// Literals, names, calls, paths and parentheses are built into the
+/// parser and are accepted with every environment. An environment holds at
+/// most one infix and at most one prefix operator per symbol.
 ///
 /// ```
-/// use backseat_syntax::{Operator, OperatorEnvironment};
+/// use backseat_syntax::{Associativity, GroupOrder, OperatorEnvironment};
 ///
-/// assert_eq!(
-///     OperatorEnvironment::core().operators(),
-///     [Operator::CALL, Operator::PATH]
-/// );
-/// assert_eq!(OperatorEnvironment::new().operators(), []);
-/// assert_eq!(
-///     OperatorEnvironment::new()
-///         .with_operator(Operator::CALL)
-///         .with_operator(Operator::PATH),
-///     OperatorEnvironment::core()
-/// );
+/// let mut environment = OperatorEnvironment::new();
+/// let additive = environment.add_group("Additive");
+/// let multiplicative = environment.add_group("Multiplicative");
+/// environment.add_relation(multiplicative, additive)?;
+/// environment.add_infix("+", additive, Associativity::Left);
+/// environment.add_infix("*", multiplicative, Associativity::Left);
+///
+/// assert_eq!(environment.compare(multiplicative, additive), GroupOrder::Greater);
+/// assert_eq!(environment.infix("+").map(|plus| plus.group()), Some(additive));
+/// assert_eq!(environment.prefix("+"), None);
+/// assert_eq!(environment.group_name(additive), Some("Additive"));
+/// assert!(OperatorEnvironment::new().is_empty());
+/// # Ok::<(), backseat_syntax::CycleError>(())
 /// ```
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
 pub struct OperatorEnvironment {
-    /// The operators, in the order in which they were added.
-    operators: Vec<Operator>,
+    /// The groups, indexed by [`GroupId`].
+    groups: Vec<Group>,
+    /// The transitive closure of the declared relation: `greater[a][b]` is
+    /// set if group `a` binds tighter than group `b`.
+    greater: Vec<Vec<bool>>,
+    /// The infix operators by symbol.
+    infix: BTreeMap<String, InfixOperator>,
+    /// The prefix operators by symbol.
+    prefix: BTreeMap<String, PrefixOperator>,
 }
 
 impl OperatorEnvironment {
-    /// An environment without operators. Expressions are then only literals
-    /// and names.
+    /// The empty environment: no groups and no operators.
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            operators: Vec::new(),
+            groups: Vec::new(),
+            greater: Vec::new(),
+            infix: BTreeMap::new(),
+            prefix: BTreeMap::new(),
         }
     }
 
-    /// The fixed core environment (decision 0005, §10): the postfix
-    /// [call](Operator::CALL) and, since Milestone 3b, the postfix
-    /// [path](Operator::PATH) (decision 0020, Grammar). It is provisional;
-    /// in Milestone 4 the call operator is expected to come from a library.
+    /// Whether the environment has no operators.
     #[must_use]
-    pub fn core() -> Self {
-        Self::new()
-            .with_operator(Operator::CALL)
-            .with_operator(Operator::PATH)
+    pub fn is_empty(&self) -> bool {
+        self.infix.is_empty() && self.prefix.is_empty()
     }
 
-    /// This environment with `operator` added. An operator of the same form
-    /// and fixity is replaced.
-    #[must_use]
-    pub fn with_operator(mut self, operator: Operator) -> Self {
-        self.operators.retain(|existing| {
-            (existing.form, existing.fixity) != (operator.form, operator.fixity)
-        });
-        self.operators.push(operator);
-        self
+    /// Adds a precedence group with the printable name `name`, unrelated to
+    /// every other group, and returns its ID.
+    pub fn add_group(&mut self, name: impl Into<String>) -> GroupId {
+        self.push_group(name.into(), false)
     }
 
-    /// The operators.
-    #[must_use]
-    pub fn operators(&self) -> &[Operator] {
-        &self.operators
+    /// Adds an **error group** with the printable name `name`: the group of
+    /// an operator whose declared group is unknown (decision 0032, §7). It
+    /// is unrelated to every group, also to itself, and where the parser
+    /// would need its relation to another operator, it stops parsing the
+    /// body silently.
+    pub fn add_error_group(&mut self, name: impl Into<String>) -> GroupId {
+        self.push_group(name.into(), true)
     }
 
-    /// Whether the environment contains a postfix operator of `form`.
-    pub(crate) fn has_postfix(&self, form: OperatorForm) -> bool {
-        self.operators
-            .iter()
-            .any(|operator| operator.form == form && operator.fixity == Fixity::Postfix)
+    /// Adds a group and returns its ID.
+    fn push_group(&mut self, name: String, error: bool) -> GroupId {
+        let id = GroupId(u32::try_from(self.groups.len()).unwrap_or(u32::MAX));
+        self.groups.push(Group { name, error });
+        for row in &mut self.greater {
+            row.push(false);
+        }
+        self.greater.push(vec![false; self.groups.len()]);
+        id
+    }
+
+    /// Declares that `higher` binds tighter than `lower`
+    /// (`precedence higher above lower`) and updates the transitive
+    /// closure.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CycleError`] and leaves the relation unchanged if the
+    /// edge would make the relation cyclic: if `lower` already binds at
+    /// least as tightly as `higher` (also for `higher == lower`), or if
+    /// either group is not a group of this environment.
+    pub fn add_relation(&mut self, higher: GroupId, lower: GroupId) -> Result<(), CycleError> {
+        let (h, l) = (higher.index(), lower.index());
+        if h >= self.groups.len() || l >= self.groups.len() || h == l || self.is_greater(l, h) {
+            return Err(CycleError);
+        }
+        // Every group at or above `higher` is now above every group at or
+        // below `lower`.
+        let count = self.groups.len();
+        let above: Vec<usize> = (0..count)
+            .filter(|&group| group == h || self.is_greater(group, h))
+            .collect();
+        let below: Vec<usize> = (0..count)
+            .filter(|&group| group == l || self.is_greater(l, group))
+            .collect();
+        for &a in &above {
+            if let Some(row) = self.greater.get_mut(a) {
+                for &b in &below {
+                    if let Some(cell) = row.get_mut(b) {
+                        *cell = true;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether group `a` binds tighter than group `b`, by index.
+    fn is_greater(&self, a: usize, b: usize) -> bool {
+        self.greater
+            .get(a)
+            .and_then(|row| row.get(b))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Activates the infix operator `symbol` in `group` with
+    /// `associativity`, replacing an infix operator of the same symbol.
+    pub fn add_infix(
+        &mut self,
+        symbol: impl Into<String>,
+        group: GroupId,
+        associativity: Associativity,
+    ) {
+        self.infix.insert(
+            symbol.into(),
+            InfixOperator {
+                group,
+                associativity,
+            },
+        );
+    }
+
+    /// Activates the prefix operator `symbol` in `group`, replacing a
+    /// prefix operator of the same symbol.
+    pub fn add_prefix(&mut self, symbol: impl Into<String>, group: GroupId) {
+        self.prefix.insert(symbol.into(), PrefixOperator { group });
+    }
+
+    /// The active infix operator `symbol`, if any.
+    #[must_use]
+    pub fn infix(&self, symbol: &str) -> Option<InfixOperator> {
+        self.infix.get(symbol).copied()
+    }
+
+    /// The active prefix operator `symbol`, if any.
+    #[must_use]
+    pub fn prefix(&self, symbol: &str) -> Option<PrefixOperator> {
+        self.prefix.get(symbol).copied()
+    }
+
+    /// Whether `symbol` is an active operator of `fixity`.
+    #[must_use]
+    pub fn is_active(&self, symbol: &str, fixity: Fixity) -> bool {
+        match fixity {
+            Fixity::Infix => self.infix.contains_key(symbol),
+            Fixity::Prefix => self.prefix.contains_key(symbol),
+        }
+    }
+
+    /// The printable name of `group`, or `None` if it is not a group of
+    /// this environment.
+    #[must_use]
+    pub fn group_name(&self, group: GroupId) -> Option<&str> {
+        self.groups
+            .get(group.index())
+            .map(|group| group.name.as_str())
+    }
+
+    /// Whether `group` is an [error group](Self::add_error_group).
+    #[must_use]
+    pub fn is_error_group(&self, group: GroupId) -> bool {
+        self.groups
+            .get(group.index())
+            .is_some_and(|group| group.error)
+    }
+
+    /// How `a` relates to `b`, in constant time. An error group is
+    /// unrelated to every group, also to itself.
+    #[must_use]
+    pub fn compare(&self, a: GroupId, b: GroupId) -> GroupOrder {
+        if self.is_error_group(a) || self.is_error_group(b) {
+            GroupOrder::Unrelated
+        } else if a == b {
+            GroupOrder::Equal
+        } else if self.is_greater(a.index(), b.index()) {
+            GroupOrder::Greater
+        } else if self.is_greater(b.index(), a.index()) {
+            GroupOrder::Less
+        } else {
+            GroupOrder::Unrelated
+        }
+    }
+
+    /// The first split of `run` from the left into an active operator of
+    /// `fixity` followed by one or more active prefix operators (decision
+    /// 0032, §3): the split whose first piece is shortest, then whose
+    /// second piece is shortest, and so on. `None` if there is none.
+    #[must_use]
+    pub fn split(&self, run: &str, fixity: Fixity) -> Option<Vec<String>> {
+        let mut pieces = Vec::new();
+        self.split_from(run, fixity, &mut pieces).then_some(pieces)
+    }
+
+    /// Searches a split of `rest` into an operator of `fixity` and active
+    /// prefix operators after the pieces found so far, shortest pieces
+    /// first; appends the pieces and returns whether one was found.
+    fn split_from(&self, rest: &str, fixity: Fixity, pieces: &mut Vec<String>) -> bool {
+        // A run is split only into two or more pieces.
+        let ends =
+            rest.char_indices()
+                .map(|(index, _)| index)
+                .skip(1)
+                .chain(if pieces.is_empty() {
+                    None
+                } else {
+                    Some(rest.len())
+                });
+        for end in ends {
+            let (piece, tail) = rest.split_at(end);
+            if !self.is_active(piece, fixity) {
+                continue;
+            }
+            pieces.push(piece.to_owned());
+            if tail.is_empty() || self.split_from(tail, Fixity::Prefix, pieces) {
+                return true;
+            }
+            pieces.pop();
+        }
+        false
     }
 }
 
@@ -220,48 +382,105 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_core_environment_contains_the_postfix_call_and_path() {
-        let core = OperatorEnvironment::core();
-        let [call, path] = core.operators() else {
-            panic!("expected two operators, got {:?}", core.operators());
-        };
-        assert_eq!(call.form(), OperatorForm::Call);
-        assert_eq!(call.fixity(), Fixity::Postfix);
-        assert_eq!(call.associativity(), Associativity::Left);
-        assert_eq!(call.precedence(), Precedence::MAX);
-        assert!(core.has_postfix(OperatorForm::Call));
-        // Decision 0020, Grammar: `::` has the precedence and the
-        // associativity of the call.
-        assert_eq!(path.form(), OperatorForm::Path);
-        assert_eq!(path.fixity(), Fixity::Postfix);
-        assert_eq!(path.associativity(), call.associativity());
-        assert_eq!(path.precedence(), call.precedence());
-        assert!(core.has_postfix(OperatorForm::Path));
+    fn the_empty_environment_has_no_operators() {
+        let empty = OperatorEnvironment::new();
+        assert!(empty.is_empty());
+        assert_eq!(empty, OperatorEnvironment::default());
+        assert_eq!(empty.infix("+"), None);
+        assert_eq!(empty.prefix("-"), None);
+        assert_eq!(empty.split("*-", Fixity::Infix), None);
     }
 
     #[test]
-    fn an_empty_environment_has_no_call() {
-        assert!(!OperatorEnvironment::new().has_postfix(OperatorForm::Call));
-        assert!(!OperatorEnvironment::new().has_postfix(OperatorForm::Path));
-        assert_eq!(OperatorEnvironment::default(), OperatorEnvironment::new());
-    }
-
-    #[test]
-    fn adding_an_operator_replaces_one_of_the_same_form_and_fixity() {
-        let low = Operator::new(
-            OperatorForm::Call,
-            Fixity::Postfix,
-            Precedence::new(1),
-            Associativity::Left,
+    fn the_relation_is_the_transitive_closure() {
+        let mut environment = OperatorEnvironment::new();
+        let pipeline = environment.add_group("Pipeline");
+        let additive = environment.add_group("Additive");
+        let multiplicative = environment.add_group("Multiplicative");
+        let mixing = environment.add_group("Mixing");
+        assert_eq!(environment.add_relation(additive, pipeline), Ok(()));
+        assert_eq!(environment.add_relation(multiplicative, additive), Ok(()));
+        assert_eq!(
+            environment.compare(multiplicative, pipeline),
+            GroupOrder::Greater
         );
-        let environment = OperatorEnvironment::core().with_operator(low);
-        assert_eq!(environment.operators(), [Operator::PATH, low]);
-        assert_eq!(environment.operators()[1].precedence().level(), 1);
+        assert_eq!(
+            environment.compare(pipeline, multiplicative),
+            GroupOrder::Less
+        );
+        assert_eq!(environment.compare(additive, additive), GroupOrder::Equal);
+        assert_eq!(environment.compare(mixing, additive), GroupOrder::Unrelated);
+        // A redundant edge adds nothing; a cyclic one is rejected.
+        assert_eq!(environment.add_relation(multiplicative, pipeline), Ok(()));
+        assert_eq!(
+            environment.add_relation(pipeline, multiplicative),
+            Err(CycleError)
+        );
+        assert_eq!(environment.add_relation(mixing, mixing), Err(CycleError));
+        assert_eq!(
+            environment.add_relation(mixing, GroupId(99)),
+            Err(CycleError)
+        );
+        assert_eq!(
+            environment.compare(pipeline, multiplicative),
+            GroupOrder::Less
+        );
+        assert_eq!(environment.group_name(mixing), Some("Mixing"));
+        assert_eq!(environment.group_name(GroupId(99)), None);
     }
 
     #[test]
-    fn precedences_are_ordered_by_level() {
-        assert!(Precedence::new(1) < Precedence::new(2));
-        assert_eq!(Precedence::MAX.level(), u16::MAX);
+    fn an_error_group_is_unrelated_to_every_group() {
+        let mut environment = OperatorEnvironment::new();
+        let error = environment.add_error_group("Additiv");
+        assert!(environment.is_error_group(error));
+        assert_eq!(environment.compare(error, error), GroupOrder::Unrelated);
+    }
+
+    #[test]
+    fn operators_are_keyed_by_symbol_and_fixity() {
+        let mut environment = OperatorEnvironment::new();
+        let additive = environment.add_group("Additive");
+        let negation = environment.add_group("Negation");
+        environment.add_infix("-", additive, Associativity::None);
+        environment.add_infix("-", additive, Associativity::Left);
+        environment.add_prefix("-", negation);
+        assert_eq!(
+            environment.infix("-").map(InfixOperator::associativity),
+            Some(Associativity::Left)
+        );
+        assert_eq!(
+            environment.prefix("-").map(PrefixOperator::group),
+            Some(negation)
+        );
+        assert!(environment.is_active("-", Fixity::Prefix));
+        assert!(!environment.is_active("+", Fixity::Infix));
+        assert_eq!(Fixity::Infix.name(), "infix");
+        assert_eq!(Fixity::Prefix.name(), "prefix");
+    }
+
+    #[test]
+    fn the_first_split_from_the_left_has_the_shortest_pieces() {
+        let mut environment = OperatorEnvironment::new();
+        let group = environment.add_group("G");
+        environment.add_infix("*", group, Associativity::Left);
+        environment.add_prefix("-", group);
+        environment.add_prefix("--", group);
+        assert_eq!(
+            environment.split("*--", Fixity::Infix),
+            Some(vec!["*".to_owned(), "-".to_owned(), "-".to_owned()])
+        );
+        assert_eq!(
+            environment.split("*-", Fixity::Infix),
+            Some(vec!["*".to_owned(), "-".to_owned()])
+        );
+        assert_eq!(
+            environment.split("---", Fixity::Prefix),
+            Some(vec!["-".to_owned(), "-".to_owned(), "-".to_owned()])
+        );
+        // A run that is active itself is not split into one piece.
+        assert_eq!(environment.split("*", Fixity::Infix), None);
+        assert_eq!(environment.split("-*", Fixity::Prefix), None);
+        assert_eq!(environment.split("*+", Fixity::Infix), None);
     }
 }

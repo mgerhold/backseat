@@ -1635,6 +1635,8 @@ impl<'db> Builder<'db> {
                 })?;
             }
             Expr::Class(class) => self.class(body, (expr, *class), destination)?,
+            // A group is its contents (decision 0032-operator-syntax, §11).
+            Expr::Group { inner } => self.expr(body, *inner, destination)?,
             // In a compile-time-only function, `comptime e` is evaluated per
             // call: it is `e` (decision 0022-factories-and-identity, §1).
             Expr::Comptime { operand } if self.compile_time_only => {
@@ -1646,6 +1648,7 @@ impl<'db> Builder<'db> {
             | Expr::Unit
             | Expr::TokenSequence(_)
             | Expr::Path { .. }
+            | Expr::Operator { .. }
             | Expr::Error => {
                 let value = self.value(expr, node)?;
                 body.assign(destination, value, self.span(expr));
@@ -1804,12 +1807,17 @@ impl<'db> Builder<'db> {
             .expr(expr)
             .ok_or_else(|| missing_node(expr))?;
         let evaluated = match node {
+            // A group is its contents (decision 0032-operator-syntax, §11).
+            Expr::Group { inner } => return self.operand(body, *inner),
             Expr::Call { .. } | Expr::Unsafe { .. } | Expr::Class(_) => true,
             Expr::Comptime { .. } => self.compile_time_only,
             Expr::TokenSequence(tokens) => !tokens.splices().is_empty(),
-            Expr::IntLiteral(_) | Expr::Name(_) | Expr::Unit | Expr::Path { .. } | Expr::Error => {
-                false
-            }
+            Expr::IntLiteral(_)
+            | Expr::Name(_)
+            | Expr::Unit
+            | Expr::Path { .. }
+            | Expr::Operator { .. }
+            | Expr::Error => false,
         };
         if evaluated {
             let ty = self
@@ -1864,13 +1872,16 @@ impl<'db> Builder<'db> {
                     .ok_or(BirBuildError::MissingTokenSequenceHandle { expr })?;
                 Ok(Constant::TokenSequence(handle).into())
             }
-            // Calls, unsafe blocks and class expressions are built by
-            // `expr`, which never asks for their value. A path that is not
-            // called is not supported yet (`E0023`).
+            // Calls, unsafe blocks, class expressions and groups are built
+            // by `expr` and `operand`, which never ask for their value. A
+            // path that is not called is not supported yet, and so is an
+            // operator (`E0023`).
             Expr::Call { .. }
             | Expr::Unsafe { .. }
             | Expr::Path { .. }
             | Expr::Class(_)
+            | Expr::Group { .. }
+            | Expr::Operator { .. }
             | Expr::Error => Err(artifact(expr).into()),
         }
     }
@@ -1978,6 +1989,8 @@ impl<'db> Builder<'db> {
 
     /// The BIR function that the callee `expr` refers to directly.
     fn callee(&self, expr: ExprId) -> Result<FuncId, BirBuildError> {
+        // A group calls its contents (decision 0032-operator-syntax, §11).
+        let expr = self.db.program_now().ungrouped(expr);
         match self.db.program_now().expr(expr) {
             Some(Expr::Name(_)) => self
                 .db
@@ -2000,7 +2013,9 @@ impl<'db> Builder<'db> {
                 | Expr::Unit
                 | Expr::TokenSequence(_)
                 | Expr::Call { .. }
-                | Expr::Comptime { .. },
+                | Expr::Comptime { .. }
+                | Expr::Group { .. }
+                | Expr::Operator { .. },
             ) => Err(BirBuildError::IndirectCallee { expr }),
             None => Err(missing_node(expr)),
         }

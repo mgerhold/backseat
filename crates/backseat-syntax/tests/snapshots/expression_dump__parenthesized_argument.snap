@@ -1,5 +1,6 @@
 ---
 source: crates/backseat-syntax/tests/expression_dump.rs
+assertion_line: 235
 expression: "render_body(\"f((1, 2), 3)\")"
 ---
 SourceFile@0..39
@@ -26,12 +27,14 @@ SourceFile@0..39
             Ident@25..26 "f"
           ArgumentList@26..37
             LParen@26..27 "("
-            ErrorNode@27..33
+            ParenExpr@27..33
               LParen@27..28 "("
-              IntLiteral@28..29 "1"
-              Comma@29..30 ","
-              Whitespace@30..31 " "
-              IntLiteral@31..32 "2"
+              Literal@28..29
+                IntLiteral@28..29 "1"
+              ErrorNode@29..32
+                Comma@29..30 ","
+                Whitespace@30..31 " "
+                IntLiteral@31..32 "2"
               RParen@32..33 ")"
             Comma@33..34 ","
             Whitespace@34..35 " "
@@ -41,5 +44,5 @@ SourceFile@0..39
         Whitespace@37..38 " "
       RBrace@38..39 "}"
 --- diagnostics ---
-error: parenthesized expressions are not supported yet @ 27..28 "("
+error: tuples are not supported yet @ 29..30 ","
   label: not supported yet

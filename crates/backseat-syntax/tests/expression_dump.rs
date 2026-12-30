@@ -1,5 +1,6 @@
 //! Snapshot tests of the full CST dump: each input is parsed by both stages
-//! (`parse`, with the core operator environment), and its CST dump together
+//! (`parse`, with the empty operator environment, or with a test environment
+//! for operators), and its CST dump together
 //! with its diagnostics is compared with a reviewed `insta` snapshot in
 //! `tests/snapshots/`. Every input also round-trips.
 #![cfg(test)]
@@ -7,7 +8,7 @@
 use std::fmt::Write as _;
 
 use backseat_base::SourceMap;
-use backseat_syntax::{OperatorEnvironment, Parse, parse, parse_with_environment};
+use backseat_syntax::{Associativity, OperatorEnvironment, Parse, parse, parse_with_environment};
 
 /// The Milestone 1 reference program `examples/answer.bs` (decision 0005).
 const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
@@ -103,7 +104,7 @@ fn render_parse(sources: &SourceMap, text: &str, parse: &Parse) -> String {
     output
 }
 
-/// Parses `text` with the core environment and renders the result.
+/// Parses `text` with the empty environment and renders the result.
 fn render(text: &str) -> String {
     let mut sources = SourceMap::new();
     let file = sources.add("test.bs", text).unwrap();
@@ -121,15 +122,58 @@ fn reference_program() {
     insta::assert_snapshot!(render(REFERENCE_PROGRAM));
 }
 
-#[test]
-fn reference_program_without_the_call_operator() {
-    // The call grammar comes from the operator environment (decision 0005,
-    // §10): without it, `answer()` is rejected.
+/// An environment with the groups `Pipeline < Additive < Multiplicative <
+/// Negation` of decision 0032 (Examples): the left-associative infix
+/// operators `|>`, `+`, `-` and `*` and the prefix operator `-`.
+fn operators() -> OperatorEnvironment {
+    let mut environment = OperatorEnvironment::new();
+    let pipeline = environment.add_group("Pipeline");
+    let additive = environment.add_group("Additive");
+    let multiplicative = environment.add_group("Multiplicative");
+    let negation = environment.add_group("Negation");
+    environment.add_relation(additive, pipeline).unwrap();
+    environment.add_relation(multiplicative, additive).unwrap();
+    environment.add_relation(negation, multiplicative).unwrap();
+    environment.add_infix("|>", pipeline, Associativity::Left);
+    environment.add_infix("+", additive, Associativity::Left);
+    environment.add_infix("-", additive, Associativity::Left);
+    environment.add_infix("*", multiplicative, Associativity::Left);
+    environment.add_prefix("-", negation);
+    environment
+}
+
+/// Parses the body `body` of a function `main` with [`operators`] and
+/// renders the result.
+fn render_operators(body: &str) -> String {
+    let text = format!("function main() ~> I32 {{ {body} }}");
     let mut sources = SourceMap::new();
-    let file = sources.add("test.bs", REFERENCE_PROGRAM).unwrap();
-    let parse =
-        parse_with_environment(file, REFERENCE_PROGRAM, &OperatorEnvironment::new()).unwrap();
-    insta::assert_snapshot!(render_parse(&sources, REFERENCE_PROGRAM, &parse));
+    let file = sources.add("test.bs", &text).unwrap();
+    let parse = parse_with_environment(file, &text, &operators()).unwrap();
+    render_parse(&sources, &text, &parse)
+}
+
+#[test]
+fn operator_applications() {
+    // Decision 0032, §12 and §18: `InfixExpr`, `PrefixExpr` and `ParenExpr`.
+    insta::assert_snapshot!(render_operators("-a * (b + c) - d |> f(x)"));
+}
+
+#[test]
+fn operators_that_need_parentheses() {
+    // Decision 0032, §8: `E0079`; the rest of the body is skipped.
+    let mut environment = operators();
+    let mixing = environment.add_group("Mixing");
+    environment.add_infix("%%", mixing, Associativity::Left);
+    let text = "function main() ~> I32 { a + b %% c 1 2 }";
+    let mut sources = SourceMap::new();
+    let file = sources.add("test.bs", text).unwrap();
+    let parse = parse_with_environment(file, text, &environment).unwrap();
+    insta::assert_snapshot!(render_parse(&sources, text, &parse));
+}
+
+#[test]
+fn missing_right_operand() {
+    insta::assert_snapshot!(render_operators("f(1 +, 2)"));
 }
 
 #[test]

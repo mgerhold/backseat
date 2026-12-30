@@ -1,6 +1,7 @@
 //! The expression stage, the third parsing stage: a Pratt parser that parses
 //! the unresolved token groups of the structural CST into expression nodes,
-//! with the operators of an [`OperatorEnvironment`].
+//! with the built-in calls, paths and parentheses and the infix and prefix
+//! operators of an [`OperatorEnvironment`] (decision 0032, §14).
 
 use backseat_base::{FileId, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
@@ -11,7 +12,9 @@ use crate::codes;
 use crate::cst::{SyntaxNode, SyntaxToken};
 use crate::delimiter::{GroupMatch, match_group};
 use crate::lexer::{Lexed, Token};
-use crate::operator::{OperatorEnvironment, OperatorForm};
+use crate::operator::{
+    Associativity, Fixity, GroupId, GroupOrder, InfixOperator, OperatorEnvironment, PrefixOperator,
+};
 use crate::parser::{
     Level, MARKER, NOT_IN_LITERAL_LABEL, Parse, Tokens, file_span, quote, raw, split_help,
     structure, unexpected_marker_unlabeled, unexpected_splice_unlabeled,
@@ -22,7 +25,8 @@ use crate::parser::{
 /// a level to its callee and two levels (the call and its argument list) to
 /// its arguments, so `f(f(…f()…))` can nest 128 calls and `f()()…` can chain
 /// 255. A compile-time expression adds a level to its operand (decision
-/// 0009, §3).
+/// 0009, §3), an operator application a level to its highest operand and a
+/// pair of parentheses a level to its contents (decision 0032, §14).
 ///
 /// The parser itself does not recurse, but Rowan drops and compares trees
 /// recursively, so the depth of the CST must be bounded for hostile input.
@@ -178,10 +182,11 @@ enum Contents {
 /// What the expression parser does next.
 #[derive(Clone, Copy, Debug)]
 enum Step {
-    /// Parse an atom, a `comptime` or an unsafe block at the start of an
-    /// expression.
+    /// Parse the start of an operand: an atom, a prefix operator, a `(`, an
+    /// unsafe block, an anonymous class or, where it may stand, a
+    /// `comptime`.
     Start,
-    /// Apply postfix operators to the expression that starts at `start` and
+    /// Apply calls and paths to the expression that starts at `start` and
     /// whose tree has the height `height`.
     Postfix {
         /// The position of the expression in the open node.
@@ -191,6 +196,14 @@ enum Step {
         /// Whether a `::` may follow the expression: after a name, a call
         /// or a path (decision 0020, §8).
         path: bool,
+    },
+    /// Continue after a complete operand that starts at `start` and whose
+    /// tree has the height `height`: an infix operator may follow.
+    Operand {
+        /// The position of the operand in the open node.
+        start: Checkpoint,
+        /// The height of the operand's tree, in nodes.
+        height: usize,
     },
     /// Hand a complete expression whose tree has the height `height` to the
     /// innermost open frame.
@@ -221,18 +234,68 @@ enum Frame {
         /// The `comptime` keyword.
         keyword: SyntaxToken,
     },
+    /// An open pair of parentheses: the parser has started a
+    /// [`SyntaxKind::ParenExpr`] node, added its `(` and parses the
+    /// contents.
+    Paren {
+        /// The position of the parenthesized expression.
+        start: Checkpoint,
+    },
+    /// An infix operator whose right operand the parser is parsing: it has
+    /// started the [`SyntaxKind::InfixExpr`] node around the left operand
+    /// and added the operator.
+    Infix {
+        /// The position of the application, where its left operand starts.
+        start: Checkpoint,
+        /// The operator token.
+        token: SyntaxToken,
+        /// The operator's group and associativity.
+        operator: InfixOperator,
+        /// The height of the left operand's tree, in nodes.
+        height: usize,
+    },
+    /// A prefix operator whose operand the parser is parsing: it has started
+    /// the [`SyntaxKind::PrefixExpr`] node and added the operator.
+    Prefix {
+        /// The position of the application.
+        start: Checkpoint,
+        /// The operator token.
+        token: SyntaxToken,
+        /// The operator's group.
+        operator: PrefixOperator,
+    },
 }
 
 impl Frame {
     /// The number of levels that the frame's nodes add above the expression
     /// inside it: the call and the argument list, or the compile-time
-    /// expression.
+    /// expression, the parentheses or the operator application.
     const fn levels(&self) -> usize {
         match self {
             Self::Arguments { .. } => 2,
-            Self::Comptime { .. } => 1,
+            Self::Comptime { .. }
+            | Self::Paren { .. }
+            | Self::Infix { .. }
+            | Self::Prefix { .. } => 1,
         }
     }
+
+    /// Whether the frame is an operator application, whose operand is no
+    /// place for `comptime` (decision 0032, §10).
+    const fn is_operator(&self) -> bool {
+        matches!(self, Self::Infix { .. } | Self::Prefix { .. })
+    }
+}
+
+/// Why [`GroupParser::expression`] stops without a further step.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Stop {
+    /// No expression starts at the next token; nothing was consumed.
+    NoExpression,
+    /// The contents ended inside an open frame, which was closed.
+    Ended,
+    /// The expression is complete; its tree has the given height.
+    Done(usize),
 }
 
 /// A position where the parser expects an expression, which determines the
@@ -243,8 +306,10 @@ enum Position {
     Tail,
     /// An argument of a call.
     Argument,
-    /// The operand of a `comptime` expression.
+    /// The operand of a `comptime` expression or of an operator.
     Operand,
+    /// The contents of parentheses.
+    Paren,
     /// The initializer of a `comptime let` statement.
     Initializer,
     /// The expression of a splice (decision 0021, §4).
@@ -257,7 +322,7 @@ impl Position {
         match self {
             Self::Tail => "an expression or `}`",
             Self::Argument => "an expression or `)`",
-            Self::Operand | Self::Initializer | Self::Splice => "an expression",
+            Self::Operand | Self::Paren | Self::Initializer | Self::Splice => "an expression",
         }
     }
 }
@@ -279,15 +344,21 @@ impl Part {
     /// The parts of a statement after its `comptime let`, in source order.
     const ALL: [Self; 4] = [Self::Name, Self::Eq, Self::Initializer, Self::Semicolon];
 
-    /// Whether `token` is (or starts) this part.
-    /// With `splices`, a splice starts an expression.
-    fn accepts(self, token: &SyntaxToken, splices: bool) -> bool {
+    /// Whether `token` is (or starts) this part, with the operators of
+    /// `environment`. With `splices`, a splice starts an expression.
+    fn accepts(
+        self,
+        token: &SyntaxToken,
+        splices: bool,
+        environment: &OperatorEnvironment,
+    ) -> bool {
         match self {
             Self::Name => token.kind() == SyntaxKind::Ident,
             Self::Eq => is_eq(token),
             Self::Initializer => {
                 starts_expression(token.kind())
                     || (splices && token.kind() == SyntaxKind::SpliceOpen)
+                    || environment.is_active(token.text(), Fixity::Prefix)
             }
             Self::Semicolon => token.kind() == SyntaxKind::Semicolon,
         }
@@ -466,7 +537,7 @@ impl GroupParser<'_> {
             let found = self.peek();
             if found
                 .as_ref()
-                .is_some_and(|token| part.accepts(token, self.splices))
+                .is_some_and(|token| part.accepts(token, self.splices, self.environment))
             {
                 if part == Part::Initializer {
                     self.statement.clone_from(&keyword);
@@ -483,7 +554,7 @@ impl GroupParser<'_> {
             };
             // Skip the missing parts up to the one that the token starts.
             while parts
-                .next_if(|later| !later.accepts(&token, self.splices))
+                .next_if(|later| !later.accepts(&token, self.splices, self.environment))
                 .is_some()
             {}
             if parts.peek().is_none() {
@@ -493,114 +564,276 @@ impl GroupParser<'_> {
         self.builder.finish_node();
     }
 
-    /// Parses an expression:
-    /// `expression = comptime_expr | unsafe_block | postfix_expr ;`. Returns
-    /// the height of its tree, in nodes, or `None` without consuming
-    /// anything if the next token cannot start an expression.
+    /// Parses an expression (decision 0032, Grammar):
+    /// `expression = "comptime" , expression | operator_expr ;`, where an
+    /// `operator_expr` is operands joined by infix operators and an operand
+    /// is a prefix operator followed by an operand or a primary with its
+    /// calls and paths. Returns the height of its tree, in nodes, or `None`
+    /// without consuming anything if the next token cannot start an
+    /// expression.
     ///
-    /// If the expression would be nested too deeply, the rest of the
-    /// contents is skipped, and the height is the depth limit, so that no
-    /// expression around it can grow.
+    /// Operators group by the algorithm of decision 0032, §14: an infix
+    /// operator after a complete operand is compared with the innermost
+    /// open frame and either binds into it (shift) or closes it (reduce).
+    /// If the expression would be nested too deeply, or after operators
+    /// that need parentheses, the rest of the contents is skipped, and the
+    /// height is the depth limit, so that no expression around it can grow.
     fn expression(&mut self) -> Option<usize> {
         let mut step = Step::Start;
         loop {
-            step = match step {
-                Step::Start => {
-                    if self.peek_kind() == Some(SyntaxKind::ComptimeKw) {
-                        if let Some(step) = self.open_comptime() {
-                            step
-                        } else {
-                            self.skip_rest();
-                            self.close_all();
-                            return Some(MAX_EXPRESSION_DEPTH);
-                        }
-                    } else if self.peek_kind() == Some(SyntaxKind::UnsafeKw) {
-                        // Not a primary: no postfix operator applies.
-                        if let Some(height) = self.unsafe_block() {
-                            Step::Complete { height }
-                        } else {
-                            self.skip_rest();
-                            self.close_all();
-                            return Some(MAX_EXPRESSION_DEPTH);
-                        }
-                    } else if self.peek_kind() == Some(SyntaxKind::ClassKw) {
-                        self.add_trivia();
-                        let start = self.builder.checkpoint();
-                        if let Some(height) = self.class_expr() {
-                            Step::Postfix {
-                                start,
-                                height,
-                                path: false,
-                            }
-                        } else {
-                            self.skip_rest();
-                            self.close_all();
-                            return Some(MAX_EXPRESSION_DEPTH);
-                        }
-                    } else if let Some((start, height, path)) = self.atom() {
-                        Step::Postfix {
-                            start,
-                            height,
-                            path,
-                        }
-                    } else {
-                        match self.frames.last() {
-                            None => return None,
-                            Some(Frame::Arguments { .. }) => {
-                                let found = self.peek();
-                                self.report_expression_start(found.as_ref(), Position::Argument);
-                                self.skip_argument();
-                                Step::AfterArgument
-                            }
-                            Some(Frame::Comptime { .. }) => {
-                                // The operand is missing.
-                                let found = self.peek();
-                                self.report_expression_start(found.as_ref(), Position::Operand);
-                                match self.close_comptime() {
-                                    Some(step) => step,
-                                    None => return Some(0),
-                                }
-                            }
-                        }
-                    }
-                }
+            let next = match step {
+                Step::Start => self.start_operand(),
                 Step::Postfix {
                     start,
                     height,
                     path,
                 } => {
-                    let step = if self.at_call() {
-                        self.open_call(start, height)
-                    } else if path && self.at_path() {
-                        self.path_suffix(start, height)
+                    if self.peek_kind() == Some(SyntaxKind::LParen) {
+                        self.open_call(start, height).map(Ok)
+                    } else if path && self.peek_kind() == Some(SyntaxKind::ColonColon) {
+                        self.path_suffix(start, height).map(Ok)
                     } else {
-                        Some(Step::Complete { height })
-                    };
-                    if let Some(step) = step {
-                        step
-                    } else {
-                        self.skip_rest();
-                        self.close_all();
-                        return Some(MAX_EXPRESSION_DEPTH);
+                        Some(Ok(Step::Operand { start, height }))
                     }
                 }
-                Step::Complete { height } => match self.frames.last_mut() {
-                    None => return Some(height),
-                    Some(Frame::Arguments { height: frame, .. }) => {
-                        *frame = (*frame).max(height + 2);
-                        Step::AfterArgument
-                    }
-                    Some(Frame::Comptime { .. }) => match self.close_comptime_after(height) {
-                        Some(step) => step,
-                        None => return Some(0),
-                    },
-                },
+                Step::Operand { start, height } => self.after_operand(start, height),
+                Step::Complete { height } => Some(self.complete(height)),
                 Step::AfterArgument => match self.after_argument() {
-                    Some(step) => step,
+                    Some(step) => Some(Ok(step)),
                     // The group ended inside an argument list.
                     None => return Some(0),
                 },
             };
+            step = match next {
+                Some(Ok(step)) => step,
+                Some(Err(Stop::NoExpression)) => return None,
+                Some(Err(Stop::Ended)) => return Some(0),
+                Some(Err(Stop::Done(height))) => return Some(height),
+                None => {
+                    // Too deep, or operators that need parentheses: skip
+                    // the rest of the contents.
+                    self.skip_rest();
+                    self.close_all();
+                    return Some(MAX_EXPRESSION_DEPTH);
+                }
+            };
+        }
+    }
+
+    /// Parses the start of an operand ([`Step::Start`]) and returns the next
+    /// step, `Err` if the expression ends, or `None` after a problem that
+    /// skips the rest of the contents.
+    fn start_operand(&mut self) -> Option<Result<Step, Stop>> {
+        let in_operator = self.frames.last().is_some_and(Frame::is_operator);
+        let kind = self.peek_kind();
+        if kind == Some(SyntaxKind::ComptimeKw) && in_operator {
+            // Decision 0032, §10: never the operand of an operator.
+            if let Some(token) = self.peek() {
+                let (diagnostic, label) = unexpected_token(&token, "an expression");
+                self.error(
+                    diagnostic
+                        .with_help("put the `comptime` expression in parentheses: `(comptime …)`"),
+                    token.text_range(),
+                    label,
+                );
+            }
+            return Some(Ok(Step::Complete { height: 0 }));
+        }
+        if kind == Some(SyntaxKind::ComptimeKw) {
+            return self.open_comptime().map(Ok);
+        }
+        if kind == Some(SyntaxKind::UnsafeKw) {
+            self.add_trivia();
+            let start = self.builder.checkpoint();
+            // Not a primary: no call or path applies.
+            return self
+                .unsafe_block()
+                .map(|height| Ok(Step::Operand { start, height }));
+        }
+        if kind == Some(SyntaxKind::ClassKw) {
+            self.add_trivia();
+            let start = self.builder.checkpoint();
+            return self.class_expr().map(|height| {
+                Ok(Step::Postfix {
+                    start,
+                    height,
+                    path: false,
+                })
+            });
+        }
+        if kind == Some(SyntaxKind::LParen) {
+            return self.open_paren().map(Ok);
+        }
+        if let Some(token) = self.peek()
+            && let Some(operator) = self.environment.prefix(token.text())
+            && token.kind() == SyntaxKind::Punct
+        {
+            return self.open_prefix(token, operator).map(Ok);
+        }
+        if let Some((start, height, path)) = self.atom() {
+            return Some(Ok(Step::Postfix {
+                start,
+                height,
+                path,
+            }));
+        }
+        let found = self.peek();
+        Some(match self.frames.last() {
+            None => Err(Stop::NoExpression),
+            Some(Frame::Arguments { .. }) => {
+                self.report_expression_start(found.as_ref(), Position::Argument);
+                self.skip_argument();
+                Ok(Step::AfterArgument)
+            }
+            Some(Frame::Comptime { .. }) => {
+                // The operand is missing.
+                self.report_expression_start(found.as_ref(), Position::Operand);
+                self.close_comptime().ok_or(Stop::Ended)
+            }
+            Some(Frame::Paren { .. }) => {
+                self.report_expression_start(found.as_ref(), Position::Paren);
+                self.skip_paren_contents();
+                Ok(Step::Complete { height: 0 })
+            }
+            Some(Frame::Infix { .. } | Frame::Prefix { .. }) => {
+                // The operand is missing; the frames around it handle the
+                // token found.
+                self.report_expression_start(found.as_ref(), Position::Operand);
+                Ok(Step::Complete { height: 0 })
+            }
+        })
+    }
+
+    /// Continues after a complete operand at `start` whose tree has the
+    /// height `height` ([`Step::Operand`]): if an active infix operator
+    /// follows, compares it with the open frames, closing those that bind
+    /// tighter, and opens its frame (decision 0032, §14). Returns the next
+    /// step, or `None` after reporting operators that need parentheses or
+    /// that the expression would be nested too deeply.
+    fn after_operand(&mut self, start: Checkpoint, height: usize) -> Option<Result<Step, Stop>> {
+        let Some(token) = self
+            .peek()
+            .filter(|token| token.kind() == SyntaxKind::Punct)
+        else {
+            return Some(Ok(Step::Complete { height }));
+        };
+        let Some(operator) = self.environment.infix(token.text()) else {
+            // Not an infix operator here: the frames around the expression
+            // report the token.
+            return Some(Ok(Step::Complete { height }));
+        };
+        let (mut start, mut height) = (start, height);
+        loop {
+            let reduce = match self.frames.last() {
+                Some(Frame::Infix {
+                    token: earlier,
+                    operator: frame,
+                    ..
+                }) => {
+                    let order = self.environment.compare(operator.group(), frame.group());
+                    match (order, operator.associativity(), frame.associativity()) {
+                        (GroupOrder::Greater, ..)
+                        | (GroupOrder::Equal, Associativity::Right, Associativity::Right) => false,
+                        (GroupOrder::Less, ..)
+                        | (GroupOrder::Equal, Associativity::Left, Associativity::Left) => true,
+                        _ => {
+                            let note = self.infix_note(earlier, *frame, &token, operator);
+                            let silent = self.environment.is_error_group(operator.group())
+                                || self.environment.is_error_group(frame.group());
+                            let earlier = earlier.clone();
+                            self.report_parentheses(&earlier, &token, note, silent);
+                            return None;
+                        }
+                    }
+                }
+                Some(Frame::Prefix {
+                    token: earlier,
+                    operator: frame,
+                    ..
+                }) => match self.environment.compare(operator.group(), frame.group()) {
+                    GroupOrder::Greater => false,
+                    GroupOrder::Less => true,
+                    order @ (GroupOrder::Equal | GroupOrder::Unrelated) => {
+                        let note = self.prefix_note(earlier, *frame, &token, operator, order);
+                        let silent = self.environment.is_error_group(operator.group())
+                            || self.environment.is_error_group(frame.group());
+                        let earlier = earlier.clone();
+                        self.report_parentheses(&earlier, &token, note, silent);
+                        return None;
+                    }
+                },
+                _ => false,
+            };
+            if !reduce {
+                break;
+            }
+            match self.frames.pop() {
+                Some(Frame::Infix {
+                    start: frame_start,
+                    height: left,
+                    ..
+                }) => {
+                    self.builder.finish_node();
+                    start = frame_start;
+                    height = left.max(height) + 1;
+                }
+                Some(Frame::Prefix {
+                    start: frame_start, ..
+                }) => {
+                    self.builder.finish_node();
+                    start = frame_start;
+                    height += 1;
+                }
+                _ => break,
+            }
+        }
+        // Shift: the operator takes the operand as its left operand.
+        if height + 1 + self.open_levels() > MAX_EXPRESSION_DEPTH {
+            self.report_too_deep(&token);
+            return None;
+        }
+        self.builder
+            .start_node_at(start, raw(SyntaxKind::InfixExpr));
+        self.bump();
+        self.frames.push(Frame::Infix {
+            start,
+            token,
+            operator,
+            height,
+        });
+        Some(Ok(Step::Start))
+    }
+
+    /// Hands a complete expression whose tree has the height `height` to
+    /// the innermost open frame ([`Step::Complete`]): closes an operator
+    /// application or a compile-time expression and continues with the
+    /// frame around it, closes the parentheses, or continues the argument
+    /// list.
+    fn complete(&mut self, height: usize) -> Result<Step, Stop> {
+        match self.frames.last_mut() {
+            None => Err(Stop::Done(height)),
+            Some(Frame::Arguments { height: frame, .. }) => {
+                *frame = (*frame).max(height + 2);
+                Ok(Step::AfterArgument)
+            }
+            Some(Frame::Comptime { .. }) => self.close_comptime_after(height).ok_or(Stop::Ended),
+            Some(Frame::Infix { height: left, .. }) => {
+                let left = *left;
+                self.frames.pop();
+                self.builder.finish_node();
+                Ok(Step::Complete {
+                    height: left.max(height) + 1,
+                })
+            }
+            Some(Frame::Prefix { .. }) => {
+                self.frames.pop();
+                self.builder.finish_node();
+                Ok(Step::Complete { height: height + 1 })
+            }
+            Some(Frame::Paren { start }) => {
+                let start = *start;
+                Ok(self.close_paren(start, height))
+            }
         }
     }
 
@@ -1138,7 +1371,10 @@ impl GroupParser<'_> {
             .or_else(|| {
                 self.frames.iter().find_map(|frame| match frame {
                     Frame::Comptime { keyword, .. } => Some(keyword.text_range()),
-                    Frame::Arguments { .. } => None,
+                    Frame::Arguments { .. }
+                    | Frame::Paren { .. }
+                    | Frame::Infix { .. }
+                    | Frame::Prefix { .. } => None,
                 })
             })
     }
@@ -1149,17 +1385,227 @@ impl GroupParser<'_> {
         self.base_levels + self.frames.iter().map(Frame::levels).sum::<usize>()
     }
 
-    /// Whether the next token starts a call that the environment allows.
-    fn at_call(&self) -> bool {
-        self.peek_kind() == Some(SyntaxKind::LParen)
-            && self.environment.has_postfix(OperatorForm::Call)
+    /// Opens a pair of parentheses; the next token is its `(` (decision
+    /// 0032, §11). Returns the next step, or `None` after reporting that the
+    /// expression would be nested too deeply.
+    fn open_paren(&mut self) -> Option<Step> {
+        let open = self.peek()?;
+        // The parentheses and at least one level for their contents.
+        if 2 + self.open_levels() > MAX_EXPRESSION_DEPTH {
+            self.report_too_deep(&open);
+            return None;
+        }
+        self.add_trivia();
+        let start = self.builder.checkpoint();
+        self.builder.start_node(raw(SyntaxKind::ParenExpr));
+        self.bump();
+        self.frames.push(Frame::Paren { start });
+        Some(Step::Start)
     }
 
-    /// Whether the next token starts a path suffix that the environment
-    /// allows.
-    fn at_path(&self) -> bool {
-        self.peek_kind() == Some(SyntaxKind::ColonColon)
-            && self.environment.has_postfix(OperatorForm::Path)
+    /// Closes the innermost open parentheses, which start at `start`, after
+    /// their contents, whose tree has the height `height`, and returns the
+    /// step that applies calls to them. A token other than `)` is reported:
+    /// a `,` as a tuple (`E0023`), anything else as an unexpected token;
+    /// the tokens up to the matching `)` are then skipped.
+    fn close_paren(&mut self, start: Checkpoint, height: usize) -> Step {
+        match self.peek() {
+            Some(token) if token.kind() == SyntaxKind::RParen => {}
+            Some(token) if token.kind() == SyntaxKind::Comma => {
+                self.error_with(
+                    not_supported_yet(Diagnostic::error("tuples are not supported yet")),
+                    token.text_range(),
+                );
+                self.skip_paren_contents();
+            }
+            Some(token) => {
+                self.report_after_expression(&token, "`)`");
+                self.skip_paren_contents();
+            }
+            None => self.report_end("expected `)`"),
+        }
+        if self.peek_kind() == Some(SyntaxKind::RParen) {
+            self.bump();
+        }
+        self.frames.pop();
+        self.builder.finish_node();
+        // No path follows parentheses (decision 0032, §11).
+        Step::Postfix {
+            start,
+            height: height + 1,
+            path: false,
+        }
+    }
+
+    /// Skips the tokens of erroneous contents of parentheses into an error
+    /// node: the tokens up to the `)` that closes them, or to the end of
+    /// the contents being parsed. Nested parentheses, braces and literals
+    /// are skipped as units.
+    fn skip_paren_contents(&mut self) {
+        if self
+            .peek_kind()
+            .is_none_or(|kind| kind == SyntaxKind::RParen)
+        {
+            return;
+        }
+        self.start_node(SyntaxKind::ErrorNode);
+        let (mut parens, mut braces) = (0_usize, 0_usize);
+        while let Some(kind) = self.peek_kind() {
+            if parens == 0 && braces == 0 && kind == SyntaxKind::RParen {
+                break;
+            }
+            if matches!(kind, SyntaxKind::LParen | SyntaxKind::SpliceOpen) {
+                parens += 1;
+            } else if kind == SyntaxKind::RParen {
+                parens = parens.saturating_sub(1);
+            } else if kind == SyntaxKind::LBrace {
+                braces += 1;
+            } else if kind == SyntaxKind::RBrace {
+                braces = braces.saturating_sub(1);
+            } else if kind == SyntaxKind::TokensOpen {
+                self.add_trivia();
+                self.literal_contents(false);
+                continue;
+            }
+            self.bump();
+        }
+        self.builder.finish_node();
+    }
+
+    /// Opens the prefix operator `token`, the next token, with its group
+    /// `operator` (decision 0032, §9). Returns the next step, or `None` after
+    /// reporting that the expression would be nested too deeply.
+    fn open_prefix(&mut self, token: SyntaxToken, operator: PrefixOperator) -> Option<Step> {
+        // The application and at least one level for its operand.
+        if 2 + self.open_levels() > MAX_EXPRESSION_DEPTH {
+            self.report_too_deep(&token);
+            return None;
+        }
+        self.add_trivia();
+        let start = self.builder.checkpoint();
+        self.builder.start_node(raw(SyntaxKind::PrefixExpr));
+        self.bump();
+        self.frames.push(Frame::Prefix {
+            start,
+            token,
+            operator,
+        });
+        Some(Step::Start)
+    }
+
+    /// Reports `E0079` (operators that need parentheses, decision 0032, §8,
+    /// §9): the operator `later` cannot follow `earlier` without
+    /// parentheses, for the reason `note`. With `silent`, an error group is
+    /// involved (decision 0032, §7): nothing is reported, but the problem
+    /// counts as the body's first.
+    fn report_parentheses(
+        &mut self,
+        earlier: &SyntaxToken,
+        later: &SyntaxToken,
+        note: String,
+        silent: bool,
+    ) {
+        if silent {
+            self.reported = true;
+            return;
+        }
+        self.error(
+            Diagnostic::error(format!(
+                "the operators {} and {} cannot be combined without parentheses",
+                quote(earlier.text()),
+                quote(later.text())
+            ))
+            .with_code(codes::OPERATORS_NEED_PARENTHESES)
+            .with_secondary_label(
+                file_span(self.file, self.offset, earlier.text_range()),
+                "the earlier operator",
+            )
+            .with_note(note)
+            .with_help("add parentheses around the operation that comes first"),
+            later.text_range(),
+            format!(
+                "cannot follow {} without parentheses",
+                quote(earlier.text())
+            ),
+        );
+    }
+
+    /// The note of `E0079` for the infix operator `later` after the infix
+    /// operator `earlier`, whose groups are equal or unrelated.
+    fn infix_note(
+        &self,
+        earlier: &SyntaxToken,
+        earlier_operator: InfixOperator,
+        later: &SyntaxToken,
+        later_operator: InfixOperator,
+    ) -> String {
+        let (first, second) = (earlier.text(), later.text());
+        if earlier_operator.group() != later_operator.group() {
+            return format!(
+                "{} is in group {} and {} in group {}, which have no declared relation",
+                quote(first),
+                self.group_label(earlier_operator.group()),
+                quote(second),
+                self.group_label(later_operator.group())
+            );
+        }
+        let group = self.group_label(earlier_operator.group());
+        if first == second {
+            return format!("{} is non-associative", quote(first));
+        }
+        let none = [
+            (first, earlier_operator.associativity()),
+            (second, later_operator.associativity()),
+        ]
+        .into_iter()
+        .find(|(_, associativity)| *associativity == Associativity::None);
+        if let Some((symbol, _)) = none {
+            return format!(
+                "both are in group {group}, and {} is non-associative",
+                quote(symbol)
+            );
+        }
+        format!(
+            "both are in group {group}, and {} is {} while {} is {}",
+            quote(first),
+            associativity_name(earlier_operator.associativity()),
+            quote(second),
+            associativity_name(later_operator.associativity())
+        )
+    }
+
+    /// The note of `E0079` for the infix operator `later` after the operand
+    /// of the prefix operator `earlier`, whose groups are related by
+    /// `order`, `Equal` or `Unrelated`.
+    fn prefix_note(
+        &self,
+        earlier: &SyntaxToken,
+        earlier_operator: PrefixOperator,
+        later: &SyntaxToken,
+        later_operator: InfixOperator,
+        order: GroupOrder,
+    ) -> String {
+        if order == GroupOrder::Equal {
+            format!(
+                "{} and {} are in the same group {}; a prefix operator has no associativity",
+                quote(earlier.text()),
+                quote(later.text()),
+                self.group_label(earlier_operator.group())
+            )
+        } else {
+            format!(
+                "{} is in group {} and {} in group {}, which have no declared relation",
+                quote(earlier.text()),
+                self.group_label(earlier_operator.group()),
+                quote(later.text()),
+                self.group_label(later_operator.group())
+            )
+        }
+    }
+
+    /// The quoted printable name of `group`, for messages.
+    fn group_label(&self, group: GroupId) -> String {
+        quote(self.environment.group_name(group).unwrap_or("?"))
     }
 
     /// Applies a path suffix, `path_suffix = "::" , IDENT ;` (decision 0020,
@@ -1340,8 +1786,12 @@ impl GroupParser<'_> {
             return;
         } else if let Some(parts) = misplaced(token) {
             parts
-        } else if kind == SyntaxKind::Punct {
-            unsupported_operator(token)
+        } else if is_operator_run(token) {
+            self.inactive_operator(token, Fixity::Prefix)
+        } else if kind == SyntaxKind::RParen && position == Position::Paren {
+            // Decision 0032, §11: `()` is no expression.
+            let (diagnostic, label) = unexpected_token(token, expectation);
+            (diagnostic.with_help("the unit value is `unit`"), label)
         } else if kind == SyntaxKind::Semicolon && position == Position::Tail {
             // An empty statement (decision 0013, §2).
             let (diagnostic, label) = unexpected_token(token, position.expectation());
@@ -1351,10 +1801,6 @@ impl GroupParser<'_> {
             && self.contents != Contents::Type
         {
             self.binding()
-        } else if kind == SyntaxKind::LParen {
-            not_supported_yet(Diagnostic::error(
-                "parenthesized expressions are not supported yet",
-            ))
         } else if kind == SyntaxKind::LBrace && position == Position::Operand {
             // Inside a compile-time block, the nested `comptime` has been
             // reported instead.
@@ -1382,22 +1828,13 @@ impl GroupParser<'_> {
             return;
         } else if let Some(parts) = misplaced(token) {
             parts
-        } else if kind == SyntaxKind::Punct {
-            unsupported_operator(token)
+        } else if is_operator_run(token) {
+            self.inactive_operator(token, Fixity::Infix)
         } else if kind == SyntaxKind::LetKw && self.contents != Contents::Type {
             self.binding()
-        } else if kind == SyntaxKind::ColonColon
-            && !self.environment.has_postfix(OperatorForm::Path)
-        {
-            // A path, which the environment lacks.
-            (
-                Diagnostic::error("unsupported operator `::`")
-                    .with_code(codes::UNSUPPORTED_OPERATOR),
-                UNSUPPORTED_OPERATOR_LABEL.to_owned(),
-            )
         } else if kind == SyntaxKind::ColonColon {
-            // Decision 0020, §8: the left side is not a name, a call or a
-            // path.
+            // Decision 0020, §8, and decision 0032, §11: the left side is
+            // not a name, a call or a path.
             (
                 Diagnostic::error("unexpected `::`")
                     .with_code(codes::UNEXPECTED_TOKEN)
@@ -1406,17 +1843,11 @@ impl GroupParser<'_> {
                     ),
                 "not after a type name or a call".to_owned(),
             )
-        } else if kind == SyntaxKind::LParen && !self.environment.has_postfix(OperatorForm::Call) {
-            // A `(` here is a call, which the environment lacks. With a call
-            // operator, it follows an expression that takes no postfix
-            // operator, an unsafe block, and is an unexpected token.
-            (
-                Diagnostic::error("unsupported operator `(`")
-                    .with_code(codes::UNSUPPORTED_OPERATOR),
-                UNSUPPORTED_OPERATOR_LABEL.to_owned(),
-            )
-        } else if expected == "`;` or `}`" && starts_expression(kind) {
-            // A second expression (or statement) without `;` before it.
+        } else if expected == "`;` or `}`" && starts_expression(kind) && kind != SyntaxKind::LParen
+        {
+            // A second expression (or statement) without `;` before it. A `(` after a complete
+            // expression is an attempted call of an unsafe block (decision 0017, §5), not
+            // parentheses.
             let (diagnostic, label) = unexpected_token(token, expected);
             (
                 diagnostic.with_help("end the statement before it with `;`"),
@@ -1426,6 +1857,38 @@ impl GroupParser<'_> {
             unexpected_token(token, expected)
         };
         self.error(diagnostic, token.text_range(), label);
+    }
+
+    /// The diagnostic and its label text for the run `token` where an
+    /// operator of `fixity` is expected but `token` is none (`E0024`,
+    /// decision 0032, §3): an operator of the other fixity (``` `*` is not
+    /// a prefix operator ```) or an unknown operator, with the help to add
+    /// a space if the run splits into active operators.
+    fn inactive_operator(&self, token: &SyntaxToken, fixity: Fixity) -> (Diagnostic, String) {
+        let text = token.text();
+        let other = match fixity {
+            Fixity::Infix => Fixity::Prefix,
+            Fixity::Prefix => Fixity::Infix,
+        };
+        let (message, label) = if self.environment.is_active(text, other) {
+            (
+                format!("{} is not {} operator", quote(text), article(fixity)),
+                format!("not {} operator here", article(fixity)),
+            )
+        } else {
+            (
+                format!("unknown operator {}", quote(text)),
+                "not an active operator here".to_owned(),
+            )
+        };
+        let mut diagnostic = Diagnostic::error(message).with_code(codes::INACTIVE_OPERATOR);
+        if let Some(pieces) = self.environment.split(text, fixity) {
+            diagnostic = diagnostic.with_help(format!(
+                "add a space between the operators: {}",
+                quote(&pieces.join(" "))
+            ));
+        }
+        (diagnostic, label)
     }
 
     /// The diagnostic and its label text for a `let`, or a `comptime let`
@@ -1499,15 +1962,16 @@ impl GroupParser<'_> {
     }
 
     /// Reports that the expression would be nested too deeply at `token`,
-    /// the `(` of a call or a `comptime`.
+    /// the `(` of a call or of parentheses, an operator or a `comptime`.
     fn report_too_deep(&mut self, token: &SyntaxToken) {
         self.error(
             Diagnostic::error("expression is nested too deeply")
                 .with_code(codes::EXPRESSION_TOO_DEEP)
                 .with_help(format!(
                     "the syntax tree of an expression can be at most \
-                     {MAX_EXPRESSION_DEPTH} levels deep; each call and each `comptime` adds \
-                     a level, and each argument list another"
+                     {MAX_EXPRESSION_DEPTH} levels deep; each call, each operator, each pair \
+                     of parentheses and each `comptime` adds a level, and each argument list \
+                     another"
                 )),
             token.text_range(),
             "exceeds the nesting limit".to_owned(),
@@ -1627,7 +2091,8 @@ impl GroupParser<'_> {
 }
 
 /// Whether a token of kind `kind` starts an expression: an atom, `comptime`,
-/// `unsafe` or `class`.
+/// `unsafe`, `class` or `(`. A prefix operator starts one as well, depending
+/// on the operator environment.
 const fn starts_expression(kind: SyntaxKind) -> bool {
     matches!(
         kind,
@@ -1638,7 +2103,25 @@ const fn starts_expression(kind: SyntaxKind) -> bool {
             | SyntaxKind::ComptimeKw
             | SyntaxKind::UnsafeKw
             | SyntaxKind::ClassKw
+            | SyntaxKind::LParen
     )
+}
+
+/// Whether `token` is a run of run characters (decision 0032, §1) that
+/// could be an operator: not a reserved character and not a reserved run.
+/// Reserved characters and runs in an expression are unexpected tokens
+/// (`E0021`, decision 0032, §3).
+fn is_operator_run(token: &SyntaxToken) -> bool {
+    token.kind() == SyntaxKind::Punct && crate::parser::is_operator_run(token.text())
+}
+
+/// The word for `associativity` in the notes of `E0079`.
+const fn associativity_name(associativity: Associativity) -> &'static str {
+    match associativity {
+        Associativity::Left => "left-associative",
+        Associativity::Right => "right-associative",
+        Associativity::None => "non-associative",
+    }
 }
 
 /// The state of the contents around an unsafe block, set aside while its
@@ -1701,14 +2184,13 @@ fn is_marker(token: &SyntaxToken) -> bool {
     token.kind() == SyntaxKind::Punct && token.text() == MARKER
 }
 
-/// The diagnostic and its label text for the `Punct` token `token` in an
-/// expression: an operator that the environment does not contain.
-fn unsupported_operator(token: &SyntaxToken) -> (Diagnostic, String) {
-    (
-        Diagnostic::error(format!("unsupported operator {}", quote(token.text())))
-            .with_code(codes::UNSUPPORTED_OPERATOR),
-        UNSUPPORTED_OPERATOR_LABEL.to_owned(),
-    )
+/// The fixity with its indefinite article, for messages: `an infix` or
+/// `a prefix`.
+const fn article(fixity: Fixity) -> &'static str {
+    match fixity {
+        Fixity::Infix => "an infix",
+        Fixity::Prefix => "a prefix",
+    }
 }
 
 /// `diagnostic`, for syntax that is not supported yet, with its code and its
@@ -1719,6 +2201,3 @@ fn not_supported_yet(diagnostic: Diagnostic) -> (Diagnostic, String) {
         codes::NOT_SUPPORTED_YET_LABEL.to_owned(),
     )
 }
-
-/// The label text of an operator that is not in the operator environment.
-const UNSUPPORTED_OPERATOR_LABEL: &str = "not an operator here";

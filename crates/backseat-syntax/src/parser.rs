@@ -9,7 +9,7 @@ use crate::codes;
 use crate::cst::{self, AstNode as _, BackseatLanguage, ClassBody, SourceFile, SyntaxNode};
 use crate::delimiter::{Delimiter, GroupMatch, match_group};
 use crate::expression::{MAX_EXPRESSION_DEPTH, parse_expressions};
-use crate::lexer::{Lexed, TextTooLargeError, Token, lex};
+use crate::lexer::{Lexed, TextTooLargeError, Token, is_run_character, lex};
 use crate::origin::{Origins, SpanMap, TokenOrigin};
 use crate::{OperatorEnvironment, SyntaxKind};
 
@@ -178,9 +178,12 @@ impl Parse {
 }
 
 /// Lexes and parses `text`, the text of the file `file`, into the full,
-/// lossless CST with the [core operator environment](OperatorEnvironment::core)
-/// and reports lexical and syntax errors as diagnostics whose spans refer to
-/// `file`.
+/// lossless CST and reports lexical and syntax errors as diagnostics whose
+/// spans refer to `file`.
+///
+/// The bodies are parsed with the empty operator environment, which has no
+/// operators until the operator sets of a module are built (decision 0031,
+/// §20).
 ///
 /// This is the entry point for the later compiler stages and tools. It runs
 /// the [structural parser](parse_structure) and then the
@@ -196,11 +199,11 @@ impl Parse {
 /// Returns a [`TextTooLargeError`] if `text` is longer than `u32::MAX`
 /// bytes, the maximum size of a source file.
 pub fn parse(file: FileId, text: &str) -> Result<Parse, TextTooLargeError> {
-    parse_with_environment(file, text, &OperatorEnvironment::core())
+    parse_with_environment(file, text, &OperatorEnvironment::new())
 }
 
 /// Like [`parse`], but parses the expressions in the bodies with the
-/// operators of `environment` instead of the core environment.
+/// operators of `environment` instead of the empty environment.
 ///
 /// # Errors
 ///
@@ -252,7 +255,7 @@ pub fn parse_structure(file: FileId, text: &str) -> Result<Parse, TextTooLargeEr
 /// The tokens pass through the stages of decision 0016
 /// (`docs/decisions/0016-token-sequences-and-inject.md`, §5): the [structural parser](parse_structure), then the
 /// [expression stage](crate#expression-parser) with the
-/// [core operator environment](OperatorEnvironment::core).
+/// empty operator environment.
 ///
 /// This is the entry point for the tokens of a token-sequence literal that
 /// compile-time code injects. The tokens are given as they were lexed with
@@ -286,7 +289,7 @@ pub fn parse_tokens<'text>(
     let lexed = Lexed::from_tokens(&text, relative);
     Ok(parse_expressions(
         &structure(file, start, &lexed, Level::Top, false, Tokens::Injected),
-        &OperatorEnvironment::core(),
+        &OperatorEnvironment::new(),
         false,
     ))
 }
@@ -326,7 +329,7 @@ pub fn parse_members<'text>(
             false,
             Tokens::Injected,
         ),
-        &OperatorEnvironment::core(),
+        &OperatorEnvironment::new(),
         false,
     ))
 }
@@ -380,7 +383,7 @@ pub fn parse_with_origins<'text>(
             false,
             Tokens::Injected,
         ),
-        &OperatorEnvironment::core(),
+        &OperatorEnvironment::new(),
         false,
     );
     let tokens = lexed
@@ -635,7 +638,7 @@ pub fn parse_with_splices(
     };
     Ok(parse_expressions(
         &structure(file, TextSize::new(0), &lexed, level, true, Tokens::Written),
-        &OperatorEnvironment::core(),
+        &OperatorEnvironment::new(),
         true,
     ))
 }
@@ -814,7 +817,7 @@ impl Item {
             Self::LParen => "`(`",
             Self::RParen => "`)`",
             Self::Arrow => "`~>`",
-            Self::TypeName => "a type name",
+            Self::TypeName => TYPE_NAME,
             Self::LBrace => "`{`",
             Self::Semicolon => "`;`",
         }
@@ -842,7 +845,7 @@ impl ParamItem {
             Self::Separator => "`,` or `)`",
             Self::Parameter => "a parameter or `)`",
             Self::Colon => "`:`",
-            Self::TypeName => "a type name",
+            Self::TypeName => TYPE_NAME,
         }
     }
 }
@@ -887,6 +890,10 @@ struct Parser<'lexed, 'src> {
     previous_end: TextSize,
     /// The kind of the declaration whose header is being parsed.
     header: Header,
+    /// The start of the first non-trivia token after the last type
+    /// position, where a run is an operator in a type position (decision
+    /// 0032, §15).
+    after_type: Option<TextSize>,
     /// Whether a diagnostic has been reported for a missing or unexpected
     /// token in the header of the current declaration; further ones are
     /// suppressed to avoid cascades.
@@ -1003,6 +1010,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             builder: GreenNodeBuilder::new(),
             diagnostics: Vec::new(),
             previous_end: TextSize::new(0),
+            after_type: None,
             header: Header::Function,
             header_reported: false,
             parameters_reported: false,
@@ -2018,6 +2026,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             builder: GreenNodeBuilder::new(),
             diagnostics: Vec::new(),
             previous_end: TextSize::new(0),
+            after_type: None,
             header: Header::Function,
             header_reported: false,
             parameters_reported: false,
@@ -2205,7 +2214,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             let help = found
                 .filter(|token| token.kind() == SyntaxKind::UnitKw)
                 .map(|_| UNIT_TYPE_HELP);
-            self.report_expected(Flag::Header, "a type name", found, help);
+            self.report_expected(Flag::Header, TYPE_NAME, found, help);
             self.skip_member_rest(true);
             self.finish_node();
             return;
@@ -2644,6 +2653,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             }
         }
         self.finish_node();
+        self.after_type = self.peek().map(|token| token.range().start());
     }
 
     /// Searches the `)` that closes an open `(`, starting at the token index
@@ -3163,12 +3173,40 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
         if let Some(diagnostic) = self.misplaced(found, self.span(range)) {
             return diagnostic;
         }
+        if let Some(diagnostic) = self.type_position_operator(expected, found, range) {
+            return diagnostic;
+        }
         Diagnostic::error(format!(
             "expected {expected}, found {}",
             self.describe(found)
         ))
         .with_code(codes::UNEXPECTED_TOKEN)
         .with_primary_label_message(self.span(range), format!("expected {expected}"))
+    }
+
+    /// The diagnostic `E0023` for `found` if it is an operator or a `(` at
+    /// the top of a type position (decision 0032, §15), with the primary
+    /// label at `range`: a run where a type is `expected` (`x: -I32`) or
+    /// directly after a type (`~> I32 + 1`) is ``operators in type
+    /// positions are not supported yet``, a `(` where a type is expected
+    /// ``parenthesized types are not supported yet``. `None` otherwise.
+    fn type_position_operator(
+        &self,
+        expected: &str,
+        found: Option<Token>,
+        range: TextRange,
+    ) -> Option<Diagnostic> {
+        let token = found?;
+        let run =
+            token.kind() == SyntaxKind::Punct && is_operator_run(self.lexed.token_text(token));
+        let message = if expected == TYPE_NAME && token.kind() == SyntaxKind::LParen {
+            "parenthesized types are not supported yet"
+        } else if run && (expected == TYPE_NAME || Some(token.range().start()) == self.after_type) {
+            "operators in type positions are not supported yet"
+        } else {
+            return None;
+        };
+        Some(codes::not_supported_yet(message, self.span(range)))
     }
 
     /// The diagnostic `E0021` for `found` if it is a token that is only
@@ -3415,6 +3453,16 @@ pub(crate) const NOT_IN_LITERAL_LABEL: &str = "not inside a token sequence";
 /// e.g. the `:` of a parameter.
 fn is_punct(lexed: &Lexed<'_>, token: Token, text: &str) -> bool {
     token.kind() == SyntaxKind::Punct && lexed.token_text(token) == text
+}
+
+/// What a type position expects, in "expected …" messages.
+const TYPE_NAME: &str = "a type name";
+
+/// Whether `text`, the text of a [`SyntaxKind::Punct`] token, is a run that
+/// could be an operator (decision 0032, §1, §5): it starts with a run
+/// character and is not one of the reserved runs `=`, `:` and `=>`.
+pub(crate) fn is_operator_run(text: &str) -> bool {
+    text.chars().next().is_some_and(is_run_character) && !matches!(text, "=" | ":" | "=>")
 }
 
 /// The help for `unit` where a type name is expected (decision 0013, §7:

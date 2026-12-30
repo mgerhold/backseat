@@ -1247,6 +1247,8 @@ fn children(ast: &Ast, node: NodeId) -> Vec<NodeId> {
                 .collect(),
             Expr::Path { left, .. } => vec![(*left).into()],
             Expr::Class(class) => vec![(*class).into()],
+            Expr::Group { inner } => vec![(*inner).into()],
+            Expr::Operator { operands, .. } => operands.iter().copied().map(NodeId::from).collect(),
             Expr::IntLiteral(_) | Expr::Name(_) | Expr::Unit | Expr::Error => Vec::new(),
         },
         NodeId::Init(id) => vec![ast.init(id).unwrap().body().into()],

@@ -1,14 +1,19 @@
 //! Checks of the guarantees of decision 0008, §9, shared by the test targets.
 
 use backseat_base::SourceMap;
-use backseat_fmt::Formatted;
+use backseat_fmt::{Formatted, OperatorEnvironment};
 use backseat_syntax::{SyntaxKind, lex};
 
-/// Formats `text` as the file `test.bs`.
+/// Formats `text` as the file `test.bs` with the empty operator environment.
 pub(crate) fn format(text: &str) -> Formatted {
+    format_with(text, &OperatorEnvironment::new())
+}
+
+/// Formats `text` as the file `test.bs` with the operator environment `environment`.
+pub(crate) fn format_with(text: &str, environment: &OperatorEnvironment) -> Formatted {
     let mut sources = SourceMap::new();
     let file = sources.add("test.bs", text).unwrap();
-    backseat_fmt::format(file, text).unwrap()
+    backseat_fmt::format(file, text, environment).unwrap()
 }
 
 /// The tokens of `text`: kind and text.
@@ -181,11 +186,17 @@ fn assert_output_form(output: &str) {
 }
 
 /// Asserts the guarantees of decision 0008, §9 for the input `input` and returns its formatted
-/// text.
+/// text, formatted with the empty operator environment.
 pub(crate) fn assert_guarantees(input: &str) -> String {
-    let first = format(input);
+    assert_guarantees_with(input, &OperatorEnvironment::new())
+}
+
+/// Asserts the guarantees of decision 0008, §9 for the input `input`, formatted with the
+/// operator environment `environment`, and returns its formatted text.
+pub(crate) fn assert_guarantees_with(input: &str, environment: &OperatorEnvironment) -> String {
+    let first = format_with(input, environment);
     let output = first.text();
-    let second = format(output);
+    let second = format_with(output, environment);
 
     // 1. Idempotence.
     assert_eq!(
@@ -235,9 +246,9 @@ pub(crate) fn assert_guarantees(input: &str) -> String {
         "diagnostics changed for input:\n{input:?}"
     );
 
-    // 5. Output form, unless the input has errors.
-    if first.diagnostics().is_empty() {
-        assert_eq!(first.verbatim_regions(), []);
+    // 5. Output form, unless the input has errors. A body that stops silently at an operator
+    // of an error group (decision 0032, §7) is kept as written without a diagnostic.
+    if first.diagnostics().is_empty() && first.verbatim_regions().is_empty() {
         assert_output_form(output);
     }
     output.to_owned()

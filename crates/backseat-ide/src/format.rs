@@ -1,5 +1,7 @@
 //! Formatting: the text of a document as `backseat fmt` formats it.
 
+use backseat_fmt::OperatorEnvironment;
+
 use crate::document::{Document, DocumentError, DocumentKind};
 
 /// The result of formatting a document ([`Document::format`]).
@@ -26,17 +28,23 @@ impl Formatting {
 }
 
 /// Formats the text of `document` with [`backseat_fmt::format`], or with
-/// [`backseat_fmt::format_project_file`] for a project file.
+/// [`backseat_fmt::format_project_file`] for a project file. Source files are formatted with the
+/// empty operator environment until the operators in scope are known (decision 0031, §20).
 pub(crate) fn format_document(document: &Document) -> Result<Formatting, DocumentError> {
-    let format = match document.kind() {
-        DocumentKind::SourceFile => backseat_fmt::format,
-        DocumentKind::ProjectFile => backseat_fmt::format_project_file,
-    };
-    let formatted =
-        format(document.file(), document.text()).map_err(|source| DocumentError::Format {
-            id: document.id().clone(),
-            source,
-        })?;
+    let formatted = match document.kind() {
+        DocumentKind::SourceFile => backseat_fmt::format(
+            document.file(),
+            document.text(),
+            &OperatorEnvironment::new(),
+        ),
+        DocumentKind::ProjectFile => {
+            backseat_fmt::format_project_file(document.file(), document.text())
+        }
+    }
+    .map_err(|source| DocumentError::Format {
+        id: document.id().clone(),
+        source,
+    })?;
     Ok(if formatted.text() == document.text() {
         Formatting::Unchanged
     } else {

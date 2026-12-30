@@ -318,7 +318,8 @@ fn check_statement(
         diagnostics.extend(effects);
         return None;
     }
-    match ast.expr(expr)? {
+    // A group is its contents (decision 0032-operator-syntax, §11).
+    match ast.expr(ast.ungrouped(expr))? {
         Expr::Call { callee, args }
             if callee_intrinsic(db, module, *callee) == Some(Intrinsic::OnClassComplete) =>
         {
@@ -341,8 +342,9 @@ fn check_statement(
                 }
             }
         }
-        // The parser has reported the error.
-        Expr::Error => None,
+        // The parser has reported the error; an operator is not supported
+        // yet (`E0023`, reported by type checking).
+        Expr::Error | Expr::Operator { .. } => None,
         Expr::IntLiteral(_)
         | Expr::Name(_)
         | Expr::Call { .. }
@@ -351,7 +353,8 @@ fn check_statement(
         | Expr::Unit
         | Expr::TokenSequence(_)
         | Expr::Path { .. }
-        | Expr::Class(_) => {
+        | Expr::Class(_)
+        | Expr::Group { .. } => {
             diagnostics.push(
                 with_primary(
                     Diagnostic::error("an initialization can only register hooks")

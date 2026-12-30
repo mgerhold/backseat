@@ -105,6 +105,8 @@ impl Analyzed {
                 | Expr::TokenSequence(_)
                 | Expr::Path { .. }
                 | Expr::Class(_)
+                | Expr::Group { .. }
+                | Expr::Operator { .. }
                 | Expr::Error => {}
             }
         }
@@ -394,7 +396,7 @@ fn each_duplicate_is_reported_against_the_first_definition() {
 #[test]
 fn error_nodes_and_missing_names_yield_no_semantic_diagnostics() {
     // A malformed literal, a missing name, a missing return type, a missing
-    // body, an unsupported operator and an unsupported parameter: all are
+    // body, an unknown operator and an unsupported parameter: all are
     // syntax errors, lowered to error nodes or absent names.
     let text = "function a() ~> I32 { 0x }\nfunction () ~> I32 { 1 }\nfunction b() { 2 }\nfunction c() ~> I32\nfunction d() ~> I32 { 1 + 2 }\nfunction e(x) ~> I32 { 3 }";
     let analyzed = Analyzed::new(text);
