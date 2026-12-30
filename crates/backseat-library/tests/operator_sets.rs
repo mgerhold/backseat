@@ -212,6 +212,37 @@ fn a_module_sees_its_own_and_its_imported_operators() {
 }
 
 #[test]
+fn groups_of_two_modules_are_related_through_a_third_module() {
+    // `upper::Upper > Middle > lower::Lower` through the declaration of
+    // `middle`, which neither `upper` nor `lower` imports: the relation is
+    // the transitive closure over the whole program.
+    let built = project(&[
+        (
+            "lower",
+            "export precedence Lower;\nexport infix operator --- (Lower) = f;\n",
+        ),
+        (
+            "main",
+            "import lower::operator ---;\nimport upper::operator +++;\n\nfunction main() ~> I32 { 0 }\n",
+        ),
+        (
+            "middle",
+            "import lower::Lower;\n\nprecedence Middle above Lower, below upper::Upper;\n",
+        ),
+        (
+            "upper",
+            "export precedence Upper;\nexport infix operator +++ (Upper) = g;\n",
+        ),
+    ]);
+    assert_eq!(built.diagnostics(), "");
+    let main = built.environment("main");
+    let upper = main.infix("+++").unwrap().group();
+    let lower = main.infix("---").unwrap().group();
+    assert_eq!(main.compare(upper, lower), GroupOrder::Greater);
+    assert_eq!(main.compare(lower, upper), GroupOrder::Less);
+}
+
+#[test]
 fn own_declarations_beat_imports_and_imports_beat_the_prelude() {
     let core = "export precedence Additive;\nexport precedence Low below Additive;\n\
                 export infix operator + (Additive, left) = add;\n\
