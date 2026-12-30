@@ -17,7 +17,8 @@
 //! The **compile-time-only operations** are, in Milestone 3a:
 //!
 //! - a call of a compile-time-only intrinsic (`read_env`, `inject`;
-//!   decision 0015, §5);
+//!   decision 0015, §5), every intrinsic but the arithmetic ones, which
+//!   native code implements (decision 0033-core-library-and-prelude, §5);
 //! - a call of a compile-time-only function, whose signature involves
 //!   `TokenSequence` or `Type`: its return type or the type of a parameter
 //!   (decision 0017-first-output-slice, §2; decision
@@ -303,6 +304,18 @@ fn involves_only_type(db: &Database, function: Callable) -> bool {
     })
 }
 
+/// The compile-time-only operation of the call `call` of `intrinsic`, or
+/// `None` if the intrinsic is not compile-time-only: the arithmetic
+/// intrinsics run natively (decision 0033-core-library-and-prelude, §5), so
+/// `E0048` does not apply to them.
+const fn intrinsic_operation(call: ExprId, intrinsic: Intrinsic) -> Option<Operation> {
+    if intrinsic.is_compile_time_only() {
+        Some(Operation::Intrinsic { call, intrinsic })
+    } else {
+        None
+    }
+}
+
 /// The runtime calls and compile-time-only operations of the runtime
 /// contexts of the body of `function`, a function of the program or a
 /// static function of a created type, whose body is analyzed for the type.
@@ -384,11 +397,15 @@ fn runtime_body_of(db: &Database, function: FunctionId) -> RuntimeBody {
                             walk.skip_children();
                             continue;
                         }
+                        // An intrinsic that native code implements is no
+                        // operation, and its arguments are runtime
+                        // contexts (decision 0033-core-library-and-prelude,
+                        // §5).
+                        let Some(operation) = intrinsic_operation(id, intrinsic) else {
+                            continue;
+                        };
                         // Its arguments belong to the reported operation.
-                        body.operations.push(Operation::Intrinsic {
-                            call: id,
-                            intrinsic,
-                        });
+                        body.operations.push(operation);
                         walk.skip_children();
                         continue;
                     }
@@ -701,4 +718,53 @@ fn memoized_call(db: &Database, call: ExprId) -> String {
 /// The source span of the call `call`, if it has one.
 fn call_span(db: &Database, call: ExprId) -> Option<Span> {
     node_span(db, call.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use backseat_ast::lower;
+    use backseat_base::SourceMap;
+
+    use super::*;
+
+    /// The tail expression of the only function of `text`.
+    fn tail(text: &str) -> ExprId {
+        let mut sources = SourceMap::new();
+        let file = sources.add("test.bs", text).unwrap();
+        let parse = backseat_syntax::parse(file, text).unwrap();
+        let ast = lower(&parse).unwrap();
+        let function = program_functions(&ast)[0];
+        let body = ast.function(function).unwrap().body();
+        ast.block(body).unwrap().tail().unwrap()
+    }
+
+    #[test]
+    fn only_calls_of_compile_time_only_intrinsics_are_runtime_operations() {
+        let call = tail("function main() ~> I32 { f(1, 2) }");
+        for intrinsic in Intrinsic::ALL {
+            let expected = intrinsic
+                .is_compile_time_only()
+                .then_some(Operation::Intrinsic { call, intrinsic });
+            assert_eq!(
+                intrinsic_operation(call, intrinsic),
+                expected,
+                "{intrinsic}"
+            );
+        }
+        for intrinsic in [
+            Intrinsic::AddI32,
+            Intrinsic::SubI32,
+            Intrinsic::MulI32,
+            Intrinsic::NegI32,
+        ] {
+            assert_eq!(intrinsic_operation(call, intrinsic), None, "{intrinsic}");
+        }
+        assert_eq!(
+            intrinsic_operation(call, Intrinsic::ReadEnv),
+            Some(Operation::Intrinsic {
+                call,
+                intrinsic: Intrinsic::ReadEnv
+            })
+        );
+    }
 }

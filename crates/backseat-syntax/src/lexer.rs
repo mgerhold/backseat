@@ -266,6 +266,12 @@ impl Lexer<'_> {
                 self.bump();
                 SyntaxKind::SpliceOpen
             }
+            // Maximal runs (decision 0032, §1): the fixed tokens above are
+            // matched first, and a run ends where one of them would begin.
+            _ if is_run_character(c) => {
+                self.operator_run();
+                SyntaxKind::Punct
+            }
             ('\r', _) => {
                 self.bump();
                 self.lone_carriage_return(self.position - 1);
@@ -292,6 +298,20 @@ impl Lexer<'_> {
                     }
                 }
             }
+        }
+    }
+
+    /// Lexes a maximal run of run characters (decision 0032, §1), starting
+    /// at its first character, which starts no fixed token. The run ends
+    /// before the first character that is no run character or that starts
+    /// a fixed token (`//`, `/*`, `~>` or `::`).
+    fn operator_run(&mut self) {
+        self.bump();
+        while let Some(c) = self.peek()
+            && is_run_character(c)
+            && !starts_fixed_token(c, self.peek_second())
+        {
+            self.bump();
         }
     }
 
@@ -610,6 +630,27 @@ fn text_range(range: std::ops::Range<usize>) -> TextRange {
 /// Whether `c` can start an identifier (`XID_Start` or `_`).
 fn starts_identifier(c: char) -> bool {
     c == '_' || unicode_ident::is_xid_start(c)
+}
+
+/// Whether `c` is a run character (decision 0032, §1): one of
+/// `+ - * / % < > = & | ^ ~ :`. Adjacent run characters form one
+/// [`SyntaxKind::Punct`] token; every other ASCII symbol character is a
+/// one-character token that is never combined.
+pub(crate) const fn is_run_character(c: char) -> bool {
+    matches!(
+        c,
+        '+' | '-' | '*' | '/' | '%' | '<' | '>' | '=' | '&' | '|' | '^' | '~' | ':'
+    )
+}
+
+/// Whether the character `c`, followed by `next`, starts one of the fixed
+/// tokens that contain run characters: a comment (`//`, `/*`), `~>` or
+/// `::`. A run ends where one of them begins (decision 0032, §1).
+const fn starts_fixed_token(c: char, next: Option<char>) -> bool {
+    matches!(
+        (c, next),
+        ('/', Some('/' | '*')) | ('~', Some('>')) | (':', Some(':'))
+    )
 }
 
 /// Whether the character `c` starts a token other than an unexpected

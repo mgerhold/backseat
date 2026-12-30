@@ -1,0 +1,16 @@
+---
+source: crates/backseat-sema/src/evaluation.rs
+expression: "String::from_utf8(output).unwrap()"
+---
+[E0082] Error: arithmetic overflow: `2147483647 + 1` does not fit in `I32`
+   ╭─[ test.bs:2:23 ]
+   │
+ 2 │ function f() ~> I32 { g(65536) }
+   │                       ────┬───  
+   │                           ╰───── overflows here
+ 3 │ function main() ~> I32 { comptime f() }
+   │                          ──────┬───┬─  
+   │                                ╰─────── evaluated at compile time here
+   │                                    │   
+   │                                    ╰─── in `f`, called here
+───╯

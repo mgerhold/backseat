@@ -32,8 +32,11 @@
 //!   a call, which stores the callee's return value in a place and continues
 //!   at a target block, and the call of an [`Intrinsic`] (decision record
 //!   0015-capability-gate, §2), which does the same for a built-in operation
-//!   of the host: `%2 = intrinsic read_env(copy %1) on_return bb1`. An
-//!   intrinsic is not a function and has no [`FuncId`]. The evaluation of a
+//!   of the compiler: `%2 = intrinsic read_env(copy %1) on_return bb1`, or
+//!   `%3 = intrinsic add_i32(copy %1, copy %2) on_return bb1` for one of the
+//!   arithmetic intrinsics, which are not compile-time-only (decision record
+//!   0033-core-library-and-prelude, §5). An intrinsic is not a function and
+//!   has no [`FuncId`]. The evaluation of a
 //!   token-sequence literal with splices (decision record 0021-reflection,
 //!   §5) is a terminator of its own, which names the literal by an opaque
 //!   [`SpliceLiteral`] and passes the values of the splices to the host:

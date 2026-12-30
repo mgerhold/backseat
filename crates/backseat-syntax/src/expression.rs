@@ -13,8 +13,8 @@ use crate::delimiter::{GroupMatch, match_group};
 use crate::lexer::{Lexed, Token};
 use crate::operator::{OperatorEnvironment, OperatorForm};
 use crate::parser::{
-    Level, Parse, Tokens, UNEXPECTED_SPLICE_LABEL, file_span, quote, raw, structure,
-    unexpected_splice_unlabeled,
+    Level, MARKER, NOT_IN_LITERAL_LABEL, Parse, Tokens, file_span, quote, raw, split_help,
+    structure, unexpected_marker_unlabeled, unexpected_splice_unlabeled,
 };
 
 /// The maximum height of the CST of an expression, in nodes: an expression
@@ -862,8 +862,8 @@ impl GroupParser<'_> {
         } else {
             help
         };
-        if token.kind() == SyntaxKind::SpliceOpen {
-            self.error_with(unexpected_splice_parts(), token.text_range());
+        if let Some(parts) = misplaced(&token) {
+            self.error_with(parts, token.text_range());
             return;
         }
         let (diagnostic, label) = unexpected_token(&token, "`{`");
@@ -912,12 +912,12 @@ impl GroupParser<'_> {
                     .literal(self.position)
                     .map_or(contents_end, |extent| extent.end.min(contents_end));
                 while self.position < nested {
-                    self.add_raw();
+                    self.add_literal_token();
                 }
             } else if splices && kind == Some(SyntaxKind::SpliceOpen) {
                 height = height.max(self.splice(contents_end));
             } else {
-                self.add_raw();
+                self.add_literal_token();
             }
         }
         while self.position < last {
@@ -1037,6 +1037,24 @@ impl GroupParser<'_> {
             index += 1;
         }
         None
+    }
+
+    /// Adds the token at the current position, a token of the contents of
+    /// a token-sequence literal, to the open node like
+    /// [`add_raw`](Self::add_raw). A hygiene marker `#` there is reported
+    /// as not supported yet (`E0023`, decision 0035, §13): bound names
+    /// follow with task 6 of decision 0031, §20.
+    fn add_literal_token(&mut self) {
+        if let Some(token) = self.tokens.get(self.position)
+            && is_marker(token)
+        {
+            let range = token.text_range();
+            self.error_with(
+                not_supported_yet(Diagnostic::error("bound names are not supported yet")),
+                range,
+            );
+        }
+        self.add_raw();
     }
 
     /// Adds the token at the current position, trivia or not, to the open
@@ -1320,8 +1338,8 @@ impl GroupParser<'_> {
             // The lexer reported these characters.
             self.reported = true;
             return;
-        } else if kind == SyntaxKind::SpliceOpen {
-            unexpected_splice_parts()
+        } else if let Some(parts) = misplaced(token) {
+            parts
         } else if kind == SyntaxKind::Punct {
             unsupported_operator(token)
         } else if kind == SyntaxKind::Semicolon && position == Position::Tail {
@@ -1362,8 +1380,8 @@ impl GroupParser<'_> {
             // The lexer reported these characters.
             self.reported = true;
             return;
-        } else if kind == SyntaxKind::SpliceOpen {
-            unexpected_splice_parts()
+        } else if let Some(parts) = misplaced(token) {
+            parts
         } else if kind == SyntaxKind::Punct {
             unsupported_operator(token)
         } else if kind == SyntaxKind::LetKw && self.contents != Contents::Type {
@@ -1468,6 +1486,12 @@ impl GroupParser<'_> {
             return;
         } else if kind == SyntaxKind::LetKw {
             self.binding()
+        } else if part == Part::Eq
+            && let Some(help) = split_help('=', kind, token.text())
+        {
+            // Decision 0032, §2: the `=` is matched by its text.
+            let (diagnostic, label) = unexpected_token(token, expected);
+            (diagnostic.with_help(help), label)
         } else {
             unexpected_token(token, expected)
         };
@@ -1526,8 +1550,6 @@ impl GroupParser<'_> {
         if token.kind() == SyntaxKind::Error {
             // The lexer reported these characters.
             self.reported = true;
-        } else if token.kind() == SyntaxKind::SpliceOpen {
-            self.error_with(unexpected_splice_parts(), token.text_range());
         } else {
             self.error_with(unexpected_token(token, expected), token.text_range());
         }
@@ -1643,8 +1665,12 @@ fn is_eq(token: &SyntaxToken) -> bool {
 }
 
 /// The diagnostic and its label text for the unexpected token `token` where
-/// `expected` (e.g. "`}`", "an expression") is expected.
+/// `expected` (e.g. "`}`", "an expression") is expected; for a token that is
+/// only allowed inside a token-sequence literal, that of [`misplaced`].
 fn unexpected_token(token: &SyntaxToken, expected: &str) -> (Diagnostic, String) {
+    if let Some(parts) = misplaced(token) {
+        return parts;
+    }
     (
         Diagnostic::error(format!(
             "expected {expected}, found {}",
@@ -1655,13 +1681,24 @@ fn unexpected_token(token: &SyntaxToken, expected: &str) -> (Diagnostic, String)
     )
 }
 
-/// The diagnostic and its label text for a `$(` outside a token-sequence
-/// literal (decision 0021, §3).
-fn unexpected_splice_parts() -> (Diagnostic, String) {
-    (
-        unexpected_splice_unlabeled(),
-        UNEXPECTED_SPLICE_LABEL.to_owned(),
-    )
+/// The diagnostic and its label text for `token` if it is only allowed
+/// inside a token-sequence literal: ``unexpected `$(` `` for a splice
+/// opener (decision 0021, §3) and ``unexpected `#` `` for the hygiene
+/// marker (decision 0035, §1). `None` for any other token.
+fn misplaced(token: &SyntaxToken) -> Option<(Diagnostic, String)> {
+    let diagnostic = if token.kind() == SyntaxKind::SpliceOpen {
+        unexpected_splice_unlabeled()
+    } else if is_marker(token) {
+        unexpected_marker_unlabeled()
+    } else {
+        return None;
+    };
+    Some((diagnostic, NOT_IN_LITERAL_LABEL.to_owned()))
+}
+
+/// Whether `token` is the hygiene marker `#` (decision 0035, §1).
+fn is_marker(token: &SyntaxToken) -> bool {
+    token.kind() == SyntaxKind::Punct && token.text() == MARKER
 }
 
 /// The diagnostic and its label text for the `Punct` token `token` in an

@@ -1,0 +1,2 @@
+trap
+interpret failed interpreting `main` failed: the host rejected the request

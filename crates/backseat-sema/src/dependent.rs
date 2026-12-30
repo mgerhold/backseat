@@ -502,6 +502,7 @@ pub(crate) fn program_error(
         EvaluationErrorKind::Host(_)
         | EvaluationErrorKind::StepBudgetExhausted { .. }
         | EvaluationErrorKind::CallDepthExceeded { .. }
+        | EvaluationErrorKind::ArithmeticOverflow { .. }
         | EvaluationErrorKind::Internal(_) => None,
     }
 }

@@ -1,0 +1,6 @@
+[compile]
+outcome = "success"
+
+[run]
+trap = true
+program-error = "E0082"

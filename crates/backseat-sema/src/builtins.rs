@@ -11,7 +11,10 @@
 //! decision 0021-reflection; `Memoize`, decision
 //! 0022-factories-and-identity, §8; and `on_class_complete`, decision
 //! 0026-initialization-hooks-and-edit-ownership, §3) are provided by this scope, which
-//! contains exactly these entries. It is consulted only after the functions
+//! contains exactly these entries. The arithmetic intrinsics (`add_i32`,
+//! `sub_i32`, `mul_i32` and `neg_i32`) are not: `core` declares them without
+//! `export`, so programs cannot name them (decision
+//! 0033-core-library-and-prelude, §4). It is consulted only after the functions
 //! of the file, so a function with the name of a built-in type or
 //! intrinsic shadows the built-in entry. The scope is not a language rule: it is replaced by the
 //! `core` library and the prelude (language design record §19.1) when these
@@ -32,14 +35,34 @@ pub(crate) enum Builtin {
 
 /// Looks up `name` in the built-in scope and returns its entry, or `None`
 /// if the scope has no entry with that name. The intrinsics are found by
-/// their [`Intrinsic::name`].
+/// their [`Intrinsic::name`], except the arithmetic ones, which are not
+/// visible (see [`is_visible`]).
 pub(crate) fn lookup(name: &str) -> Option<Builtin> {
     match name {
         "I32" => Some(Builtin::Type(Type::I32)),
         "Unit" => Some(Builtin::Type(Type::Unit)),
         "TokenSequence" => Some(Builtin::Type(Type::TokenSequence)),
         "Type" => Some(Builtin::Type(Type::Type)),
-        _ => Intrinsic::from_name(name).map(Builtin::Intrinsic),
+        _ => Intrinsic::from_name(name)
+            .filter(|&intrinsic| is_visible(intrinsic))
+            .map(Builtin::Intrinsic),
+    }
+}
+
+/// Whether programs can name `intrinsic`: every intrinsic but the four
+/// arithmetic ones, which `core` declares without `export` (decision
+/// 0033-core-library-and-prelude, §4).
+const fn is_visible(intrinsic: Intrinsic) -> bool {
+    match intrinsic {
+        Intrinsic::ReadEnv
+        | Intrinsic::Inject
+        | Intrinsic::FieldCount
+        | Intrinsic::FieldType
+        | Intrinsic::FieldName
+        | Intrinsic::SameType
+        | Intrinsic::Memoize
+        | Intrinsic::OnClassComplete => true,
+        Intrinsic::AddI32 | Intrinsic::SubI32 | Intrinsic::MulI32 | Intrinsic::NegI32 => false,
     }
 }
 
@@ -84,5 +107,17 @@ mod tests {
             Some(Builtin::Intrinsic(Intrinsic::OnClassComplete))
         );
         assert_eq!(lookup(""), None);
+    }
+
+    #[test]
+    fn the_arithmetic_intrinsics_are_not_in_the_scope() {
+        for name in ["add_i32", "sub_i32", "mul_i32", "neg_i32"] {
+            assert!(Intrinsic::from_name(name).is_some(), "{name}");
+            assert_eq!(lookup(name), None, "{name}");
+        }
+        for intrinsic in Intrinsic::ALL {
+            let visible = lookup(intrinsic.name()) == Some(Builtin::Intrinsic(intrinsic));
+            assert_eq!(visible, intrinsic.is_compile_time_only(), "{intrinsic}");
+        }
     }
 }

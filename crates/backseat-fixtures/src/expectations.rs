@@ -71,7 +71,7 @@ impl Expectations {
         let raw: RawExpectations = toml::from_str(text)?;
         let expectations = Self {
             compile: raw.compile.outcome.into(),
-            run: raw.run,
+            run: raw.run.map(RunExpectation::try_from).transpose()?,
             diagnostics: raw.diagnostics,
         };
         expectations.validate()?;
@@ -218,6 +218,18 @@ pub enum ExpectationError {
         /// The value of the key.
         file: String,
     },
+    /// A `[run]` table has neither `exit-status` nor `trap = true`.
+    #[error("`[run]` requires either `exit-status` or `trap = true`")]
+    MissingRunEnd,
+    /// A `[run]` table has both `exit-status` and `trap`.
+    #[error("`exit-status` and `trap` exclude each other in `[run]`")]
+    ExitStatusAndTrap,
+    /// A `[run]` table has `trap = false`.
+    #[error("`trap = false` is not allowed; leave `trap` out and give `exit-status` instead")]
+    TrapFalse,
+    /// A `[run]` table has `program-error` without `trap = true`.
+    #[error("`program-error` is only allowed with `trap = true`")]
+    ProgramErrorWithoutTrap,
     /// The `file` key of an expected diagnostic names no file of the
     /// fixture directory, or is not a plain relative path with `/`
     /// separators.
@@ -233,25 +245,49 @@ pub enum ExpectationError {
     },
 }
 
+/// How the run of a program is expected to end (`[run]`, decision record
+/// 0002 §3, amended by decision 0033-core-library-and-prelude, §7).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ExpectedEnd {
+    /// The program exits with this status (`exit-status`), and the low 8
+    /// bits of the interpreted `main`'s result equal it.
+    ExitStatus(i32),
+    /// The program ends by the trap signal of the target (`trap = true`),
+    /// and the interpretation of `main` fails with a program error.
+    Trap {
+        /// The code that the program error must have (`program-error`), if
+        /// given.
+        program_error: Option<String>,
+    },
+}
+
 /// The expected execution of a successfully compiled program (`[run]`).
-#[derive(Clone, PartialEq, Eq, Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct RunExpectation {
-    /// Expected exit status.
-    exit_status: i32,
+    /// How the run is expected to end.
+    end: ExpectedEnd,
     /// Expected standard output, compared exactly, if given.
-    #[serde(default)]
     stdout: Option<String>,
     /// Time limit of the execution in seconds.
-    #[serde(default = "default_timeout_seconds")]
     timeout_seconds: NonZeroU64,
 }
 
 impl RunExpectation {
-    /// Expected exit status (`exit-status`).
+    /// How the run is expected to end: with `exit-status`, or by a trap
+    /// (`trap = true`) with the optional `program-error`.
     #[must_use]
-    pub const fn exit_status(&self) -> i32 {
-        self.exit_status
+    pub const fn end(&self) -> &ExpectedEnd {
+        &self.end
+    }
+
+    /// Expected exit status (`exit-status`), or `None` if the program is
+    /// expected to trap.
+    #[must_use]
+    pub const fn exit_status(&self) -> Option<i32> {
+        match self.end {
+            ExpectedEnd::ExitStatus(status) => Some(status),
+            ExpectedEnd::Trap { .. } => None,
+        }
     }
 
     /// Expected standard output (`stdout`), or `None` if it is not compared.
@@ -269,6 +305,49 @@ impl RunExpectation {
     pub const fn timeout(&self) -> Duration {
         Duration::from_secs(self.timeout_seconds.get())
     }
+}
+
+impl TryFrom<RawRun> for RunExpectation {
+    type Error = ExpectationError;
+
+    /// Checks that exactly one of `exit-status` and `trap = true` is given,
+    /// and `program-error` only with `trap = true`.
+    fn try_from(raw: RawRun) -> Result<Self, Self::Error> {
+        let end = match (raw.exit_status, raw.trap, raw.program_error) {
+            (Some(_), Some(_), _) => return Err(ExpectationError::ExitStatusAndTrap),
+            (_, Some(false), _) => return Err(ExpectationError::TrapFalse),
+            (_, None, Some(_)) => return Err(ExpectationError::ProgramErrorWithoutTrap),
+            (Some(status), None, None) => ExpectedEnd::ExitStatus(status),
+            (None, Some(true), program_error) => ExpectedEnd::Trap { program_error },
+            (None, None, None) => return Err(ExpectationError::MissingRunEnd),
+        };
+        Ok(Self {
+            end,
+            stdout: raw.stdout,
+            timeout_seconds: raw.timeout_seconds,
+        })
+    }
+}
+
+/// The `[run]` table, before validation.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct RawRun {
+    /// Expected exit status.
+    #[serde(default)]
+    exit_status: Option<i32>,
+    /// Whether the program is expected to trap.
+    #[serde(default)]
+    trap: Option<bool>,
+    /// The expected code of the interpretation's program error.
+    #[serde(default)]
+    program_error: Option<String>,
+    /// Expected standard output, compared exactly, if given.
+    #[serde(default)]
+    stdout: Option<String>,
+    /// Time limit of the execution in seconds.
+    #[serde(default = "default_timeout_seconds")]
+    timeout_seconds: NonZeroU64,
 }
 
 /// Returns the default of `timeout-seconds` for `serde`.
@@ -382,7 +461,7 @@ struct RawExpectations {
     compile: RawCompile,
     /// The optional `[run]` table.
     #[serde(default)]
-    run: Option<RunExpectation>,
+    run: Option<RawRun>,
     /// The `[[diagnostics]]` entries.
     #[serde(default)]
     diagnostics: Vec<ExpectedDiagnostic>,
