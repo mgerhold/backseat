@@ -2052,9 +2052,9 @@ impl GroupParser<'_> {
         let modules = self.environment.exporters(symbol, fixity);
         let diagnostic = match modules {
             [] => return diagnostic,
-            [module] => diagnostic.with_help(format!(
-                "import it: `import {module}::operator {symbol};`"
-            )),
+            [module] => {
+                diagnostic.with_help(format!("import it: `import {module}::operator {symbol};`"))
+            }
             [init @ .., last] => {
                 let init: Vec<String> = init.iter().map(|module| format!("`{module}`")).collect();
                 diagnostic.with_note(format!("exported by {} and `{last}`", init.join(", ")))
@@ -2102,7 +2102,9 @@ impl GroupParser<'_> {
             "infix" | "prefix" | "postfix" if token.text() == "operator" => {
                 Some("operator declarations are only allowed at the top level of a file")
             }
-            "precedence" => Some("precedence declarations are only allowed at the top level of a file"),
+            "precedence" => {
+                Some("precedence declarations are only allowed at the top level of a file")
+            }
             _ => None,
         }
     }

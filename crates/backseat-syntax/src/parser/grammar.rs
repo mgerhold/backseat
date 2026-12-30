@@ -13,7 +13,8 @@ use crate::lexer::{Token, is_run_character};
 
 /// The note of `E0076` that every invalid operator symbol gets (decision
 /// 0032, §5).
-const RUN_NOTE: &str = "an operator symbol is one run of the characters `+ - * / % < > = & | ^ ~ :`";
+const RUN_NOTE: &str =
+    "an operator symbol is one run of the characters `+ - * / % < > = & | ^ ~ :`";
 
 /// The help of a stray contextual word of a declaration (decision 0032,
 /// §4).
@@ -319,15 +320,12 @@ impl Parser<'_, '_> {
         {
             last += 1;
         }
-        let symbol: Vec<Token> = tokens
-            .get(index..=last)
-            .unwrap_or_default()
-            .to_vec();
+        let symbol: Vec<Token> = tokens.get(index..=last).unwrap_or_default().to_vec();
         self.start_node(SyntaxKind::OperatorSymbol);
         self.bump_through(last);
         self.finish_node();
         if let Some(reason) = self.invalid_symbol_reason(&symbol) {
-            let end = symbol.last().map_or(first.range().end(), |token| token.range().end());
+            let end = symbol.last().unwrap_or(&first).range().end();
             let range = TextRange::new(first.range().start(), end);
             let text: String = symbol
                 .iter()
@@ -488,7 +486,7 @@ impl Parser<'_, '_> {
                     .with_primary_label_message(span, "second prelude directive")
                     .with_secondary_label(self.span(first.range()), "first written here"),
             );
-        } else if self.items {
+        } else if self.first_item.is_some() {
             self.diagnostics.push(
                 Diagnostic::error("the prelude directive must be the first item of the file")
                     .with_code(codes::UNEXPECTED_TOKEN)
@@ -542,10 +540,7 @@ impl Parser<'_, '_> {
         word.kind() == SyntaxKind::Ident
             && self.lexed.token_text(word) == "operator"
             && symbol.kind() == SyntaxKind::Punct
-            && self
-                .lexed
-                .token_text(symbol)
-                .starts_with(is_run_character)
+            && self.lexed.token_text(symbol).starts_with(is_run_character)
     }
 
     /// Reports an operator or precedence declaration of `shape` among the

@@ -1,0 +1,26 @@
+---
+source: crates/backseat-library/tests/operator_sets.rs
+expression: built.diagnostics()
+---
+[E0077] unknown precedence group `Additiv` @ src/main.bs:8:20 "Additiv"
+  label: no precedence group of this name
+[E0077] `Point` is not a precedence group @ src/main.bs:8:29 "Point"
+  label: not a precedence group
+  secondary @ src/main.bs:7:7 "Point": declared here
+[E0067] the precedence group `Hidden` of module `digits` is not exported @ src/main.bs:9:20 "digits::Hidden"
+  label: not exported
+  secondary @ src/digits.bs:2:12 "Hidden": declared here without `export`
+  help: add `export` to its declaration
+[E0077] unknown precedence group `digits::Nope` @ src/main.bs:9:53 "digits::Nope"
+  label: no precedence group of this name
+[E0077] unknown precedence group `nowhere::X` @ src/main.bs:9:67 "nowhere::X"
+  label: no precedence group of this name
+[E0077] unknown precedence group `Wide` @ src/main.bs:10:20 "Wide"
+  label: no precedence group of this name
+  note: exported by `joins` and `wider`
+  suggestion: import `Wide` from `joins`
+    insert "import joins::Wide;\n" at 71..71
+  suggestion: import `Wide` from `wider`
+    insert "import wider::Wide;\n" at 117..117
+[E0077] unknown precedence group `Unknown` @ src/main.bs:11:20 "Unknown"
+  label: no precedence group of this name

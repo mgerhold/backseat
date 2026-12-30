@@ -16,8 +16,8 @@ use std::fmt::Write as _;
 use backseat_base::{SourceMap, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_syntax::{
-    Associativity, Fixity, OperatorEnvironment, Parse, SyntaxKind, lex, parse,
-    parse_members, parse_tokens, parse_with_environment,
+    Associativity, Fixity, OperatorEnvironment, Parse, SyntaxKind, lex, parse, parse_members,
+    parse_tokens, parse_with_environment,
 };
 
 /// Renders one diagnostic of `sources`: its code, message, primary label
@@ -87,7 +87,7 @@ fn diagnostics_with(text: &str, environment: &OperatorEnvironment) -> String {
 /// Renders the diagnostics of `parse`.
 fn render(sources: &SourceMap, parse: &Parse) -> String {
     let mut output = String::new();
-    for diagnostic in parse.diagnostics().iter() {
+    for diagnostic in parse.diagnostics() {
         render_diagnostic(sources, &mut output, diagnostic);
     }
     output
@@ -310,7 +310,10 @@ fn precedence_declarations_and_their_lists() {
     let relation = group.relations().next().unwrap();
     assert!(relation.is_above());
     assert_eq!(
-        relation.groups().map(|group| group.text()).collect::<Vec<_>>(),
+        relation
+            .groups()
+            .map(|group| group.text())
+            .collect::<Vec<_>>(),
         ["above"]
     );
 }
@@ -324,7 +327,9 @@ fn declarations_in_class_bodies_bodies_and_blocks_are_reported() {
     insta::assert_snapshot!(diagnostics(
         "function f() ~> I32 {\n    infix operator <> (A, left) = f;\n    0\n}\n"
     ));
-    insta::assert_snapshot!(diagnostics("comptime {\n    precedence Low above High;\n}\n"));
+    insta::assert_snapshot!(diagnostics(
+        "comptime {\n    precedence Low above High;\n}\n"
+    ));
 }
 
 #[test]
@@ -500,7 +505,7 @@ fn an_inactive_operator_gets_the_import_help() {
     let environment = environment();
     assert!(environment.is_known("**"));
     assert!(!environment.is_known("+"));
-    assert!(environment.exporters("<>", Fixity::Prefix).is_empty());
+    assert_eq!(environment.exporters("<>", Fixity::Prefix).len(), 0);
     let cases = [
         "import a::x;\n\nfunction f() ~> I32 {\n    1 <> 2\n}\n",
         "function f() ~> I32 {\n    1 ~~ 2\n}\n",

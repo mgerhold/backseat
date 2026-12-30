@@ -214,6 +214,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "backseat-library"
+version = "0.1.0"
+dependencies = [
+ "backseat-base",
+ "backseat-diagnostics",
+ "backseat-syntax",
+ "insta",
+]
+
+[[package]]
 name = "backseat-lsp"
 version = "0.1.0"
 dependencies = [

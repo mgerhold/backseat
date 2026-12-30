@@ -1,0 +1,8 @@
+---
+source: crates/backseat-library/tests/operator_sets.rs
+expression: built.diagnostics()
+---
+[E0078] the precedence of `A` depends on itself @ src/b.bs:3:27 "A"
+  label: closes the cycle here
+  secondary @ src/a.bs:1:27 "b::B": part of the cycle
+  note: cycle: B above A above B

@@ -1,0 +1,27 @@
+---
+source: crates/backseat-library/tests/operator_sets.rs
+expression: built.diagnostics()
+---
+[E0077] unknown precedence group `G` @ src/main.bs:11:20 "G"
+  label: no precedence group of this name
+[E0004] the infix operator `<>` is imported more than once @ src/main.bs:2:24 "<>"
+  label: imported again here
+  secondary @ src/main.bs:1:25 "<>": first imported here
+[E0066] no module `digit` in this project @ src/main.bs:3:8 "digit"
+  label: no such module
+[E0067] the infix operator `<<>>` of module `digits` is not exported @ src/main.bs:4:25 "<<>>"
+  label: not exported
+  secondary @ src/digits.bs:2:16 "<<>>": declared here without `export`
+  help: add `export` to its declaration
+[E0066] no operator `^^` in module `digits` @ src/main.bs:5:25 "^^"
+  label: no such operator
+[E0066] no operator `<>` in module `deep` @ src/main.bs:6:23 "<>"
+  label: no such operator
+[E0066] no module `deep::missing` in this project @ src/main.bs:7:14 "missing"
+  label: no such module
+[E0004] the infix operator `<>` is imported more than once @ src/main.bs:8:25 "<>"
+  label: imported again here
+  secondary @ src/main.bs:1:25 "<>": first imported here
+[E0004] the infix operator `%%` is defined more than once @ src/main.bs:11:16 "%%"
+  label: declared again here
+  secondary @ src/main.bs:9:23 "%%": first imported here

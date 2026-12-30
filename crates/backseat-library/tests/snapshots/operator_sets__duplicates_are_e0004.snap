@@ -1,0 +1,23 @@
+---
+source: crates/backseat-library/tests/operator_sets.rs
+expression: built.diagnostics()
+---
+[E0004] the name `G` is defined more than once @ src/a.bs:5:12 "G"
+  label: declared again here
+  secondary @ src/a.bs:4:12 "G": first declared here
+  help: rename one of them
+[E0004] the name `Point` is defined more than once @ src/a.bs:8:12 "Point"
+  label: declared again here
+  secondary @ src/a.bs:7:7 "Point": first defined here
+  help: rename one of them
+[E0004] the name `Shape` is defined more than once @ src/a.bs:10:7 "Shape"
+  label: declared again here
+  secondary @ src/a.bs:9:12 "Shape": first declared here
+  help: rename one of them
+[E0004] the infix operator `<>` is declared more than once in this module @ src/a.bs:3:16 "<>"
+  label: declared again here
+  secondary @ src/a.bs:1:16 "<>": first declared here
+[E0004] the name `Thing` is defined more than once @ src/b.bs:3:12 "Thing"
+  label: declared again here
+  secondary @ src/b.bs:1:11 "Thing": first imported here
+  help: rename one of them

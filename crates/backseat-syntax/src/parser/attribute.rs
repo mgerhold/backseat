@@ -227,7 +227,8 @@ impl Parser<'_, '_> {
         let no_declaration = matches!(
             keyword_kind,
             Some(SyntaxKind::ComptimeKw | SyntaxKind::InitKw | SyntaxKind::ImportKw)
-        ) || (keyword == next && (self.at_project_decl() || self.at_prelude()));
+        ) || (keyword == next
+            && (self.at_project_decl() || self.at_prelude()));
         if no_declaration {
             // The item that follows is parsed as usual, without the attributes.
             self.wrap_error(checkpoint);

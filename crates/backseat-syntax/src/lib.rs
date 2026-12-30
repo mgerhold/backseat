@@ -1248,7 +1248,8 @@ pub use operator::{
 };
 pub use origin::{SpanMap, TokenOrigin};
 pub use parser::{
-    Fragment, Parse, ProjectName, ProjectParse, parse, parse_members, parse_project_file,
-    parse_structure, parse_tokens, parse_with_environment, parse_with_origins, parse_with_splices,
+    Fragment, Parse, ProjectName, ProjectParse, parse, parse_expression_stage, parse_members,
+    parse_project_file, parse_structure, parse_tokens, parse_with_environment, parse_with_origins,
+    parse_with_splices,
 };
 pub use syntax_kind::SyntaxKind;

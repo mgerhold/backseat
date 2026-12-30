@@ -25,8 +25,10 @@ use backseat_base::{FileId, TextSize, compare_paths};
 use crate::{SyntaxKind, Token, lex};
 
 /// The byte offset in `text`, the text of `file`, at which the import of
-/// `path` goes, and the text to insert there: `import a::b::Name;` with the
-/// line breaks around it. For an operator import, the last segment of
+/// `path` goes, and the text to insert there.
+///
+/// The text is `import a::b::Name;` with the line breaks around it. For an
+/// operator import, the last segment of
 /// `path` is `operator <>`. `None` if the text cannot be lexed or has no
 /// import and no declaration.
 ///
@@ -154,7 +156,9 @@ fn import_section<'a>(
                 Some(SyntaxKind::Ident) if operator => {
                     // An operator import: `operator <>` is its last segment.
                     if let Some(symbol) = significant(at + 1) {
-                        written.path.push(format!("operator {}", token_text(symbol)));
+                        written
+                            .path
+                            .push(format!("operator {}", token_text(symbol)));
                         written.last = symbol;
                         index = symbol + 1;
                         continue;
@@ -282,4 +286,3 @@ fn line_start_before(text: &str, offset: TextSize) -> u32 {
 fn to_u32(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
-

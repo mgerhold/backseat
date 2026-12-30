@@ -394,9 +394,10 @@ typed_node!(
 
 typed_node!(
     /// The symbol of an operator declaration or an operator import
-    /// ([`SyntaxKind::OperatorSymbol`], decision 0032, §5): the token after
-    /// `operator` with the symbol tokens adjacent to it, valid only if it is
-    /// one run that is not reserved.
+    /// ([`SyntaxKind::OperatorSymbol`], decision 0032, §5).
+    ///
+    /// It is the token after `operator` with the symbol tokens adjacent to
+    /// it, valid only if it is one run that is not reserved.
     OperatorSymbol
 );
 
@@ -772,7 +773,10 @@ impl OperatorDecl {
     /// The transformer, the second name or path of the declaration.
     #[must_use]
     pub fn transformer(&self) -> Option<QualifiedName> {
-        self.syntax.children().filter_map(QualifiedName::cast).nth(1)
+        self.syntax
+            .children()
+            .filter_map(QualifiedName::cast)
+            .nth(1)
     }
 
     /// The `;` that ends a declaration without errors.

@@ -226,6 +226,19 @@ pub fn parse_with_environment(
     ))
 }
 
+/// Runs the [expression stage](crate#expression-parser) on `structure`, a
+/// result of [`parse_structure`], with the operators of `environment`.
+///
+/// This is the third stage of decision 0033, §11, after the operator sets
+/// of the program's modules are built from their structural parses.
+///
+/// The result is the same as that of [`parse_with_environment`] for the
+/// text of `structure`.
+#[must_use]
+pub fn parse_expression_stage(structure: &Parse, environment: &OperatorEnvironment) -> Parse {
+    parse_expressions(structure, environment, false)
+}
+
 /// Lexes `text`, the text of the file `file`, and runs only the structural
 /// parser, the first parsing stage.
 ///
@@ -933,10 +946,10 @@ struct Parser<'lexed, 'src> {
     /// belong to: the next node that [`Parser::start_node`] starts begins
     /// there, so that it holds them (decision 0036, §7).
     checkpoint: Option<Checkpoint>,
-    /// Whether the parser has parsed an item of the file other than the
+    /// The first token of the first item of the file other than the
     /// prelude directive, after which the directive is reported (decision
     /// 0033, §8).
-    items: bool,
+    first_item: Option<Token>,
     /// The `prelude` of the first prelude directive of the file, after
     /// which another one is reported (decision 0033, §8).
     first_prelude: Option<Token>,
@@ -1039,7 +1052,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             section: Section::Imports,
             first_init: None,
             checkpoint: None,
-            items: false,
+            first_item: None,
             first_prelude: None,
         }
     }
@@ -1224,7 +1237,9 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             } else if !self.declaration(kind, self.peek_second()) {
                 self.stray_tokens(token);
             }
-            self.items = true;
+            if self.first_item.is_none() {
+                self.first_item = Some(token);
+            }
         }
         self.add_trivia();
         self.builder.finish_node();
@@ -1342,17 +1357,17 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             let shape = self.declaration_shape().is_some();
             let declaration = shape
                 || next.is_some_and(|kind| {
-                matches!(
-                    kind,
-                    SyntaxKind::FunctionKw
-                        | SyntaxKind::UnsafeKw
-                        | SyntaxKind::ExternKw
-                        | SyntaxKind::ClassKw
-                        | SyntaxKind::ComptimeKw
-                        | SyntaxKind::InitKw
-                        | SyntaxKind::ImportKw
-                )
-            });
+                    matches!(
+                        kind,
+                        SyntaxKind::FunctionKw
+                            | SyntaxKind::UnsafeKw
+                            | SyntaxKind::ExternKw
+                            | SyntaxKind::ClassKw
+                            | SyntaxKind::ComptimeKw
+                            | SyntaxKind::InitKw
+                            | SyntaxKind::ImportKw
+                    )
+                });
             if declaration {
                 break;
             }
@@ -2114,7 +2129,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             section: Section::Imports,
             first_init: None,
             checkpoint: None,
-            items: false,
+            first_item: None,
             first_prelude: None,
         };
         members.start_node(SyntaxKind::ClassBody);
@@ -2195,7 +2210,9 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             .take_while(|token| is_modifier(token.kind()))
             .collect();
         if let [Some(first), _] = self.after_modifiers()
-            && let Some(shape) = self.shape_of(first).and_then(|shape| shape.plural().map(|_| shape))
+            && let Some(shape) = self
+                .shape_of(first)
+                .and_then(|shape| shape.plural().map(|_| shape))
         {
             // Decision 0032, §5: only the position is reported.
             self.misplaced_declaration(shape);

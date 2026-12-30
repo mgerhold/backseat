@@ -333,7 +333,12 @@ impl OperatorEnvironment {
     /// inactive operator (decision 0033, §11): ``import it: `import
     /// digits::operator <>;` ``. The modules of one symbol and fixity are
     /// kept in the order of the calls.
-    pub fn add_exporter(&mut self, symbol: impl Into<String>, fixity: Fixity, module: impl Into<String>) {
+    pub fn add_exporter(
+        &mut self,
+        symbol: impl Into<String>,
+        fixity: Fixity,
+        module: impl Into<String>,
+    ) {
         self.exporters
             .entry((symbol.into(), fixity))
             .or_default()
