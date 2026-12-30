@@ -362,6 +362,58 @@ typed_node!(
     AttributeArgs
 );
 
+typed_node!(
+    /// An operator declaration ([`SyntaxKind::OperatorDecl`], decision
+    /// 0032, §5): `[export] infix operator <> (Joining, left) = join;`,
+    /// with its attributes first (decision 0036, §4).
+    ///
+    /// The contextual words are identifier tokens; a declaration with a
+    /// problem keeps the parts before it, and the rest is in an error node.
+    OperatorDecl
+);
+
+typed_node!(
+    /// A precedence-group declaration ([`SyntaxKind::PrecedenceDecl`],
+    /// decision 0032, §6): `[export] precedence Joining above Additive below
+    /// Multiplicative;`, with its attributes first (decision 0036, §4).
+    PrecedenceDecl
+);
+
+typed_node!(
+    /// The `above` or `below` list of a precedence declaration
+    /// ([`SyntaxKind::PrecedenceRelation`], decision 0032, §6).
+    PrecedenceRelation
+);
+
+typed_node!(
+    /// A name or a path in an operator or precedence declaration
+    /// ([`SyntaxKind::QualifiedName`], decision 0032, §5, §6): `Additive`,
+    /// `core::Additive`.
+    QualifiedName
+);
+
+typed_node!(
+    /// The symbol of an operator declaration or an operator import
+    /// ([`SyntaxKind::OperatorSymbol`], decision 0032, §5): the token after
+    /// `operator` with the symbol tokens adjacent to it, valid only if it is
+    /// one run that is not reserved.
+    OperatorSymbol
+);
+
+typed_node!(
+    /// The operator part of an operator import
+    /// ([`SyntaxKind::ImportOperator`], decision 0033, §10): the contextual
+    /// `operator` and the [symbol](OperatorSymbol), e.g. `operator <>` in
+    /// `import digits::operator <>;`.
+    ImportOperator
+);
+
+typed_node!(
+    /// The prelude directive ([`SyntaxKind::PreludeDirective`], decision
+    /// 0033, §8): `prelude = false;`.
+    PreludeDirective
+);
+
 /// A member of a class: a [field](Field), a static [function](Function) or
 /// a [compile-time block](ComptimeBlock) (decision 0020, §2).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -617,6 +669,240 @@ impl SourceFile {
     pub fn inits(&self) -> impl Iterator<Item = InitBlock> + use<> {
         self.syntax.children().filter_map(InitBlock::cast)
     }
+
+    /// The operator declarations, in source order (decision 0032, §5).
+    pub fn operator_decls(&self) -> impl Iterator<Item = OperatorDecl> + use<> {
+        self.syntax.children().filter_map(OperatorDecl::cast)
+    }
+
+    /// The precedence-group declarations, in source order (decision 0032,
+    /// §6).
+    pub fn precedence_decls(&self) -> impl Iterator<Item = PrecedenceDecl> + use<> {
+        self.syntax.children().filter_map(PrecedenceDecl::cast)
+    }
+
+    /// The prelude directive that counts (decision 0033, §8): the first one
+    /// of the file, also if it is misplaced (`E0021`, still applied).
+    #[must_use]
+    pub fn prelude_directive(&self) -> Option<PreludeDirective> {
+        child_node(&self.syntax)
+    }
+}
+
+impl PreludeDirective {
+    /// The identifier `prelude`.
+    #[must_use]
+    pub fn prelude_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Ident)
+    }
+
+    /// Whether the directive opts the file out of the prelude: its value
+    /// is `false`. A missing or malformed value counts as `true` (decision
+    /// 0033, §8).
+    #[must_use]
+    pub fn opts_out(&self) -> bool {
+        child_token(&self.syntax, SyntaxKind::FalseKw).is_some()
+    }
+}
+
+impl OperatorDecl {
+    /// The well-formed attributes before the declaration, in written order
+    /// (decision 0036, §4).
+    pub fn attributes(&self) -> impl Iterator<Item = Attribute> + use<> {
+        attributes(&self.syntax)
+    }
+
+    /// The `export` keyword before the declaration.
+    #[must_use]
+    pub fn export_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::ExportKw)
+    }
+
+    /// The fixity word: `infix`, `prefix` or `postfix` (an identifier
+    /// token).
+    #[must_use]
+    pub fn fixity_word(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Ident)
+    }
+
+    /// The fixity, or `None` for `postfix` (not supported yet, decision
+    /// 0032, §4).
+    #[must_use]
+    pub fn fixity(&self) -> Option<crate::Fixity> {
+        match self.fixity_word()?.text() {
+            "infix" => Some(crate::Fixity::Infix),
+            "prefix" => Some(crate::Fixity::Prefix),
+            _ => None,
+        }
+    }
+
+    /// The symbol, as written.
+    #[must_use]
+    pub fn symbol(&self) -> Option<OperatorSymbol> {
+        child_node(&self.syntax)
+    }
+
+    /// The group, the first name or path of the declaration.
+    #[must_use]
+    pub fn group(&self) -> Option<QualifiedName> {
+        child_node(&self.syntax)
+    }
+
+    /// The associativity word, `left` or `right`, if written.
+    #[must_use]
+    pub fn associativity_word(&self) -> Option<SyntaxToken> {
+        self.syntax
+            .children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .skip_while(|token| token.kind() != SyntaxKind::Comma)
+            .find(|token| token.kind() == SyntaxKind::Ident)
+    }
+
+    /// The associativity: `left`, `right` or, without one, non-associative
+    /// (decision 0032, §8).
+    #[must_use]
+    pub fn associativity(&self) -> crate::Associativity {
+        match self.associativity_word().as_ref().map(SyntaxToken::text) {
+            Some("left") => crate::Associativity::Left,
+            Some("right") => crate::Associativity::Right,
+            _ => crate::Associativity::None,
+        }
+    }
+
+    /// The transformer, the second name or path of the declaration.
+    #[must_use]
+    pub fn transformer(&self) -> Option<QualifiedName> {
+        self.syntax.children().filter_map(QualifiedName::cast).nth(1)
+    }
+
+    /// The `;` that ends a declaration without errors.
+    #[must_use]
+    pub fn semicolon(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Semicolon)
+    }
+}
+
+impl PrecedenceDecl {
+    /// The well-formed attributes before the declaration, in written order
+    /// (decision 0036, §4).
+    pub fn attributes(&self) -> impl Iterator<Item = Attribute> + use<> {
+        attributes(&self.syntax)
+    }
+
+    /// The `export` keyword before the declaration.
+    #[must_use]
+    pub fn export_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::ExportKw)
+    }
+
+    /// The identifier `precedence`.
+    #[must_use]
+    pub fn precedence_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Ident)
+    }
+
+    /// The name of the group, an identifier token.
+    #[must_use]
+    pub fn name(&self) -> Option<SyntaxToken> {
+        self.syntax
+            .children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .filter(|token| token.kind() == SyntaxKind::Ident)
+            .nth(1)
+    }
+
+    /// The `above` and `below` lists, in written order.
+    pub fn relations(&self) -> impl Iterator<Item = PrecedenceRelation> + use<> {
+        self.syntax.children().filter_map(PrecedenceRelation::cast)
+    }
+
+    /// The `;` that ends a declaration without errors.
+    #[must_use]
+    pub fn semicolon(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Semicolon)
+    }
+}
+
+impl PrecedenceRelation {
+    /// The word `above` or `below`.
+    #[must_use]
+    pub fn keyword(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Ident)
+    }
+
+    /// Whether the list is the `above` list.
+    #[must_use]
+    pub fn is_above(&self) -> bool {
+        self.keyword()
+            .is_some_and(|keyword| keyword.text() == "above")
+    }
+
+    /// The groups of the list, in written order.
+    pub fn groups(&self) -> impl Iterator<Item = QualifiedName> + use<> {
+        self.syntax.children().filter_map(QualifiedName::cast)
+    }
+}
+
+impl QualifiedName {
+    /// The names of the path, in written order.
+    pub fn segments(&self) -> impl Iterator<Item = SyntaxToken> + use<> {
+        self.syntax
+            .children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .filter(|token| token.kind() == SyntaxKind::Ident)
+    }
+
+    /// The text of the name or path without trivia, e.g. `core::Additive`.
+    #[must_use]
+    pub fn text(&self) -> String {
+        self.syntax
+            .children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token)
+            .filter(|token| !token.kind().is_trivia())
+            .map(|token| token.text().to_owned())
+            .collect()
+    }
+}
+
+impl OperatorSymbol {
+    /// The text of the symbol as written, e.g. `<>`.
+    #[must_use]
+    pub fn text(&self) -> String {
+        self.syntax.text().to_string()
+    }
+
+    /// The symbol if it is valid: one run that is not reserved (decision
+    /// 0032, §5); `None` for a symbol that the parser reported (`E0076`).
+    #[must_use]
+    pub fn valid(&self) -> Option<String> {
+        let mut tokens = self
+            .syntax
+            .children_with_tokens()
+            .filter_map(rowan::NodeOrToken::into_token);
+        match (tokens.next(), tokens.next()) {
+            (Some(token), None)
+                if token.kind() == SyntaxKind::Punct
+                    && crate::parser::is_operator_run(token.text()) =>
+            {
+                Some(token.text().to_owned())
+            }
+            _ => None,
+        }
+    }
+}
+
+impl ImportOperator {
+    /// The identifier `operator`.
+    #[must_use]
+    pub fn operator_kw(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Ident)
+    }
+
+    /// The symbol, as written.
+    #[must_use]
+    pub fn symbol(&self) -> Option<OperatorSymbol> {
+        child_node(&self.syntax)
+    }
 }
 
 impl InitBlock {
@@ -667,6 +953,13 @@ impl ImportDecl {
     #[must_use]
     pub fn semicolon(&self) -> Option<SyntaxToken> {
         child_token(&self.syntax, SyntaxKind::Semicolon)
+    }
+
+    /// The operator part of an operator import, `operator <>` in `import
+    /// digits::operator <>;` (decision 0033, §10); its path is the module.
+    #[must_use]
+    pub fn operator(&self) -> Option<ImportOperator> {
+        child_node(&self.syntax)
     }
 }
 

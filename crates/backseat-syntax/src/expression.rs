@@ -4,7 +4,7 @@
 //! operators of an [`OperatorEnvironment`] (decision 0032, §14).
 
 use backseat_base::{FileId, TextRange, TextSize};
-use backseat_diagnostics::Diagnostic;
+use backseat_diagnostics::{Diagnostic, Edit, Suggestion};
 use rowan::{Checkpoint, GreenNodeBuilder, NodeOrToken, WalkEvent};
 
 use crate::SyntaxKind;
@@ -59,6 +59,10 @@ fn parse_expressions_at(
     let mut builder = GreenNodeBuilder::new();
     let mut diagnostics: Vec<Diagnostic> = structure.diagnostics().iter().cloned().collect();
     let mut height = 0;
+    // The text of a whole file, for the suggested edits of the import help
+    // of an inactive operator (decision 0033, §11).
+    let source = (environment.has_exporters() && structure.offset() == TextSize::new(0))
+        .then(|| structure.syntax().to_string());
     let mut preorder = structure.syntax().preorder_with_tokens();
     while let Some(event) = preorder.next() {
         match event {
@@ -97,6 +101,7 @@ fn parse_expressions_at(
                     base_levels,
                     statement: None,
                     splices,
+                    source: source.as_deref(),
                 };
                 let group = if kind == SyntaxKind::Splice {
                     // A splice in a name position, in the parse mode with
@@ -432,6 +437,9 @@ struct GroupParser<'parse> {
     /// Whether a splice is an atom (see
     /// [`parse_with_splices`](crate::parse_with_splices)).
     splices: bool,
+    /// The text of the whole file, if the import help of an inactive
+    /// operator may suggest an edit in it (decision 0033, §11).
+    source: Option<&'parse str>,
 }
 
 impl GroupParser<'_> {
@@ -1915,8 +1923,15 @@ impl GroupParser<'_> {
             return;
         } else if let Some(parts) = misplaced(token) {
             parts
+        } else if is_operator_run(token) && self.environment.is_known(token.text()) {
+            // Decision 0033, §11: the failed import counts as the problem.
+            self.reported = true;
+            return;
         } else if is_operator_run(token) {
             self.inactive_operator(token, Fixity::Prefix)
+        } else if matches!(kind, SyntaxKind::TrueKw | SyntaxKind::FalseKw) {
+            // Decision 0033, §8: reserved, without a meaning yet.
+            not_supported_yet(Diagnostic::error("Boolean values are not supported yet"))
         } else if kind == SyntaxKind::RParen && position == Position::Paren {
             // Decision 0032, §11: `()` is no expression.
             let (diagnostic, label) = unexpected_token(token, expectation);
@@ -1957,8 +1972,16 @@ impl GroupParser<'_> {
             return;
         } else if let Some(parts) = misplaced(token) {
             parts
+        } else if is_operator_run(token) && self.environment.is_known(token.text()) {
+            // Decision 0033, §11: the failed import counts as the problem.
+            self.reported = true;
+            return;
         } else if is_operator_run(token) {
             self.inactive_operator(token, Fixity::Infix)
+        } else if let Some(help) = self.declaration_help(token) {
+            // Decision 0032, §5: a declaration in a body.
+            let (diagnostic, label) = unexpected_token(token, expected);
+            (diagnostic.with_help(help), label)
         } else if kind == SyntaxKind::LetKw && self.contents != Contents::Type {
             self.binding()
         } else if kind == SyntaxKind::ColonColon {
@@ -2017,7 +2040,71 @@ impl GroupParser<'_> {
                 quote(&pieces.join(" "))
             ));
         }
-        (diagnostic, label)
+        (self.with_import_help(diagnostic, text, fixity), label)
+    }
+
+    /// `diagnostic`, an `E0024` for the run `symbol` where an operator of
+    /// `fixity` is expected, with the import help (decision 0033, §11): the
+    /// help to import it from the one module that exports it with that
+    /// fixity, or a note that lists the modules that do; with one suggested
+    /// edit per module that inserts the operator import into the file.
+    fn with_import_help(&self, diagnostic: Diagnostic, symbol: &str, fixity: Fixity) -> Diagnostic {
+        let modules = self.environment.exporters(symbol, fixity);
+        let diagnostic = match modules {
+            [] => return diagnostic,
+            [module] => diagnostic.with_help(format!(
+                "import it: `import {module}::operator {symbol};`"
+            )),
+            [init @ .., last] => {
+                let init: Vec<String> = init.iter().map(|module| format!("`{module}`")).collect();
+                diagnostic.with_note(format!("exported by {} and `{last}`", init.join(", ")))
+            }
+        };
+        let Some(source) = self.source else {
+            return diagnostic;
+        };
+        modules.iter().fold(diagnostic, |diagnostic, module| {
+            let operator = format!("operator {symbol}");
+            let path: Vec<&str> = module
+                .split("::")
+                .chain(std::iter::once(operator.as_str()))
+                .collect();
+            match crate::import_insertion(self.file, source, &path) {
+                Some((offset, inserted)) => diagnostic.with_suggestion(Suggestion::new(
+                    format!("import the operator {} from `{module}`", quote(symbol)),
+                    Edit::new(
+                        file_span(self.file, TextSize::new(0), TextRange::empty(offset)),
+                        inserted,
+                    ),
+                )),
+                None => diagnostic,
+            }
+        })
+    }
+
+    /// The help for the unexpected identifier `token` after an expression if
+    /// it and the word before it are the shape of an operator or precedence
+    /// declaration, which is only allowed at the top level of a file
+    /// (decision 0032, §5).
+    fn declaration_help(&self, token: &SyntaxToken) -> Option<&'static str> {
+        if token.kind() != SyntaxKind::Ident {
+            return None;
+        }
+        let previous = self
+            .tokens
+            .get(..self.position)
+            .unwrap_or_default()
+            .iter()
+            .rev()
+            .find(|token| !token.kind().is_trivia())
+            .filter(|previous| previous.kind() == SyntaxKind::Ident)?;
+        match previous.text() {
+            "infix" | "prefix" | "postfix" if token.text() == "operator" => {
+                Some("operator declarations are only allowed at the top level of a file")
+            }
+            "precedence" => Some("precedence declarations are only allowed at the top level of a file"),
+            _ => None,
+        }
     }
 
     /// The diagnostic and its label text for a `let`, or a `comptime let`

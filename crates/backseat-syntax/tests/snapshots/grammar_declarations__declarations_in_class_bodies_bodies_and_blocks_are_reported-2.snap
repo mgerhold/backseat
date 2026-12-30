@@ -1,0 +1,7 @@
+---
+source: crates/backseat-syntax/tests/grammar_declarations.rs
+expression: "diagnostics(\"function f() ~> I32 {\\n    infix operator <> (A, left) = f;\\n    0\\n}\\n\")"
+---
+[E0021] expected `;` or `}`, found `operator` @ 2:11 "operator"
+  label: expected `;` or `}`
+  help: operator declarations are only allowed at the top level of a file

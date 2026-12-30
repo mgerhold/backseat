@@ -1,0 +1,40 @@
+---
+source: crates/backseat-syntax/tests/grammar_declarations.rs
+expression: output
+---
+function main() ~> I32 { true }
+[E0023] Boolean values are not supported yet @ 1:26 "true"
+  label: not supported yet
+
+function main() ~> I32 { f(false) }
+[E0023] Boolean values are not supported yet @ 1:28 "false"
+  label: not supported yet
+
+function main() ~> I32 { comptime let x = true; x }
+[E0023] Boolean values are not supported yet @ 1:43 "true"
+  label: not supported yet
+
+function true() ~> I32 { 0 }
+[E0021] expected a function name, found `true` @ 1:10 "true"
+  label: expected a function name
+
+function f(false: I32) ~> I32 { 0 }
+[E0021] expected a parameter or `)`, found `false` @ 1:12 "false"
+  label: expected a parameter or `)`
+
+class true {}
+[E0021] expected a class name, found `true` @ 1:7 "true"
+  label: expected a class name
+
+class C { true: I32; }
+[E0021] expected a member, found `true` @ 1:11 "true"
+  label: expected a member
+  help: a member is a field `name: Type;`, a `function` or a `comptime { … }` block, optionally after attributes `[[…]]`
+
+function f() ~> I32 { comptime let false = 1; 0 }
+[E0021] expected a name, found `false` @ 1:36 "false"
+  label: expected a name
+
+import true::x;
+[E0021] expected a name, found `true` @ 1:8 "true"
+  label: expected a name

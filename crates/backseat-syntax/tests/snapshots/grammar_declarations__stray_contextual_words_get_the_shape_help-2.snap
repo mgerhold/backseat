@@ -1,0 +1,7 @@
+---
+source: crates/backseat-syntax/tests/grammar_declarations.rs
+expression: "diagnostics(\"precedence;\\nprecedence 1\\noperator\\n\")"
+---
+[E0021] expected a declaration, found `precedence` @ 1:1 "precedence"
+  label: expected a declaration
+  help: an operator declaration starts with `infix operator` or `prefix operator`; a precedence group with `precedence <Name>`

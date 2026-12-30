@@ -1229,6 +1229,7 @@ mod codes;
 pub mod cst;
 mod delimiter;
 mod expression;
+mod import_insertion;
 mod lexer;
 mod literal;
 mod operator;
@@ -1238,6 +1239,7 @@ mod syntax_kind;
 
 pub use codes::not_supported_yet;
 pub use cst::{BackseatLanguage, SyntaxElement, SyntaxNode, SyntaxToken};
+pub use import_insertion::import_insertion;
 pub use lexer::{Lexed, TextTooLargeError, Token, lex};
 pub use literal::IntLiteralDigits;
 pub use operator::{

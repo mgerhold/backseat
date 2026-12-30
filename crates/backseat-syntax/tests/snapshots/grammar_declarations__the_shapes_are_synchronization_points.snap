@@ -1,0 +1,13 @@
+---
+source: crates/backseat-syntax/tests/grammar_declarations.rs
+expression: "diagnostics(\"1 2 3\\ninfix operator <> (A) = f;\\nfunction f(x: I32 precedence Low;\\n\\\n         class C {\\n    x I32\\n    precedence Low;\\n}\\n\")"
+---
+[E0021] expected a declaration, found `1` @ 1:1 "1"
+  label: expected a declaration
+  help: a declaration starts with `function`, `unsafe extern function`, `class`, `comptime` or an attribute `[[…]]`
+[E0021] expected `)`, found `precedence` @ 3:18 ""
+  label: expected `)`
+[E0021] expected `:`, found `I32` @ 5:7 "I32"
+  label: expected `:`
+[E0021] precedence declarations are only allowed at the top level of a file @ 6:5 "precedence"
+  label: not at the top level

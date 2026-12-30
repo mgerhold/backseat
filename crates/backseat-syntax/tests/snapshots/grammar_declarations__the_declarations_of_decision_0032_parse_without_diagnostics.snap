@@ -1,0 +1,142 @@
+---
+source: crates/backseat-syntax/tests/grammar_declarations.rs
+expression: clean_dump(DECLARATIONS)
+---
+SourceFile@0..329
+  LineComment@0..16 "// src/digits.bs"
+  Whitespace@16..17 "\n"
+  PrecedenceDecl@17..79
+    ExportKw@17..23 "export"
+    Whitespace@23..24 " "
+    Ident@24..34 "precedence"
+    Whitespace@34..35 " "
+    Ident@35..42 "Joining"
+    Whitespace@42..43 " "
+    PrecedenceRelation@43..57
+      Ident@43..48 "above"
+      Whitespace@48..49 " "
+      QualifiedName@49..57
+        Ident@49..57 "Additive"
+    Whitespace@57..58 " "
+    PrecedenceRelation@58..78
+      Ident@58..63 "below"
+      Whitespace@63..64 " "
+      QualifiedName@64..78
+        Ident@64..78 "Multiplicative"
+    Semicolon@78..79 ";"
+  Whitespace@79..81 "\n\n"
+  OperatorDecl@81..129
+    ExportKw@81..87 "export"
+    Whitespace@87..88 " "
+    Ident@88..93 "infix"
+    Whitespace@93..94 " "
+    Ident@94..102 "operator"
+    Whitespace@102..103 " "
+    OperatorSymbol@103..105
+      Punct@103..105 "<>"
+    Whitespace@105..106 " "
+    LParen@106..107 "("
+    QualifiedName@107..114
+      Ident@107..114 "Joining"
+    Comma@114..115 ","
+    Whitespace@115..116 " "
+    Ident@116..120 "left"
+    RParen@120..121 ")"
+    Whitespace@121..122 " "
+    Punct@122..123 "="
+    Whitespace@123..124 " "
+    QualifiedName@124..128
+      Ident@124..128 "join"
+    Semicolon@128..129 ";"
+  Whitespace@129..131 "\n\n"
+  PrecedenceDecl@131..166
+    Ident@131..141 "precedence"
+    Whitespace@141..142 " "
+    Ident@142..150 "Chaining"
+    Whitespace@150..151 " "
+    PrecedenceRelation@151..165
+      Ident@151..156 "above"
+      Whitespace@156..157 " "
+      QualifiedName@157..165
+        Ident@157..165 "Additive"
+    Semicolon@165..166 ";"
+  Whitespace@166..168 "\n\n"
+  OperatorDecl@168..212
+    Ident@168..173 "infix"
+    Whitespace@173..174 " "
+    Ident@174..182 "operator"
+    Whitespace@182..183 " "
+    OperatorSymbol@183..185
+      Punct@183..185 "~~"
+    Whitespace@185..186 " "
+    LParen@186..187 "("
+    QualifiedName@187..195
+      Ident@187..195 "Chaining"
+    Comma@195..196 ","
+    Whitespace@196..197 " "
+    Ident@197..202 "right"
+    RParen@202..203 ")"
+    Whitespace@203..204 " "
+    Punct@204..205 "="
+    Whitespace@205..206 " "
+    QualifiedName@206..211
+      Ident@206..211 "chain"
+    Semicolon@211..212 ";"
+  Whitespace@212..214 "\n\n"
+  OperatorDecl@214..266
+    Ident@214..220 "prefix"
+    Whitespace@220..221 " "
+    Ident@221..229 "operator"
+    Whitespace@229..230 " "
+    OperatorSymbol@230..231
+      Punct@230..231 "-"
+    Whitespace@231..232 " "
+    LParen@232..233 "("
+    QualifiedName@233..247
+      Ident@233..237 "core"
+      ColonColon@237..239 "::"
+      Ident@239..247 "Negation"
+    RParen@247..248 ")"
+    Whitespace@248..249 " "
+    Punct@249..250 "="
+    Whitespace@250..251 " "
+    QualifiedName@251..265
+      Ident@251..257 "digits"
+      ColonColon@257..259 "::"
+      Ident@259..265 "negate"
+    Semicolon@265..266 ";"
+  Whitespace@266..268 "\n\n"
+  PrecedenceDecl@268..286
+    Ident@268..278 "precedence"
+    Whitespace@278..279 " "
+    Ident@279..285 "Mixing"
+    Semicolon@285..286 ";"
+  Whitespace@286..288 "\n\n"
+  PrecedenceDecl@288..328
+    Ident@288..298 "precedence"
+    Whitespace@298..299 " "
+    Ident@299..303 "Wide"
+    Whitespace@303..304 " "
+    PrecedenceRelation@304..315
+      Ident@304..309 "above"
+      Whitespace@309..310 " "
+      QualifiedName@310..311
+        Ident@310..311 "A"
+      Comma@311..312 ","
+      Whitespace@312..313 " "
+      QualifiedName@313..314
+        Ident@313..314 "B"
+      Comma@314..315 ","
+    Whitespace@315..316 " "
+    PrecedenceRelation@316..327
+      Ident@316..321 "below"
+      Whitespace@321..322 " "
+      QualifiedName@322..323
+        Ident@322..323 "C"
+      Comma@323..324 ","
+      Whitespace@324..325 " "
+      QualifiedName@325..326
+        Ident@325..326 "D"
+      Comma@326..327 ","
+    Semicolon@327..328 ";"
+  Whitespace@328..329 "\n"

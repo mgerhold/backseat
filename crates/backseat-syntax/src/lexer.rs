@@ -437,6 +437,8 @@ impl Lexer<'_> {
             "import" => SyntaxKind::ImportKw,
             "export" => SyntaxKind::ExportKw,
             "init" => SyntaxKind::InitKw,
+            "true" => SyntaxKind::TrueKw,
+            "false" => SyntaxKind::FalseKw,
             "_" => SyntaxKind::Underscore,
             _ => {
                 if !unicode_normalization::is_nfc(text) {

@@ -14,6 +14,9 @@ use crate::origin::{Origins, SpanMap, TokenOrigin};
 use crate::{OperatorEnvironment, SyntaxKind};
 
 mod attribute;
+mod grammar;
+
+use grammar::Shape;
 
 /// The result of parsing a source text: the lossless CST and the lexical and
 /// syntax diagnostics.
@@ -930,6 +933,13 @@ struct Parser<'lexed, 'src> {
     /// belong to: the next node that [`Parser::start_node`] starts begins
     /// there, so that it holds them (decision 0036, §7).
     checkpoint: Option<Checkpoint>,
+    /// Whether the parser has parsed an item of the file other than the
+    /// prelude directive, after which the directive is reported (decision
+    /// 0033, §8).
+    items: bool,
+    /// The `prelude` of the first prelude directive of the file, after
+    /// which another one is reported (decision 0033, §8).
+    first_prelude: Option<Token>,
 }
 
 /// Whether the tokens that the structural parser parses are written in the
@@ -1029,6 +1039,8 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             section: Section::Imports,
             first_init: None,
             checkpoint: None,
+            items: false,
+            first_prelude: None,
         }
     }
 
@@ -1185,12 +1197,26 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
         self.builder.start_node(raw(SyntaxKind::SourceFile));
         while let Some(token) = self.peek() {
             let kind = token.kind();
+            if self.at_prelude() {
+                self.prelude_directive();
+                continue;
+            }
             if self.starts_attribute(token)
                 || (kind == SyntaxKind::ExportKw && self.attribute_follows())
             {
                 self.attributed_declaration();
+                // Attributes before the directive are reported as such
+                // (decision 0036, §4); they do not make it misplaced.
+                if self.at_prelude() {
+                    continue;
+                }
             } else if kind == SyntaxKind::ExportKw {
                 self.exported(token);
+                // A stray `export` before the directive is reported as
+                // such; it does not make the directive misplaced.
+                if self.at_prelude() {
+                    continue;
+                }
             } else if kind == SyntaxKind::ImportKw {
                 self.import_decl();
             } else if self.at_project_decl() {
@@ -1198,6 +1224,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             } else if !self.declaration(kind, self.peek_second()) {
                 self.stray_tokens(token);
             }
+            self.items = true;
         }
         self.add_trivia();
         self.builder.finish_node();
@@ -1208,7 +1235,11 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
     /// `second` is the token after that keyword. Returns `false` without
     /// consuming anything if `kind` starts no declaration.
     fn declaration(&mut self, kind: SyntaxKind, second: Option<Token>) -> bool {
-        if kind == SyntaxKind::FunctionKw
+        if kind == SyntaxKind::Ident
+            && let Some(shape) = self.declaration_shape()
+        {
+            self.grammar_declaration(shape);
+        } else if kind == SyntaxKind::FunctionKw
             || (kind == SyntaxKind::UnsafeKw
                 && second.map(Token::kind) == Some(SyntaxKind::FunctionKw))
         {
@@ -1249,7 +1280,9 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             return;
         };
         let message = self.export_message(kind);
-        let starts = kind == SyntaxKind::ImportKw
+        let shape = self.declaration_shape().is_some();
+        let starts = shape
+            || kind == SyntaxKind::ImportKw
             || matches!(
                 kind,
                 SyntaxKind::FunctionKw
@@ -1263,7 +1296,9 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             self.stray_export(export, next);
             return;
         }
-        if let Some(message) = message {
+        // In generated code, a declaration shape is reported as such
+        // (decision 0034, §9), not its `export`.
+        if let Some(message) = message.filter(|_| !(shape && self.tokens == Tokens::Injected)) {
             self.diagnostics
                 .push(codes::not_supported_yet(message, self.span(export.range())));
         }
@@ -1304,7 +1339,9 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
         self.bump();
         while self.peek_kind() == Some(SyntaxKind::ExportKw) {
             let next = self.peek_second().map(Token::kind);
-            let declaration = next.is_some_and(|kind| {
+            let shape = self.declaration_shape().is_some();
+            let declaration = shape
+                || next.is_some_and(|kind| {
                 matches!(
                     kind,
                     SyntaxKind::FunctionKw
@@ -1395,6 +1432,19 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
                 }
                 Some(SyntaxKind::ColonColon) => {
                     self.bump();
+                    if self.at_import_operator() {
+                        // Decision 0033, §10: an operator import.
+                        if self.import_operator() {
+                            let found = self.peek();
+                            if found.map(Token::kind) == Some(SyntaxKind::Semicolon) {
+                                self.bump();
+                                self.finish_node();
+                                return;
+                            }
+                            self.report_expected(Flag::Header, "`;`", found, None);
+                        }
+                        break;
+                    }
                     if self.unsupported_import_part() {
                         break;
                     }
@@ -1562,6 +1612,11 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             let help = if is_access_keyword(first.kind()) {
                 // Decision 0020, §2.
                 "access modifiers apply to class members"
+            } else if first.kind() == SyntaxKind::Ident
+                && grammar::is_declaration_word(self.lexed.token_text(first))
+            {
+                // Decision 0032, §4.
+                grammar::STRAY_WORD_HELP
             } else if self.blocks() {
                 // Decision 0036, §6.
                 "a declaration starts with `function`, `unsafe extern function`, `class`, \
@@ -2059,6 +2114,8 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             section: Section::Imports,
             first_init: None,
             checkpoint: None,
+            items: false,
+            first_prelude: None,
         };
         members.start_node(SyntaxKind::ClassBody);
         Err(members.unclosed_members())
@@ -2137,6 +2194,13 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             .non_trivia()
             .take_while(|token| is_modifier(token.kind()))
             .collect();
+        if let [Some(first), _] = self.after_modifiers()
+            && let Some(shape) = self.shape_of(first).and_then(|shape| shape.plural().map(|_| shape))
+        {
+            // Decision 0032, §5: only the position is reported.
+            self.misplaced_declaration(shape);
+            return;
+        }
         self.report_modifiers(&modifiers);
         let [first, second] = self.after_modifiers();
         self.member_after_modifiers(first, second);
@@ -2197,6 +2261,13 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             Some(SyntaxKind::ComptimeKw) => self.comptime_block(),
             Some(SyntaxKind::ClassKw) => self.nested_class(),
             Some(SyntaxKind::ImportKw | SyntaxKind::InitKw) => self.stray_member(true),
+            Some(SyntaxKind::Ident)
+                if let Some(shape) = first
+                    .and_then(|token| self.shape_of(token))
+                    .filter(|shape| shape.plural().is_some()) =>
+            {
+                self.misplaced_declaration(shape);
+            }
             Some(SyntaxKind::Ident) => self.field(),
             Some(SyntaxKind::SpliceOpen) if self.splices => self.field(),
             _ => self.stray_member(false),
@@ -2959,6 +3030,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
         starts_declaration(kind)
             || (self.level != Level::Top && is_access_keyword(kind))
             || self.starts_attribute(token)
+            || self.shape_of(token).is_some()
     }
 
     /// Whether the next token is a synchronization point (see

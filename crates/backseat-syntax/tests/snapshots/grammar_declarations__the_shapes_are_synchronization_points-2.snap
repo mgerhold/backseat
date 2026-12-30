@@ -1,0 +1,7 @@
+---
+source: crates/backseat-syntax/tests/grammar_declarations.rs
+expression: "diagnostics(\"function f() ~> I32 {\\n    0;\\n    precedence Low;\\n}\\n\")"
+---
+[E0021] expected `;` or `}`, found `Low` @ 3:16 "Low"
+  label: expected `;` or `}`
+  help: precedence declarations are only allowed at the top level of a file

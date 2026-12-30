@@ -6,7 +6,7 @@ use backseat_base::TextRange;
 use backseat_diagnostics::{Diagnostic, Edit, Suggestion};
 use rowan::Checkpoint;
 
-use super::{Level, Parser, is_modifier, is_punct, raw};
+use super::{Level, Parser, Shape, is_modifier, is_punct, raw};
 use crate::SyntaxKind;
 use crate::codes;
 use crate::lexer::Token;
@@ -108,7 +108,7 @@ impl Parser<'_, '_> {
     }
 
     /// The index of `token` among the tokens.
-    fn token_index(&self, token: Token) -> Option<usize> {
+    pub(super) fn token_index(&self, token: Token) -> Option<usize> {
         self.lexed
             .tokens()
             .binary_search_by_key(&token.range().start(), |token| token.range().start())
@@ -218,12 +218,16 @@ impl Parser<'_, '_> {
                 Some(Position::NotSupported("extern declarations"))
             }
             Some(SyntaxKind::ClassKw) => Some(Position::Class),
+            Some(SyntaxKind::Ident) => keyword
+                .and_then(|keyword| self.shape_of(keyword))
+                .and_then(Shape::plural)
+                .map(Position::NotSupported),
             _ => None,
         };
         let no_declaration = matches!(
             keyword_kind,
             Some(SyntaxKind::ComptimeKw | SyntaxKind::InitKw | SyntaxKind::ImportKw)
-        ) || (keyword == next && self.at_project_decl());
+        ) || (keyword == next && (self.at_project_decl() || self.at_prelude()));
         if no_declaration {
             // The item that follows is parsed as usual, without the attributes.
             self.wrap_error(checkpoint);
@@ -309,6 +313,16 @@ impl Parser<'_, '_> {
                 Some(Position::NotSupported("static functions"))
             }
             Some(SyntaxKind::UnsafeKw | SyntaxKind::ExternKw | SyntaxKind::ClassKw) => {
+                Some(Position::UnsupportedMember)
+            }
+            // An operator or precedence declaration in a class is itself
+            // reported (decision 0032, §5).
+            Some(SyntaxKind::Ident)
+                if first
+                    .and_then(|token| self.shape_of(token))
+                    .and_then(Shape::plural)
+                    .is_some() =>
+            {
                 Some(Position::UnsupportedMember)
             }
             Some(SyntaxKind::Ident) => Some(Position::NotSupported("fields")),
