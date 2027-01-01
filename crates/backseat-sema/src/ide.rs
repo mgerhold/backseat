@@ -20,8 +20,8 @@
 
 use backseat_ast::{
     AttributeId, BindingId, ClassId, DeclId, Expr, ExprId, ExternFunctionId, FieldId, FunctionId,
-    Ident, ImportId, MemberId, ModuleId, NodeId, Origin, ParamId, ParamListId, Provenance, Stmt,
-    TypeExpr, TypeExprId,
+    Ident, ImportId, MemberId, ModuleId, NodeId, Origin, ParamId, ParamListId, PrecedenceId,
+    Provenance, Stmt, TypeExpr, TypeExprId,
 };
 use backseat_base::{FileId, ModulePath, Span, TextRange, TextSize};
 use backseat_ir::Intrinsic;
@@ -103,6 +103,8 @@ pub enum Symbol {
     BuiltinType(Type),
     /// An intrinsic of the built-in scope, e.g. `inject`.
     Intrinsic(Intrinsic),
+    /// A precedence group (decision 0032, §6).
+    Group(PrecedenceId),
 }
 
 impl Symbol {
@@ -116,6 +118,7 @@ impl Symbol {
             Definition::Binding(binding) => Self::Binding(binding),
             Definition::Param(param) => Self::Param(param),
             Definition::Intrinsic(intrinsic) => Self::Intrinsic(intrinsic),
+            Definition::Group(group) => Self::Group(group),
         }
     }
 
@@ -128,7 +131,7 @@ impl Symbol {
             Self::Field(field) => Some((*field).into()),
             Self::Param(param) => Some((*param).into()),
             Self::Binding(binding) => Some((*binding).into()),
-            Self::Module(_) | Self::BuiltinType(_) | Self::Intrinsic(_) => None,
+            Self::Module(_) | Self::BuiltinType(_) | Self::Intrinsic(_) | Self::Group(_) => None,
         }
     }
 }
@@ -299,6 +302,9 @@ impl Database {
             Symbol::Module(path) => Some(path.to_string()),
             Symbol::BuiltinType(ty) => type_name(self, ty),
             Symbol::Intrinsic(intrinsic) => Some(intrinsic.name().to_owned()),
+            Symbol::Group(group) => ast
+                .precedence(*group)
+                .map(|group| group.name().text().to_owned()),
         })
     }
 
@@ -332,7 +338,8 @@ impl Database {
             | Symbol::Class(_)
             | Symbol::Module(_)
             | Symbol::BuiltinType(_)
-            | Symbol::Intrinsic(_) => None,
+            | Symbol::Intrinsic(_)
+            | Symbol::Group(_) => None,
         })
     }
 
@@ -441,6 +448,10 @@ impl Database {
             Symbol::Module(path) => Some(format!("module {path}")),
             Symbol::BuiltinType(ty) => type_name(self, ty),
             Symbol::Intrinsic(intrinsic) => Some(intrinsic_signature(*intrinsic).to_owned()),
+            Symbol::Group(group) => ast.precedence(*group).map(|group| {
+                let export = if group.is_exported() { "export " } else { "" };
+                format!("{export}precedence {}", group.name().text())
+            }),
         })
     }
 
@@ -581,6 +592,7 @@ impl Database {
             Symbol::Field(field) => ast.field(*field)?.name(),
             Symbol::Param(param) => ast.param(*param)?.name(),
             Symbol::Binding(binding) => ast.binding(*binding)?.name(),
+            Symbol::Group(group) => Some(ast.precedence(*group)?.name()),
             Symbol::Module(_) | Symbol::BuiltinType(_) | Symbol::Intrinsic(_) => None,
         }
     }

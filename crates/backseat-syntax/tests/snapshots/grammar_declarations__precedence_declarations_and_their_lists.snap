@@ -1,0 +1,41 @@
+---
+source: crates/backseat-syntax/tests/grammar_declarations.rs
+expression: output
+---
+precedence A above;
+[E0021] expected a precedence group, found `;` @ 1:19 ";"
+  label: expected a precedence group
+
+precedence A above ,;
+[E0021] expected a precedence group, found `,` @ 1:20 ","
+  label: expected a precedence group
+
+precedence A above B,, C;
+[E0021] expected a precedence group, found `,` @ 1:22 ","
+  label: expected a precedence group
+
+precedence A below B above C;
+[E0021] expected `;`, found `above` @ 1:22 "above"
+  label: expected `;`
+  help: write `above` before `below`
+
+precedence A above B above C;
+[E0021] expected `,`, `below` or `;`, found `above` @ 1:22 "above"
+  label: expected `,`, `below` or `;`
+
+precedence A 1;
+[E0021] expected `above`, `below` or `;`, found `1` @ 1:14 "1"
+  label: expected `above`, `below` or `;`
+
+precedence A above B C;
+[E0021] expected `,`, `below` or `;`, found `C` @ 1:22 "C"
+  label: expected `,`, `below` or `;`
+
+precedence A above B
+function f() ~> I32 { 0 }
+[E0021] expected `,`, `below` or `;`, found `function` @ 1:21 ""
+  label: expected `,`, `below` or `;`
+
+precedence A above core::;
+[E0021] expected a name, found `;` @ 1:26 ";"
+  label: expected a name

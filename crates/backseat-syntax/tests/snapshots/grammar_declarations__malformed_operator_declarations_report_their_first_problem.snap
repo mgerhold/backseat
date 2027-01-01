@@ -1,0 +1,82 @@
+---
+source: crates/backseat-syntax/tests/grammar_declarations.rs
+expression: output
+---
+postfix operator ! (A) = f;
+[E0023] postfix operators are not supported yet @ 1:1 "postfix"
+  label: not supported yet
+
+postfix operator ++ (A) = f; function g() ~> I32 { 0 }
+[E0023] postfix operators are not supported yet @ 1:1 "postfix"
+  label: not supported yet
+
+infix operator ~~ (Chaining)=-f;
+[E0021] expected `=`, found `=-` @ 1:29 "=-"
+  label: expected `=`
+  help: add a space: `= -`
+
+infix operator and (Logic, left) = f;
+[E0023] word operators are not supported yet @ 1:16 "and"
+  label: not supported yet
+
+infix operator (Additive) = f;
+[E0021] expected an operator symbol, found `(` @ 1:16 "("
+  label: expected an operator symbol
+
+infix operator ;
+[E0021] expected an operator symbol, found `;` @ 1:16 ";"
+  label: expected an operator symbol
+
+infix operator
+[E0021] expected an operator symbol, found end of file @ 1:15 ""
+  label: expected an operator symbol
+
+prefix operator - (Negation, left) = negate;
+[E0021] expected `)`, found `,` @ 1:28 ","
+  label: expected `)`
+  help: prefix operators have no associativity
+
+prefix operator - (Negation left) = negate;
+[E0021] expected `)`, found `left` @ 1:29 "left"
+  label: expected `)`
+
+infix operator <> = f;
+[E0021] expected `(`, found `=` @ 1:19 "="
+  label: expected `(`
+
+infix operator <> (Joining, up) = join;
+[E0021] expected `left` or `right`, found `up` @ 1:29 "up"
+  label: expected `left` or `right`
+
+infix operator <> (Joining left) = join;
+[E0021] expected `,` or `)`, found `left` @ 1:28 "left"
+  label: expected `,` or `)`
+
+infix operator <> (Joining, left = join;
+[E0021] expected `)`, found `=` @ 1:34 "="
+  label: expected `)`
+
+infix operator <> (Joining, left) join;
+[E0021] expected `=`, found `join` @ 1:35 "join"
+  label: expected `=`
+
+infix operator <> (Joining, left) = ;
+[E0021] expected a transformer, found `;` @ 1:37 ";"
+  label: expected a transformer
+
+infix operator <> (Joining, left) = join
+function f() ~> I32 { 0 }
+[E0021] expected `;`, found `function` @ 1:41 ""
+  label: expected `;`
+
+infix operator <> () = join;
+[E0021] expected a precedence group, found `)` @ 1:20 ")"
+  label: expected a precedence group
+
+infix operator <> (core::) = join;
+[E0021] expected a name, found `)` @ 1:26 ")"
+  label: expected a name
+
+infix operator <> (A, left) = a::b::;
+[E0021] expected a name, found `;` @ 1:37 ";"
+  label: expected a name

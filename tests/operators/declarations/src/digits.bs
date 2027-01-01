@@ -1,0 +1,19 @@
+precedence Additive;
+
+precedence Multiplicative above Additive;
+
+export precedence Joining above Additive below Multiplicative;
+
+export infix operator <> (Joining, left) = join;
+
+precedence Chaining above Additive;
+
+infix operator ~~ (Chaining, right) = chain;
+
+export function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    lhs
+}
+
+function chain(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    rhs
+}

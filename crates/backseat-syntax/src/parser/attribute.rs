@@ -6,7 +6,7 @@ use backseat_base::TextRange;
 use backseat_diagnostics::{Diagnostic, Edit, Suggestion};
 use rowan::Checkpoint;
 
-use super::{Level, Parser, is_modifier, is_punct, raw};
+use super::{Level, Parser, Shape, is_modifier, is_punct, raw};
 use crate::SyntaxKind;
 use crate::codes;
 use crate::lexer::Token;
@@ -70,6 +70,10 @@ enum Position {
     /// Before a declaration or member on which attributes are not supported
     /// yet (`E0023`), named by the plural in the message, e.g. `functions`.
     NotSupported(&'static str),
+    /// Before an operator or precedence declaration, named by the plural:
+    /// every attribute, also an intrinsic one, is not supported yet
+    /// (`E0023`), since the AST keeps no attributes of these declarations.
+    Grammar(&'static str),
 }
 
 impl Parser<'_, '_> {
@@ -108,7 +112,7 @@ impl Parser<'_, '_> {
     }
 
     /// The index of `token` among the tokens.
-    fn token_index(&self, token: Token) -> Option<usize> {
+    pub(super) fn token_index(&self, token: Token) -> Option<usize> {
         self.lexed
             .tokens()
             .binary_search_by_key(&token.range().start(), |token| token.range().start())
@@ -218,12 +222,17 @@ impl Parser<'_, '_> {
                 Some(Position::NotSupported("extern declarations"))
             }
             Some(SyntaxKind::ClassKw) => Some(Position::Class),
+            Some(SyntaxKind::Ident) => keyword
+                .and_then(|keyword| self.shape_of(keyword))
+                .and_then(Shape::plural)
+                .map(Position::Grammar),
             _ => None,
         };
         let no_declaration = matches!(
             keyword_kind,
             Some(SyntaxKind::ComptimeKw | SyntaxKind::InitKw | SyntaxKind::ImportKw)
-        ) || (keyword == next && self.at_project_decl());
+        ) || (keyword == next
+            && (self.at_project_decl() || self.at_prelude()));
         if no_declaration {
             // The item that follows is parsed as usual, without the attributes.
             self.wrap_error(checkpoint);
@@ -309,6 +318,16 @@ impl Parser<'_, '_> {
                 Some(Position::NotSupported("static functions"))
             }
             Some(SyntaxKind::UnsafeKw | SyntaxKind::ExternKw | SyntaxKind::ClassKw) => {
+                Some(Position::UnsupportedMember)
+            }
+            // An operator or precedence declaration in a class is itself
+            // reported (decision 0032, §5).
+            Some(SyntaxKind::Ident)
+                if first
+                    .and_then(|token| self.shape_of(token))
+                    .and_then(Shape::plural)
+                    .is_some() =>
+            {
                 Some(Position::UnsupportedMember)
             }
             Some(SyntaxKind::Ident) => Some(Position::NotSupported("fields")),
@@ -718,7 +737,8 @@ impl Parser<'_, '_> {
     /// Reports the well-formed attributes of `lists` at `position`
     /// (decision 0036, §4, §5, §14): on a declaration or member where
     /// attributes are not supported yet, each attribute that is not
-    /// intrinsic (`E0023`, on the attribute); elsewhere the arguments of
+    /// intrinsic (`E0023`, on the attribute), and on an operator or
+    /// precedence declaration every attribute; elsewhere the arguments of
     /// each attribute (`E0023`, on the parentheses). Before a member that is
     /// itself not supported, nothing is reported.
     fn report_positions(&mut self, lists: &[AttributeList], position: Position) {
@@ -729,6 +749,10 @@ impl Parser<'_, '_> {
         {
             let diagnostic = match position {
                 Position::UnsupportedMember => None,
+                Position::Grammar(declarations) => Some(codes::not_supported_yet(
+                    format!("attributes on {declarations} are not supported yet"),
+                    self.span(attribute.range),
+                )),
                 Position::NotSupported(declarations) if !attribute.intrinsic => {
                     Some(codes::not_supported_yet(
                         format!("attributes on {declarations} are not supported yet"),

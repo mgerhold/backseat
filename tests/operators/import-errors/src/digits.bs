@@ -1,0 +1,7 @@
+precedence Joining;
+
+infix operator <<>> (Joining) = join;
+
+function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    lhs
+}

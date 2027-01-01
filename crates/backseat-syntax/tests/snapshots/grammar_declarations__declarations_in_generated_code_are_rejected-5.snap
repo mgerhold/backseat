@@ -1,0 +1,6 @@
+---
+source: crates/backseat-syntax/tests/grammar_declarations.rs
+expression: "render(&sources, &parse)"
+---
+[E0023] the prelude directive is not allowed in generated code @ 1:1 "prelude"
+  label: not supported yet

@@ -208,7 +208,8 @@ fn handler_of(
         | Definition::Class(_)
         | Definition::AnonymousSelf(_)
         | Definition::Binding(_)
-        | Definition::Param(_) => format!("the attribute `{text}` must name a function"),
+        | Definition::Param(_)
+        | Definition::Group(_) => format!("the attribute `{text}` must name a function"),
     };
     Err(vec![with_primary(
         Diagnostic::error(message).with_code(NOT_A_HANDLER),

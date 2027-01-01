@@ -215,6 +215,36 @@ fn dumps_ast_of_parentheses() {
     insta::assert_snapshot!(dump_program("parens.bs", PARENTHESES_PROGRAM, &["ast"]));
 }
 
+/// A file with the prelude directive, an operator import and the declarations of decision 0032
+/// (Examples, "Declarations"), with a local `Additive` (decision 0032, §18; decision 0033, §8,
+/// §10).
+const GRAMMAR_PROGRAM: &str = "prelude = false;
+
+import digits::operator <>;
+
+precedence Additive;
+
+export precedence Joining above Additive below Multiplicative;
+
+export infix operator <> (Joining, left) = join;
+
+prefix operator - (core::Negation) = digits::negate;
+
+function main() ~> I32 {
+    0
+}
+";
+
+#[test]
+fn dumps_cst_of_grammar_declarations() {
+    insta::assert_snapshot!(dump_program("grammar.bs", GRAMMAR_PROGRAM, &["cst"]));
+}
+
+#[test]
+fn dumps_ast_of_grammar_declarations() {
+    insta::assert_snapshot!(dump_program("grammar.bs", GRAMMAR_PROGRAM, &["ast"]));
+}
+
 #[test]
 fn dumps_cst_of_reference_program() {
     insta::assert_snapshot!(dump_reference_program("cst"));

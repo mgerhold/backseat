@@ -1,0 +1,7 @@
+---
+source: crates/backseat-library/tests/operator_sets.rs
+expression: built.diagnostics()
+---
+[E0065] imports are not available in a single file @ main.bs:1:1 "import digits::operator <>;"
+  label: an import in a single file
+  note: a single source file is compiled on its own; a project is a directory with `project.bs` and its modules in `src/`

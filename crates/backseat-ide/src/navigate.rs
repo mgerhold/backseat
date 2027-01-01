@@ -243,7 +243,8 @@ pub(crate) fn hover(
         | Symbol::Binding(_)
         | Symbol::Module(_)
         | Symbol::BuiltinType(_)
-        | Symbol::Intrinsic(_) => Vec::new(),
+        | Symbol::Intrinsic(_)
+        | Symbol::Group(_) => Vec::new(),
     };
     let text = files
         .get(file)
@@ -291,6 +292,7 @@ fn kind_words(database: &Database, symbol: &Symbol) -> Result<Option<String>, Ca
         Symbol::Param(_) => Some(of("parameter", "of")),
         Symbol::Binding(_) => Some(of("compile-time binding", "in")),
         Symbol::BuiltinType(_) => Some("type".to_owned()),
+        Symbol::Group(_) => Some("precedence group".to_owned()),
         Symbol::Function(_)
         | Symbol::ExternFunction(_)
         | Symbol::Class(_)
@@ -325,7 +327,8 @@ fn provenance(
         | Symbol::Class(_)
         | Symbol::Field(_)
         | Symbol::Param(_)
-        | Symbol::Binding(_) => {
+        | Symbol::Binding(_)
+        | Symbol::Group(_) => {
             if let Some(origin) = database.symbol_origin(symbol)? {
                 pieces.push(Piece::Text(format!(
                     "injected by `{}`{} at ",

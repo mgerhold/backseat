@@ -278,7 +278,10 @@ fn on_definition(
             }
             // A path on a parameter or binding is a dependent path, and its
             // first name is reported (decision 0035, §4).
-            Definition::Param(_) | Definition::Binding(_) | Definition::AnonymousSelf(_) => {
+            Definition::Param(_)
+            | Definition::Binding(_)
+            | Definition::AnonymousSelf(_)
+            | Definition::Group(_) => {
                 return Outcome::Found(current);
             }
             Definition::Function(_) | Definition::ExternFunction(_) | Definition::Intrinsic(_) => {
@@ -293,7 +296,8 @@ fn on_definition(
                     | Definition::Class(_)
                     | Definition::Binding(_)
                     | Definition::Param(_)
-                    | Definition::AnonymousSelf(_) => (
+                    | Definition::AnonymousSelf(_)
+                    | Definition::Group(_) => (
                         format!("function `{before}`"),
                         "expected a type, found a function",
                     ),
@@ -374,7 +378,8 @@ fn cannot_bind(
         | Definition::ExternFunction(_)
         | Definition::BuiltinType(_)
         | Definition::Class(_)
-        | Definition::Intrinsic(_) => return None,
+        | Definition::Intrinsic(_)
+        | Definition::Group(_) => return None,
     };
     let mut diagnostic = with_primary(
         Diagnostic::error(format!("the {kind} `{name}` cannot be bound"))
@@ -395,6 +400,7 @@ fn cannot_bind(
         | Definition::BuiltinType(_)
         | Definition::Class(_)
         | Definition::Intrinsic(_)
+        | Definition::Group(_)
         | Definition::AnonymousSelf(_) => crate::resolve::node_span(db, node),
     };
     if let Some(declared) = declared {
@@ -421,7 +427,10 @@ pub(crate) fn referent(outcome: &Outcome) -> Option<Referent> {
         Definition::Class(class) => Some(Referent::Class(*class)),
         Definition::BuiltinType(ty) => Some(Referent::Builtin(builtin_type_name(ty)?.to_owned())),
         Definition::Intrinsic(intrinsic) => Some(Referent::Builtin(intrinsic.name().to_owned())),
-        Definition::Param(_) | Definition::Binding(_) | Definition::AnonymousSelf(_) => None,
+        Definition::Param(_)
+        | Definition::Binding(_)
+        | Definition::AnonymousSelf(_)
+        | Definition::Group(_) => None,
     }
 }
 

@@ -19,7 +19,7 @@
 //! operators; every run in an expression is then an unknown operator
 //! (`E0024`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A precedence group of an [`OperatorEnvironment`], identified by its
 /// index in the environment.
@@ -169,6 +169,13 @@ pub struct OperatorEnvironment {
     infix: BTreeMap<String, InfixOperator>,
     /// The prefix operators by symbol.
     prefix: BTreeMap<String, PrefixOperator>,
+    /// The symbols that are known but unresolved (decision 0033, §11): an
+    /// operator import of them failed, so a use stops the body silently.
+    known: BTreeSet<String>,
+    /// The modules of the program that export each symbol with each
+    /// fixity, for the import help of an inactive operator (decision
+    /// 0033, §11).
+    exporters: BTreeMap<(String, Fixity), Vec<String>>,
 }
 
 impl OperatorEnvironment {
@@ -180,6 +187,8 @@ impl OperatorEnvironment {
             greater: Vec::new(),
             infix: BTreeMap::new(),
             prefix: BTreeMap::new(),
+            known: BTreeSet::new(),
+            exporters: BTreeMap::new(),
         }
     }
 
@@ -302,6 +311,54 @@ impl OperatorEnvironment {
             Fixity::Infix => self.infix.contains_key(symbol),
             Fixity::Prefix => self.prefix.contains_key(symbol),
         }
+    }
+
+    /// Makes `symbol` **known but unresolved** with every fixity (decision
+    /// 0033, §11): an operator import of it failed (`E0065`–`E0067`), so a
+    /// use of it that is no active operator gets no `E0024`; the parser
+    /// stops parsing the body silently there, and the import's diagnostic
+    /// counts as the body's first problem.
+    pub fn add_known(&mut self, symbol: impl Into<String>) {
+        self.known.insert(symbol.into());
+    }
+
+    /// Whether `symbol` is [known but unresolved](Self::add_known).
+    #[must_use]
+    pub fn is_known(&self, symbol: &str) -> bool {
+        self.known.contains(symbol)
+    }
+
+    /// Records that the module `module` (its path, e.g. `digits`) exports
+    /// the operator `symbol` with `fixity`, for the import help of an
+    /// inactive operator (decision 0033, §11): ``import it: `import
+    /// digits::operator <>;` ``. The modules of one symbol and fixity are
+    /// kept in the order of the calls.
+    pub fn add_exporter(
+        &mut self,
+        symbol: impl Into<String>,
+        fixity: Fixity,
+        module: impl Into<String>,
+    ) {
+        self.exporters
+            .entry((symbol.into(), fixity))
+            .or_default()
+            .push(module.into());
+    }
+
+    /// The modules that export the operator `symbol` with `fixity` (see
+    /// [`add_exporter`](Self::add_exporter)).
+    #[must_use]
+    pub fn exporters(&self, symbol: &str, fixity: Fixity) -> &[String] {
+        self.exporters
+            .get(&(symbol.to_owned(), fixity))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether any module is recorded as an exporter (see
+    /// [`add_exporter`](Self::add_exporter)).
+    #[must_use]
+    pub fn has_exporters(&self) -> bool {
+        !self.exporters.is_empty()
     }
 
     /// The printable name of `group`, or `None` if it is not a group of

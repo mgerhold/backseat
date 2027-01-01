@@ -1,5 +1,5 @@
-# With the empty operator environment, every run is an unknown operator (decision 0032 §3; the
-# operator sets of decision 0031 §20 come with a later task).
+# A file without operator declarations or imports has the empty operator environment, so every
+# run is an unknown operator (decision 0032 §3); the operators of `core` come with #492.
 
 [compile]
 outcome = "failure"

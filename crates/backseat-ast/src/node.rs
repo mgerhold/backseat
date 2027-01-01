@@ -132,6 +132,9 @@ pub struct Import {
     after_declaration: bool,
     /// Whether the import has a syntax error.
     erroneous: bool,
+    /// The symbol of an operator import, `<>` in `import digits::operator
+    /// <>;` (decision 0033, §10), whose segments are the module's path.
+    operator: Option<String>,
 }
 
 impl Import {
@@ -142,6 +145,7 @@ impl Import {
             segments,
             after_declaration: false,
             erroneous: false,
+            operator: None,
         }
     }
 
@@ -153,6 +157,17 @@ impl Import {
             segments,
             after_declaration: false,
             erroneous: true,
+            operator: None,
+        }
+    }
+
+    /// The import as an operator import of `symbol` (decision 0033, §10):
+    /// its segments are the path of the module.
+    #[must_use]
+    pub fn with_operator(self, symbol: impl Into<String>) -> Self {
+        Self {
+            operator: Some(symbol.into()),
+            ..self
         }
     }
 
@@ -184,6 +199,187 @@ impl Import {
     #[must_use]
     pub const fn is_erroneous(&self) -> bool {
         self.erroneous
+    }
+
+    /// The symbol of an operator import, or `None` for a name import. The
+    /// operator-set builder of `backseat-library` resolves operator
+    /// imports; name resolution skips them.
+    #[must_use]
+    pub fn operator(&self) -> Option<&str> {
+        self.operator.as_deref()
+    }
+}
+
+/// An operator declaration, `export infix operator <> (Joining, left) =
+/// join;` (decision 0032, §5), as written.
+///
+/// The operator-set builder of
+/// `backseat-library` checks it and builds the operator sets from the
+/// stage-1 parse; the AST keeps it for the dumps and for later tasks.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct OperatorDecl {
+    /// Whether the declaration is written with `export`.
+    exported: bool,
+    /// The fixity.
+    fixity: Fixity,
+    /// The symbol.
+    symbol: String,
+    /// The group: a name or a path, empty if missing.
+    group: Vec<Ident>,
+    /// The associativity word, `left` or `right`, if written.
+    associativity: Option<Ident>,
+    /// The transformer: a name or a path, empty if missing.
+    transformer: Vec<Ident>,
+}
+
+impl OperatorDecl {
+    /// The declaration of the operator `symbol` with `fixity` in the group
+    /// `group`, with the associativity word `associativity` and the
+    /// transformer `transformer`.
+    #[must_use]
+    pub const fn new(
+        exported: bool,
+        fixity: Fixity,
+        symbol: String,
+        group: Vec<Ident>,
+        associativity: Option<Ident>,
+        transformer: Vec<Ident>,
+    ) -> Self {
+        Self {
+            exported,
+            fixity,
+            symbol,
+            group,
+            associativity,
+            transformer,
+        }
+    }
+
+    /// Whether the declaration is written with `export`.
+    #[must_use]
+    pub const fn is_exported(&self) -> bool {
+        self.exported
+    }
+
+    /// The fixity.
+    #[must_use]
+    pub const fn fixity(&self) -> Fixity {
+        self.fixity
+    }
+
+    /// The symbol.
+    #[must_use]
+    pub fn symbol(&self) -> &str {
+        &self.symbol
+    }
+
+    /// The names of the group's name or path; empty if it is missing.
+    #[must_use]
+    pub fn group(&self) -> &[Ident] {
+        &self.group
+    }
+
+    /// The associativity word, `left` or `right`, if written.
+    #[must_use]
+    pub const fn associativity(&self) -> Option<&Ident> {
+        self.associativity.as_ref()
+    }
+
+    /// The names of the transformer's name or path; empty if it is
+    /// missing.
+    #[must_use]
+    pub fn transformer(&self) -> &[Ident] {
+        &self.transformer
+    }
+}
+
+/// A precedence declaration, `export precedence Joining above Additive
+/// below Multiplicative;` (decision 0032, §6): a group of its module.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PrecedenceDecl {
+    /// Whether the declaration is written with `export`.
+    exported: bool,
+    /// The group's name.
+    name: Ident,
+    /// The groups after `above`, each a name or a path.
+    above: Vec<Vec<Ident>>,
+    /// The groups after `below`, each a name or a path.
+    below: Vec<Vec<Ident>>,
+}
+
+impl PrecedenceDecl {
+    /// The declaration of the group `name` above the groups `above` and
+    /// below the groups `below`.
+    #[must_use]
+    pub const fn new(
+        exported: bool,
+        name: Ident,
+        above: Vec<Vec<Ident>>,
+        below: Vec<Vec<Ident>>,
+    ) -> Self {
+        Self {
+            exported,
+            name,
+            above,
+            below,
+        }
+    }
+
+    /// Whether the declaration is written with `export`.
+    #[must_use]
+    pub const fn is_exported(&self) -> bool {
+        self.exported
+    }
+
+    /// The group's name.
+    #[must_use]
+    pub const fn name(&self) -> &Ident {
+        &self.name
+    }
+
+    /// The groups after `above`, in written order.
+    #[must_use]
+    pub fn above(&self) -> &[Vec<Ident>] {
+        &self.above
+    }
+
+    /// The groups after `below`, in written order.
+    #[must_use]
+    pub fn below(&self) -> &[Vec<Ident>] {
+        &self.below
+    }
+}
+
+/// The prelude directive of a file, `prelude = false;` (decision 0033, §8):
+/// the first one, also if it is misplaced.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PreludeDirective {
+    /// Whether the file opts out of the prelude (`false`).
+    opts_out: bool,
+    /// Where the directive is written.
+    provenance: Provenance,
+}
+
+impl PreludeDirective {
+    /// The directive at `provenance`; `opts_out` for `prelude = false;`.
+    #[must_use]
+    pub const fn new(opts_out: bool, provenance: Provenance) -> Self {
+        Self {
+            opts_out,
+            provenance,
+        }
+    }
+
+    /// Whether the file opts out of the prelude (`prelude = false;`).
+    #[must_use]
+    pub const fn opts_out(&self) -> bool {
+        self.opts_out
+    }
+
+    /// Where the directive is written.
+    #[must_use]
+    pub const fn provenance(&self) -> &Provenance {
+        &self.provenance
     }
 }
 

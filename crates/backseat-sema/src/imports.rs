@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 
-use backseat_ast::{Ast, DeclId, Ident, ImportId, ModuleId};
+use backseat_ast::{Ast, DeclId, Ident, ImportId, ModuleId, PrecedenceId};
 use backseat_base::{ModulePath, Span, TextRange};
 use backseat_diagnostics::Diagnostic;
 
@@ -137,6 +137,10 @@ enum Outcome {
     Private(ModulePath, DeclId),
     /// A declaration that may be imported.
     Resolved(DeclId),
+    /// A precedence group that may be imported (decision 0032, §6).
+    Group(PrecedenceId),
+    /// A precedence group without `export` of another module (`E0067`).
+    PrivateGroup(ModulePath, PrecedenceId),
 }
 
 /// One import of a module, with what it names.
@@ -171,6 +175,11 @@ impl Imports {
             let mut names: HashMap<String, (ImportId, Option<Definition>)> = HashMap::new();
             let importing = input.module_path(module).cloned().unwrap_or_default();
             for (id, import) in input.imports(module) {
+                // Operator imports are resolved by the operator-set builder
+                // of `backseat-library` (decision 0033, §10).
+                if import.operator().is_some() {
+                    continue;
+                }
                 let outcome = resolve(tree, input, &importing, import);
                 let name = match outcome {
                     Outcome::Erroneous => erroneous_name(db, id, import),
@@ -181,13 +190,23 @@ impl Imports {
                     | Outcome::Member(_)
                     | Outcome::Module
                     | Outcome::Private(..)
-                    | Outcome::Resolved(_) => import.segments().last().cloned(),
+                    | Outcome::Resolved(_)
+                    | Outcome::Group(_)
+                    | Outcome::PrivateGroup(..) => import.segments().last().cloned(),
                 };
                 if let Some(name) = &name {
-                    let target = if let Outcome::Resolved(decl) = outcome {
-                        definition(decl)
-                    } else {
-                        None
+                    let target = match outcome {
+                        Outcome::Resolved(decl) => definition(decl),
+                        Outcome::Group(group) => Some(Definition::Group(group)),
+                        Outcome::SingleFile
+                        | Outcome::Erroneous
+                        | Outcome::Relative
+                        | Outcome::NoModule(_)
+                        | Outcome::NoDecl(_)
+                        | Outcome::Member(_)
+                        | Outcome::Module
+                        | Outcome::Private(..)
+                        | Outcome::PrivateGroup(..) => None,
                     };
                     names.entry(name.text().to_owned()).or_insert((id, target));
                 }
@@ -283,7 +302,22 @@ fn resolve(
                 };
             }
             Step::Decl(_) => return Outcome::Member(index.saturating_add(1)),
-            Step::Missing if index == last && !at.is_empty() => return Outcome::NoDecl(at),
+            Step::Missing if index == last && !at.is_empty() => {
+                // A precedence group is a declaration of its module
+                // (decision 0032, §6), imported by name.
+                let group = tree.module(&at).and_then(|module| {
+                    input
+                        .precedence_decls(module)
+                        .find(|(_, group)| group.name().text() == name.text())
+                });
+                return match group {
+                    Some((id, group)) if group.is_exported() || at == *importing => {
+                        Outcome::Group(id)
+                    }
+                    Some((id, _)) => Outcome::PrivateGroup(at, id),
+                    None => Outcome::NoDecl(at),
+                };
+            }
             Step::Missing => return Outcome::NoModule(index),
         }
     }
@@ -352,7 +386,30 @@ fn outcome_diagnostic(
         .provenance(resolution.import)
         .and_then(backseat_ast::Provenance::span);
     match &resolution.outcome {
-        Outcome::Erroneous | Outcome::Resolved(_) => None,
+        Outcome::Erroneous | Outcome::Resolved(_) | Outcome::Group(_) => None,
+        Outcome::PrivateGroup(module, group) => {
+            let name = segments.last()?;
+            let diagnostic = with_primary(
+                Diagnostic::error(format!(
+                    "precedence group `{}` of module `{module}` is not exported",
+                    name.text()
+                ))
+                .with_code(NOT_EXPORTED),
+                name.provenance().span(),
+                "not exported",
+            );
+            let declared = db
+                .ast()
+                .precedence(*group)
+                .and_then(|group| group.name().provenance().span());
+            let diagnostic = match declared {
+                Some(span) => {
+                    diagnostic.with_secondary_label(span, "declared here without `export`")
+                }
+                None => diagnostic,
+            };
+            Some(diagnostic.with_help("add `export` to its declaration"))
+        }
         Outcome::SingleFile => Some(
             with_primary(
                 Diagnostic::error("imports are not available in a single file")

@@ -102,6 +102,19 @@ impl FileScope {
                 names.insert(name.text().to_owned(), definition);
             }
         }
+        // The groups share the namespace of the declarations (decision
+        // 0032, §6); a group named like a declaration is the builder's
+        // `E0004`, and the declaration keeps the name.
+        for module in ast.modules() {
+            for (id, group) in ast.precedence_decls(module) {
+                scope
+                    .by_name
+                    .entry(module)
+                    .or_default()
+                    .entry(group.name().text().to_owned())
+                    .or_insert(Definition::Group(id));
+            }
+        }
         scope
     }
 

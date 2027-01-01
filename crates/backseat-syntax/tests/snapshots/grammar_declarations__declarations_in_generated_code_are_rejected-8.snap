@@ -1,0 +1,6 @@
+---
+source: crates/backseat-syntax/tests/grammar_declarations.rs
+expression: "render(&sources, &members)"
+---
+[E0021] expected `:`, found `=` @ 2:9 "="
+  label: expected `:`

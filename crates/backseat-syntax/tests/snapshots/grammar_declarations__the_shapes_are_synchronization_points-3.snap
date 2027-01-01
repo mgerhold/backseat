@@ -1,0 +1,26 @@
+---
+source: crates/backseat-syntax/tests/grammar_declarations.rs
+expression: "clean_dump(\"export prefix operator ~ (G) = f;\\n\")"
+---
+SourceFile@0..34
+  OperatorDecl@0..33
+    ExportKw@0..6 "export"
+    Whitespace@6..7 " "
+    Ident@7..13 "prefix"
+    Whitespace@13..14 " "
+    Ident@14..22 "operator"
+    Whitespace@22..23 " "
+    OperatorSymbol@23..24
+      Punct@23..24 "~"
+    Whitespace@24..25 " "
+    LParen@25..26 "("
+    QualifiedName@26..27
+      Ident@26..27 "G"
+    RParen@27..28 ")"
+    Whitespace@28..29 " "
+    Punct@29..30 "="
+    Whitespace@30..31 " "
+    QualifiedName@31..32
+      Ident@31..32 "f"
+    Semicolon@32..33 ";"
+  Whitespace@33..34 "\n"

@@ -1,0 +1,16 @@
+---
+source: crates/backseat-library/tests/operator_sets.rs
+expression: built.diagnostics()
+---
+[E0078] the precedence of `A` depends on itself @ src/m.bs:1:20 "A"
+  label: closes the cycle here
+  note: cycle: A above A
+[E0078] the precedence of `C` depends on itself @ src/m.bs:2:28 "C"
+  label: closes the cycle here
+  secondary @ src/m.bs:2:20 "C": part of the cycle
+  note: cycle: C above B above C
+[E0078] the precedence of `D` depends on itself @ src/m.bs:6:20 "D"
+  label: closes the cycle here
+  secondary @ src/m.bs:4:20 "E": part of the cycle
+  secondary @ src/m.bs:5:20 "F": part of the cycle
+  note: cycle: F above D above E above F

@@ -1,0 +1,9 @@
+---
+source: crates/backseat-library/tests/operator_sets.rs
+expression: built.diagnostics()
+---
+[E0077] unknown precedence group `Joining` @ src/main.bs:5:20 "Joining"
+  label: no precedence group of this name
+  help: import it: `import digits::Joining;`
+  suggestion: import `Joining` from `digits`
+    insert "import digits::Joining;\n" at 25..25

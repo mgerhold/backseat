@@ -1,0 +1,8 @@
+# The declarations of decision 0032 (Examples, "Declarations"), with local groups `Additive` and
+# `Multiplicative` in place of `core`'s, and `<>` imported into another module with
+# `import digits::operator <>;` (decision 0033, §10).
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 0

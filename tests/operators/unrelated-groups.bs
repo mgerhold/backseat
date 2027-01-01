@@ -1,0 +1,19 @@
+precedence Additive;
+
+precedence Mixing;
+
+infix operator + (Additive, left) = add;
+
+infix operator %% (Mixing, left) = mix;
+
+function add(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    lhs
+}
+
+function mix(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    rhs
+}
+
+function main() ~> I32 {
+    1 + 2 %% 3
+}

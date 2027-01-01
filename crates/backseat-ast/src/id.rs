@@ -67,6 +67,22 @@ node_id!(
 );
 
 node_id!(
+    /// ID of an [`OperatorDecl`](crate::OperatorDecl) of a module (decision
+    /// 0032, §5). It is no node of the tree ([`NodeId`]): the module root
+    /// holds the declaration, which nothing else refers to.
+    OperatorId,
+    "op"
+);
+
+node_id!(
+    /// ID of a [`PrecedenceDecl`](crate::PrecedenceDecl), a precedence
+    /// group of a module (decision 0032, §6). Like [`OperatorId`], it is no
+    /// node of the tree.
+    PrecedenceId,
+    "group"
+);
+
+node_id!(
     /// ID of a [`Function`](crate::Function) declaration.
     FunctionId,
     "fn"

@@ -89,7 +89,8 @@ pub(crate) fn diagnostics(db: &Database) -> Vec<Diagnostic> {
             | Definition::AnonymousSelf(_)
             | Definition::Binding(_)
             | Definition::Param(_)
-            | Definition::Intrinsic(_),
+            | Definition::Intrinsic(_)
+            | Definition::Group(_),
         )
         | None => missing(db),
     }

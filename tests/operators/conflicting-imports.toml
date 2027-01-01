@@ -1,0 +1,12 @@
+# The example "Conflicting operator imports" of decision 0033: two imports bring the infix
+# `<>` (`E0004`, defined more than once; "first imported here" at 1:25).
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0004"
+message = "the infix operator `<>` is imported more than once"
+file = "src/main.bs"
+line = 2
+column = 24

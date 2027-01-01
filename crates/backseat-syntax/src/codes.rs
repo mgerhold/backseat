@@ -70,6 +70,10 @@ pub(crate) const PROJECT_FILE: &str = "E0063";
 /// §8, §9).
 pub(crate) const OPERATORS_NEED_PARENTHESES: &str = "E0079";
 
+/// Code of the diagnostic for an operator symbol that is not one allowed
+/// run (decision 0032, §5).
+pub(crate) const INVALID_OPERATOR_SYMBOL: &str = "E0076";
+
 /// The error `E0023` with the message `message`, for syntax that is not
 /// supported yet at `span`, labeled "not supported yet".
 #[must_use]

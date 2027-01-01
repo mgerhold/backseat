@@ -2003,7 +2003,7 @@ impl<'db> Builder<'db> {
                     None => return Ok(None),
                 },
             },
-            Definition::Intrinsic(_) => return Ok(None),
+            Definition::Intrinsic(_) | Definition::Group(_) => return Ok(None),
         }))
     }
 

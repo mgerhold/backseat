@@ -229,6 +229,7 @@ pub(crate) fn left_static_type(db: &Database, left: TypeExprId) -> Option<Type> 
             Definition::Function(_)
             | Definition::ExternFunction(_)
             | Definition::Intrinsic(_)
+            | Definition::Group(_)
             | Definition::BuiltinType(_)
             | Definition::Class(_)
             | Definition::AnonymousSelf(_) => None,
@@ -419,6 +420,10 @@ fn check_left_name(db: &Database, left: TypeExprId, name: &str) -> Option<Diagno
         Some(Definition::Intrinsic(intrinsic)) => Some(not_a_type(
             format!("intrinsic `{intrinsic}`"),
             "expected a type, found an intrinsic",
+        )),
+        Some(Definition::Group(_)) => Some(not_a_type(
+            format!("precedence group `{name}`"),
+            "expected a type, found a precedence group",
         )),
         Some(Definition::Param(param)) if requires_static_left(db, left) => {
             let ty = db

@@ -1,0 +1,6 @@
+---
+source: crates/backseat-syntax/tests/grammar_declarations.rs
+expression: "diagnostics(\"class C {\\n    [[a]] infix operator <> (A) = f;\\n}\\n\")"
+---
+[E0021] operator declarations are only allowed at the top level of a file @ 2:11 "infix"
+  label: not at the top level

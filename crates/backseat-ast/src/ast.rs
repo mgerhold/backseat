@@ -13,12 +13,13 @@ use backseat_base::{FileId, LineCol, LineIndex, ModulePath, Span};
 
 use crate::id::{
     AttributeId, BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId,
-    FieldId, FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, NodeKind, ParamId,
-    ParamListId, StmtId, TypeExprId,
+    FieldId, FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, NodeKind, OperatorId,
+    ParamId, ParamListId, PrecedenceId, StmtId, TypeExprId,
 };
 use crate::node::{
     Attribute, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function, Ident,
-    Import, Init, Param, ParamList, Referent, Stmt, TypeExpr,
+    Import, Init, OperatorDecl, Param, ParamList, PrecedenceDecl, PreludeDirective, Referent, Stmt,
+    TypeExpr,
 };
 use crate::provenance::{Origin, Provenance};
 
@@ -198,6 +199,12 @@ struct ModuleRoot {
     inits: Vec<InitId>,
     /// The declarations, in order.
     items: Vec<DeclId>,
+    /// The operator declarations, in source order (decision 0032, §5).
+    operators: Vec<OperatorId>,
+    /// The precedence declarations, in source order (decision 0032, §6).
+    groups: Vec<PrecedenceId>,
+    /// The prelude directive that counts, if written (decision 0033, §8).
+    prelude: Option<PreludeDirective>,
 }
 
 /// The AST of a program, one store for all of its modules: one root per
@@ -242,6 +249,10 @@ pub struct Ast {
     stmts: Arena<Stmt>,
     /// All bindings.
     bindings: Arena<Binding>,
+    /// All operator declarations, with their provenance.
+    operators: Vec<(OperatorDecl, Provenance)>,
+    /// All precedence declarations, with their provenance.
+    groups: Vec<(PrecedenceDecl, Provenance)>,
     /// The journals of the open transactions, at most one per module, the
     /// innermost (the one that edits are recorded in) last; empty outside
     /// a transaction.
@@ -281,6 +292,8 @@ impl Ast {
             exprs: Arena::new(),
             stmts: Arena::new(),
             bindings: Arena::new(),
+            operators: Vec::new(),
+            groups: Vec::new(),
             journals: Vec::new(),
             referents: BTreeMap::new(),
         }
@@ -327,6 +340,9 @@ impl Ast {
             imports: Vec::new(),
             inits: Vec::new(),
             items: Vec::new(),
+            operators: Vec::new(),
+            groups: Vec::new(),
+            prelude: None,
         });
         self.order.insert(position, id);
         Ok(id)
@@ -365,6 +381,83 @@ impl Ast {
             root.imports.push(id);
         }
         Ok(id)
+    }
+
+    /// Adds the operator declaration `decl`, written at `provenance`, to
+    /// the module root `module` (decision 0032, §5).
+    ///
+    /// This is a building method, like [`Ast::add_import`]: operator
+    /// declarations are written in the file (in generated code they are
+    /// not supported), so it is refused inside a transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::TransactionActive`] inside a transaction,
+    /// [`AstError::UnknownNode`] if the module does not exist, and
+    /// [`AstError::TooManyNodes`] if the program has `u32::MAX` operator
+    /// declarations.
+    pub fn add_operator(
+        &mut self,
+        module: ModuleId,
+        decl: OperatorDecl,
+        provenance: Provenance,
+    ) -> Result<OperatorId, AstError> {
+        self.check_building(module)?;
+        let id = u32::try_from(self.operators.len())
+            .map(OperatorId::new)
+            .map_err(|_| AstError::TooManyNodes {
+                kind: NodeKind::Module,
+            })?;
+        self.operators.push((decl, provenance));
+        if let Some(root) = self.module_root_mut(module) {
+            root.operators.push(id);
+        }
+        Ok(id)
+    }
+
+    /// Adds the precedence declaration `decl`, written at `provenance`, to
+    /// the module root `module` (decision 0032, §6), like
+    /// [`Ast::add_operator`].
+    ///
+    /// # Errors
+    ///
+    /// As for [`Ast::add_operator`].
+    pub fn add_precedence(
+        &mut self,
+        module: ModuleId,
+        decl: PrecedenceDecl,
+        provenance: Provenance,
+    ) -> Result<PrecedenceId, AstError> {
+        self.check_building(module)?;
+        let id = u32::try_from(self.groups.len())
+            .map(PrecedenceId::new)
+            .map_err(|_| AstError::TooManyNodes {
+                kind: NodeKind::Module,
+            })?;
+        self.groups.push((decl, provenance));
+        if let Some(root) = self.module_root_mut(module) {
+            root.groups.push(id);
+        }
+        Ok(id)
+    }
+
+    /// Sets the prelude directive of the module root `module` (decision
+    /// 0033, §8), a building method like [`Ast::add_operator`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::TransactionActive`] inside a transaction and
+    /// [`AstError::UnknownNode`] if the module does not exist.
+    pub fn set_prelude(
+        &mut self,
+        module: ModuleId,
+        directive: PreludeDirective,
+    ) -> Result<(), AstError> {
+        self.check_building(module)?;
+        if let Some(root) = self.module_root_mut(module) {
+            root.prelude = Some(directive);
+        }
+        Ok(())
     }
 
     /// Allocates an initialization and appends it to the initializations of
@@ -990,6 +1083,68 @@ impl Ast {
             .map_or(&[][..], |root| &root.imports)
             .iter()
             .filter_map(|&id| Some((id, self.imports.get(id.index())?)))
+    }
+
+    /// The operator declarations of the module root `module` with their
+    /// IDs, in source order.
+    pub fn operators(&self, module: ModuleId) -> impl Iterator<Item = (OperatorId, &OperatorDecl)> {
+        self.module_root(module)
+            .map_or(&[][..], |root| &root.operators)
+            .iter()
+            .filter_map(|&id| Some((id, self.operator(id)?)))
+    }
+
+    /// The operator declaration with the ID, or `None` if it does not
+    /// exist.
+    #[must_use]
+    pub fn operator(&self, id: OperatorId) -> Option<&OperatorDecl> {
+        self.operators
+            .get(usize::try_from(id.index()).ok()?)
+            .map(|(decl, _)| decl)
+    }
+
+    /// The provenance of the operator declaration with the ID.
+    #[must_use]
+    pub fn operator_provenance(&self, id: OperatorId) -> Option<&Provenance> {
+        self.operators
+            .get(usize::try_from(id.index()).ok()?)
+            .map(|(_, provenance)| provenance)
+    }
+
+    /// The precedence declarations of the module root `module` with their
+    /// IDs, in source order.
+    pub fn precedence_decls(
+        &self,
+        module: ModuleId,
+    ) -> impl Iterator<Item = (PrecedenceId, &PrecedenceDecl)> {
+        self.module_root(module)
+            .map_or(&[][..], |root| &root.groups)
+            .iter()
+            .filter_map(|&id| Some((id, self.precedence(id)?)))
+    }
+
+    /// The precedence declaration with the ID, or `None` if it does not
+    /// exist.
+    #[must_use]
+    pub fn precedence(&self, id: PrecedenceId) -> Option<&PrecedenceDecl> {
+        self.groups
+            .get(usize::try_from(id.index()).ok()?)
+            .map(|(decl, _)| decl)
+    }
+
+    /// The provenance of the precedence declaration with the ID.
+    #[must_use]
+    pub fn precedence_provenance(&self, id: PrecedenceId) -> Option<&Provenance> {
+        self.groups
+            .get(usize::try_from(id.index()).ok()?)
+            .map(|(_, provenance)| provenance)
+    }
+
+    /// The prelude directive of the module root `module`, if written
+    /// (decision 0033, §8).
+    #[must_use]
+    pub fn prelude(&self, module: ModuleId) -> Option<&PreludeDirective> {
+        self.module_root(module)?.prelude.as_ref()
     }
 
     /// The import with the ID, or `None` if it does not exist.

@@ -1,0 +1,20 @@
+---
+source: crates/backseat-syntax/tests/grammar_declarations.rs
+expression: diagnostics(text)
+---
+[E0023] attributes on operator declarations are not supported yet @ 1:1 "[[a]]"
+  label: not supported yet
+[E0023] attributes on operator declarations are not supported yet @ 2:1 "[[b(1)]]"
+  label: not supported yet
+[E0023] attributes on precedence declarations are not supported yet @ 5:1 "[[c]]"
+  label: not supported yet
+[E0023] attributes on operator declarations are not supported yet @ 8:1 "[[intrinsic::x]]"
+  label: not supported yet
+[E0021] attributes must come before `export` @ 11:8 "[[d]]"
+  label: after `export`
+  help: move `[[d]]` before `export`
+  suggestion: move `[[d]]` before `export`
+    insert "[[d]] " at 122..122
+    insert "" at 129..135
+[E0023] attributes on precedence declarations are not supported yet @ 11:8 "[[d]]"
+  label: not supported yet

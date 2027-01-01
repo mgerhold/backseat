@@ -1,0 +1,41 @@
+---
+source: crates/backseat-syntax/tests/grammar_declarations.rs
+expression: dump
+---
+SourceFile@0..75
+  ImportDecl@0..27
+    ImportKw@0..6 "import"
+    Whitespace@6..7 " "
+    Ident@7..13 "digits"
+    ColonColon@13..15 "::"
+    ImportOperator@15..26
+      Ident@15..23 "operator"
+      Whitespace@23..24 " "
+      OperatorSymbol@24..26
+        Punct@24..26 "<>"
+    Semicolon@26..27 ";"
+  Whitespace@27..28 "\n"
+  ImportDecl@28..52
+    ImportKw@28..34 "import"
+    Whitespace@34..35 " "
+    Ident@35..39 "core"
+    ColonColon@39..41 "::"
+    ImportOperator@41..51
+      Ident@41..49 "operator"
+      Whitespace@49..50 " "
+      OperatorSymbol@50..51
+        Punct@50..51 "-"
+    Semicolon@51..52 ";"
+  Whitespace@52..53 "\n"
+  ImportDecl@53..74
+    ImportKw@53..59 "import"
+    Whitespace@59..60 " "
+    Ident@60..61 "m"
+    ColonColon@61..63 "::"
+    ImportOperator@63..73
+      Ident@63..71 "operator"
+      Whitespace@71..72 " "
+      OperatorSymbol@72..73
+        Punct@72..73 "*"
+    Semicolon@73..74 ";"
+  Whitespace@74..75 "\n"

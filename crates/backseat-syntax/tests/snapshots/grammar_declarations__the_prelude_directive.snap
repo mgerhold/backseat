@@ -1,0 +1,23 @@
+---
+source: crates/backseat-syntax/tests/grammar_declarations.rs
+expression: dump
+---
+SourceFile@0..42
+  LineComment@0..10 "// Header."
+  Whitespace@10..11 "\n"
+  PreludeDirective@11..27
+    Ident@11..18 "prelude"
+    Whitespace@18..19 " "
+    Punct@19..20 "="
+    Whitespace@20..21 " "
+    FalseKw@21..26 "false"
+    Semicolon@26..27 ";"
+  Whitespace@27..29 "\n\n"
+  ImportDecl@29..41
+    ImportKw@29..35 "import"
+    Whitespace@35..36 " "
+    Ident@36..37 "a"
+    ColonColon@37..39 "::"
+    Ident@39..40 "b"
+    Semicolon@40..41 ";"
+  Whitespace@41..42 "\n"

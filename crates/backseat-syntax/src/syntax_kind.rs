@@ -55,6 +55,10 @@ pub enum SyntaxKind {
     /// The keyword `init`, which starts the initialization of a module
     /// (decision 0026, §1).
     InitKw,
+    /// The reserved keyword `true` (decision 0033, §8).
+    TrueKw,
+    /// The reserved keyword `false` (decision 0033, §8).
+    FalseKw,
     /// A lone `_`, which is not an identifier.
     Underscore,
     /// An integer literal, valid or malformed.
@@ -221,6 +225,37 @@ pub enum SyntaxKind {
     /// The arguments of an attribute (decision 0036, §5): `(`, the
     /// unparsed tokens up to the matching `)`, and `)`. Not supported yet.
     AttributeArgs,
+    /// An operator declaration (decision 0032, §5): `[export] infix
+    /// operator <> (Joining, left) = join;`. Its contextual words (`infix`,
+    /// `prefix`, `postfix`, `operator`, `left`, `right`) are
+    /// [`Ident`](Self::Ident) tokens; the symbol is an
+    /// [`OperatorSymbol`](Self::OperatorSymbol) node, the group and the
+    /// transformer are [`QualifiedName`](Self::QualifiedName) nodes.
+    OperatorDecl,
+    /// A precedence-group declaration (decision 0032, §6): `[export]
+    /// precedence Joining above Additive below Multiplicative;`. The group
+    /// lists after `above` and `below` are
+    /// [`PrecedenceRelation`](Self::PrecedenceRelation) nodes.
+    PrecedenceDecl,
+    /// The `above` or `below` of a precedence declaration (an
+    /// [`Ident`](Self::Ident) token) and its comma-separated
+    /// [`QualifiedName`](Self::QualifiedName)s (decision 0032, §6).
+    PrecedenceRelation,
+    /// A name or a path that names a precedence group or a transformer in
+    /// an operator or precedence declaration (decision 0032, §5, §6):
+    /// identifiers separated by `::`.
+    QualifiedName,
+    /// The symbol of an operator declaration or an operator import: the
+    /// token after `operator` with the symbol tokens adjacent to it
+    /// (decision 0032, §5).
+    OperatorSymbol,
+    /// The operator part of an operator import (decision 0033, §10): the
+    /// contextual `operator` (an [`Ident`](Self::Ident) token) and an
+    /// [`OperatorSymbol`](Self::OperatorSymbol), after the last `::`.
+    ImportOperator,
+    /// The prelude directive (decision 0033, §8): `prelude = false;`. The
+    /// contextual `prelude` is an [`Ident`](Self::Ident) token.
+    PreludeDirective,
     /// Tokens that a parsing stage skipped during error recovery.
     ErrorNode,
 }
@@ -271,6 +306,8 @@ impl SyntaxKind {
             Self::ImportKw => "ImportKw",
             Self::ExportKw => "ExportKw",
             Self::InitKw => "InitKw",
+            Self::TrueKw => "TrueKw",
+            Self::FalseKw => "FalseKw",
             Self::Underscore => "Underscore",
             Self::IntLiteral => "IntLiteral",
             Self::LParen => "LParen",
@@ -324,13 +361,20 @@ impl SyntaxKind {
             Self::InitBlock => "InitBlock",
             Self::Attribute => "Attribute",
             Self::AttributeArgs => "AttributeArgs",
+            Self::OperatorDecl => "OperatorDecl",
+            Self::PrecedenceDecl => "PrecedenceDecl",
+            Self::PrecedenceRelation => "PrecedenceRelation",
+            Self::QualifiedName => "QualifiedName",
+            Self::OperatorSymbol => "OperatorSymbol",
+            Self::ImportOperator => "ImportOperator",
+            Self::PreludeDirective => "PreludeDirective",
             Self::ErrorNode => "ErrorNode",
         }
     }
 }
 
 /// All kinds in declaration order, i.e. indexed by their raw value.
-const ALL: [SyntaxKind; 71] = [
+const ALL: [SyntaxKind; 80] = [
     SyntaxKind::Whitespace,
     SyntaxKind::LineComment,
     SyntaxKind::BlockComment,
@@ -348,6 +392,8 @@ const ALL: [SyntaxKind; 71] = [
     SyntaxKind::ImportKw,
     SyntaxKind::ExportKw,
     SyntaxKind::InitKw,
+    SyntaxKind::TrueKw,
+    SyntaxKind::FalseKw,
     SyntaxKind::Underscore,
     SyntaxKind::IntLiteral,
     SyntaxKind::LParen,
@@ -401,6 +447,13 @@ const ALL: [SyntaxKind; 71] = [
     SyntaxKind::InitBlock,
     SyntaxKind::Attribute,
     SyntaxKind::AttributeArgs,
+    SyntaxKind::OperatorDecl,
+    SyntaxKind::PrecedenceDecl,
+    SyntaxKind::PrecedenceRelation,
+    SyntaxKind::QualifiedName,
+    SyntaxKind::OperatorSymbol,
+    SyntaxKind::ImportOperator,
+    SyntaxKind::PreludeDirective,
     SyntaxKind::ErrorNode,
 ];
 
@@ -433,7 +486,7 @@ mod tests {
         for kind in ALL {
             assert_eq!(SyntaxKind::from_raw(u16::from(kind)), Some(kind));
         }
-        assert_eq!(SyntaxKind::from_raw(71), None);
+        assert_eq!(SyntaxKind::from_raw(80), None);
         assert_eq!(SyntaxKind::from_raw(u16::MAX), None);
     }
 
@@ -480,6 +533,13 @@ mod tests {
                 SyntaxKind::InitBlock,
                 SyntaxKind::Attribute,
                 SyntaxKind::AttributeArgs,
+                SyntaxKind::OperatorDecl,
+                SyntaxKind::PrecedenceDecl,
+                SyntaxKind::PrecedenceRelation,
+                SyntaxKind::QualifiedName,
+                SyntaxKind::OperatorSymbol,
+                SyntaxKind::ImportOperator,
+                SyntaxKind::PreludeDirective,
                 SyntaxKind::ErrorNode,
             ]
         );

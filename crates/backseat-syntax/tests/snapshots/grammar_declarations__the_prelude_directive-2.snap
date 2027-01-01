@@ -1,0 +1,58 @@
+---
+source: crates/backseat-syntax/tests/grammar_declarations.rs
+expression: output
+---
+import a::b;
+prelude = false;
+[E0021] the prelude directive must be the first item of the file @ 2:1 "prelude"
+  label: not the first item
+  help: move it before the imports
+
+function f() ~> I32 { 0 }
+prelude = false;
+[E0021] the prelude directive must be the first item of the file @ 2:1 "prelude"
+  label: not the first item
+  help: move it before the imports
+
+init {}
+prelude = false;
+[E0021] the prelude directive must be the first item of the file @ 2:1 "prelude"
+  label: not the first item
+  help: move it before the imports
+
+prelude = false;
+prelude = true;
+[E0021] the prelude directive can appear only once @ 2:1 "prelude"
+  label: second prelude directive
+  secondary @ 1:1 "prelude": first written here
+
+prelude = none;
+function f() ~> I32 { 0 }
+[E0021] expected `true` or `false`, found `none` @ 1:11 "none"
+  label: expected `true` or `false`
+
+prelude = false
+function f() ~> I32 { 0 }
+[E0021] expected `;`, found `function` @ 1:16 ""
+  label: expected `;`
+
+prelude = 1;
+[E0021] expected `true` or `false`, found `1` @ 1:11 "1"
+  label: expected `true` or `false`
+
+prelude =false;
+
+[[a]]
+prelude = false;
+[E0021] expected a declaration after attributes, found `prelude` @ 2:1 "prelude"
+  label: expected a declaration
+  help: attributes stand before a function, a class, an operator or precedence declaration, a field or a static function
+
+export prelude = false;
+[E0021] expected a declaration after `export`, found `prelude` @ 1:7 ""
+  label: expected a declaration
+
+prelude == false;
+[E0021] expected a declaration, found `prelude` @ 1:1 "prelude"
+  label: expected a declaration
+  help: a declaration starts with `function`, `unsafe extern function`, `class`, `comptime` or an attribute `[[…]]`

@@ -12,6 +12,9 @@ publish.workspace = true
 backseat-ast = { path = "../backseat-ast" }
 backseat-base = { path = "../backseat-base" }
 backseat-diagnostics = { path = "../backseat-diagnostics" }
+# The operator-set builder between the structural parse and the expression stage (decision
+# 0033 §11).
+backseat-library = { path = "../backseat-library" }
 # The project input of the database (`Project`, `ProjectModule`), which the loader builds
 # (owner, #388).
 backseat-sema = { path = "../backseat-sema" }

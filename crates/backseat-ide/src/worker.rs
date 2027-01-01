@@ -585,9 +585,9 @@ fn analyze_single_file(document: &OpenFile, flag: &CancellationFlag, hooks: &Hoo
     let loaded = sources
         .add(display.as_str(), &*document.text)
         .map_err(LoadError::from)
-        .and_then(|id| Ok((id, backseat_syntax::parse(id, &document.text)?)))
-        .and_then(|(id, parse)| Ok((id, backseat_ast::lower(&parse)?, parse)));
-    let (id, ast, parse) = match loaded {
+        .and_then(|id| Ok((id, backseat_project::parse_single_file(id, &document.text)?)))
+        .and_then(|(id, (parse, diagnostics))| Ok((id, backseat_ast::lower(&parse)?, diagnostics)));
+    let (id, ast, syntax_diagnostics) = match loaded {
         Ok(loaded) => loaded,
         Err(error) => {
             return load_failure(
@@ -604,7 +604,7 @@ fn analyze_single_file(document: &OpenFile, flag: &CancellationFlag, hooks: &Hoo
         return Outcome::Canceled;
     }
     hooks.reach(PausePoint::BeforeAnalysis);
-    let mut database = Database::new(&*document.text, ast, parse.diagnostics().clone());
+    let mut database = Database::new(&*document.text, ast, syntax_diagnostics);
     configure(&mut database, flag, hooks);
     let Ok(diagnostics) = database.diagnostics() else {
         return Outcome::Canceled;

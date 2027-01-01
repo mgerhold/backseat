@@ -86,6 +86,9 @@ pub(crate) fn plan(input: &Input<'_>, root: &SyntaxNode, diagnostics: &[Diagnost
                     | SyntaxKind::InitBlock
                     | SyntaxKind::Class
                     | SyntaxKind::ImportDecl
+                    | SyntaxKind::OperatorDecl
+                    | SyntaxKind::PrecedenceDecl
+                    | SyntaxKind::PreludeDirective
             ) || (project_file && node.kind() == SyntaxKind::ProjectDecl)
         })
         .collect();
@@ -98,9 +101,14 @@ pub(crate) fn plan(input: &Input<'_>, root: &SyntaxNode, diagnostics: &[Diagnost
         .iter()
         .filter(|item| matches!(item, Item::Declaration(declaration) if declaration.is_import()))
         .count();
+    // Operator imports are kept as written, also in their place, until their layout is
+    // decided (task 10, #499).
+    let operator_imports = items.iter().any(
+        |item| matches!(item, Item::Declaration(declaration) if crate::grammar::is_operator_import(declaration)),
+    );
     FilePlan {
         items,
-        sort_imports: valid_imports == imports,
+        sort_imports: valid_imports == imports && !operator_imports,
     }
 }
 

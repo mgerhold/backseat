@@ -1,0 +1,16 @@
+precedence Joining;
+
+infix operator <> (Joining, left) = join;
+prefix operator ~ (Joining) = invert;
+
+function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    lhs
+}
+
+function invert(operand: TokenSequence) ~> TokenSequence {
+    operand
+}
+
+function main() ~> I32 {
+    unsafe { 1 } <> ~unsafe { 2 }
+}

@@ -152,6 +152,24 @@ fn check_extern(db: &Database, id: ExternFunctionId, diagnostics: &mut Vec<Diagn
     check_params(db, function.params(), signature.as_ref(), diagnostics);
 }
 
+/// Checks the names of the precedence groups of every module (decision
+/// 0032, §6): a group's name starts with an uppercase letter
+/// (``precedence group `additive` must start with an uppercase letter``).
+pub(crate) fn check_groups(db: &Database) -> Vec<Diagnostic> {
+    let ast = db.program_now();
+    ast.modules()
+        .flat_map(|module| ast.precedence_decls(module))
+        .filter_map(|(_, group)| {
+            let name = group.name();
+            check_name(
+                name,
+                &format!("precedence group `{}`", name.text()),
+                Rule::Upper(None),
+            )
+        })
+        .collect()
+}
+
 /// Checks the declared class `class`: its name and the names of its fields.
 /// An anonymous class has no name, and its members are not checked here.
 fn check_class(db: &Database, class: ClassId, diagnostics: &mut Vec<Diagnostic>) {

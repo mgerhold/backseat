@@ -383,7 +383,8 @@ fn callee_intrinsic(db: &Database, module: ModuleId, callee: ExprId) -> Option<I
         | Definition::Class(_)
         | Definition::Binding(_)
         | Definition::Param(_)
-        | Definition::AnonymousSelf(_) => None,
+        | Definition::AnonymousSelf(_)
+        | Definition::Group(_) => None,
     }
 }
 
@@ -549,7 +550,8 @@ fn handler_definition(
         | Definition::Class(_)
         | Definition::AnonymousSelf(_)
         | Definition::Binding(_)
-        | Definition::Param(_) => {
+        | Definition::Param(_)
+        | Definition::Group(_) => {
             "the argument of `on_class_complete` must name a function".to_owned()
         }
     };

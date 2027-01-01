@@ -1,0 +1,45 @@
+---
+source: crates/backseat-syntax/tests/grammar_declarations.rs
+expression: output
+---
+import a::x;
+
+function f() ~> I32 {
+    1 <> 2
+}
+[E0024] unknown operator `<>` @ 4:7 "<>"
+  label: not an active operator here
+  help: import it: `import digits::operator <>;`
+  suggestion: import the operator `<>` from `digits`
+    insert "import digits::operator <>;\n" at 13..13
+
+function f() ~> I32 {
+    1 ~~ 2
+}
+[E0024] unknown operator `~~` @ 2:7 "~~"
+  label: not an active operator here
+  note: exported by `digits` and `joins`
+  suggestion: import the operator `~~` from `digits`
+    insert "import digits::operator ~~;\n\n" at 0..0
+  suggestion: import the operator `~~` from `joins`
+    insert "import joins::operator ~~;\n\n" at 0..0
+
+prelude = false;
+
+function f() ~> I32 {
+    -1
+}
+[E0024] unknown operator `-` @ 4:5 "-"
+  label: not an active operator here
+  help: import it: `import core::operator -;`
+  suggestion: import the operator `-` from `core`
+    insert "import core::operator -;\n\n" at 18..18
+
+function f() ~> I32 {
+    1 <> 2 + 3
+}
+[E0024] unknown operator `<>` @ 2:7 "<>"
+  label: not an active operator here
+  help: import it: `import digits::operator <>;`
+  suggestion: import the operator `<>` from `digits`
+    insert "import digits::operator <>;\n\n" at 0..0

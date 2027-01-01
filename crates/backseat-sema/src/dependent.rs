@@ -689,6 +689,7 @@ fn origin(db: &Database, site: CheckSite) -> Option<ExprId> {
                     | Definition::Class(_)
                     | Definition::Param(_)
                     | Definition::Intrinsic(_)
+                    | Definition::Group(_)
                     | Definition::AnonymousSelf(_) => return None,
                 },
                 TypeExpr::Error => return None,
@@ -719,6 +720,7 @@ pub(crate) fn origin_call(db: &Database, mut expr: ExprId) -> Option<ExprId> {
                 | Definition::Class(_)
                 | Definition::Param(_)
                 | Definition::Intrinsic(_)
+                | Definition::Group(_)
                 | Definition::AnonymousSelf(_) => return None,
             },
             Expr::IntLiteral(_)

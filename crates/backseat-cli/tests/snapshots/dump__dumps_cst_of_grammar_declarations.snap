@@ -1,0 +1,121 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: "dump_program(\"grammar.bs\", GRAMMAR_PROGRAM, &[\"cst\"])"
+---
+SourceFile@0..270
+  PreludeDirective@0..16
+    Ident@0..7 "prelude"
+    Whitespace@7..8 " "
+    Punct@8..9 "="
+    Whitespace@9..10 " "
+    FalseKw@10..15 "false"
+    Semicolon@15..16 ";"
+  Whitespace@16..18 "\n\n"
+  ImportDecl@18..45
+    ImportKw@18..24 "import"
+    Whitespace@24..25 " "
+    Ident@25..31 "digits"
+    ColonColon@31..33 "::"
+    ImportOperator@33..44
+      Ident@33..41 "operator"
+      Whitespace@41..42 " "
+      OperatorSymbol@42..44
+        Punct@42..44 "<>"
+    Semicolon@44..45 ";"
+  Whitespace@45..47 "\n\n"
+  PrecedenceDecl@47..67
+    Ident@47..57 "precedence"
+    Whitespace@57..58 " "
+    Ident@58..66 "Additive"
+    Semicolon@66..67 ";"
+  Whitespace@67..69 "\n\n"
+  PrecedenceDecl@69..131
+    ExportKw@69..75 "export"
+    Whitespace@75..76 " "
+    Ident@76..86 "precedence"
+    Whitespace@86..87 " "
+    Ident@87..94 "Joining"
+    Whitespace@94..95 " "
+    PrecedenceRelation@95..109
+      Ident@95..100 "above"
+      Whitespace@100..101 " "
+      QualifiedName@101..109
+        Ident@101..109 "Additive"
+    Whitespace@109..110 " "
+    PrecedenceRelation@110..130
+      Ident@110..115 "below"
+      Whitespace@115..116 " "
+      QualifiedName@116..130
+        Ident@116..130 "Multiplicative"
+    Semicolon@130..131 ";"
+  Whitespace@131..133 "\n\n"
+  OperatorDecl@133..181
+    ExportKw@133..139 "export"
+    Whitespace@139..140 " "
+    Ident@140..145 "infix"
+    Whitespace@145..146 " "
+    Ident@146..154 "operator"
+    Whitespace@154..155 " "
+    OperatorSymbol@155..157
+      Punct@155..157 "<>"
+    Whitespace@157..158 " "
+    LParen@158..159 "("
+    QualifiedName@159..166
+      Ident@159..166 "Joining"
+    Comma@166..167 ","
+    Whitespace@167..168 " "
+    Ident@168..172 "left"
+    RParen@172..173 ")"
+    Whitespace@173..174 " "
+    Punct@174..175 "="
+    Whitespace@175..176 " "
+    QualifiedName@176..180
+      Ident@176..180 "join"
+    Semicolon@180..181 ";"
+  Whitespace@181..183 "\n\n"
+  OperatorDecl@183..235
+    Ident@183..189 "prefix"
+    Whitespace@189..190 " "
+    Ident@190..198 "operator"
+    Whitespace@198..199 " "
+    OperatorSymbol@199..200
+      Punct@199..200 "-"
+    Whitespace@200..201 " "
+    LParen@201..202 "("
+    QualifiedName@202..216
+      Ident@202..206 "core"
+      ColonColon@206..208 "::"
+      Ident@208..216 "Negation"
+    RParen@216..217 ")"
+    Whitespace@217..218 " "
+    Punct@218..219 "="
+    Whitespace@219..220 " "
+    QualifiedName@220..234
+      Ident@220..226 "digits"
+      ColonColon@226..228 "::"
+      Ident@228..234 "negate"
+    Semicolon@234..235 ";"
+  Whitespace@235..237 "\n\n"
+  Function@237..269
+    FunctionKw@237..245 "function"
+    Whitespace@245..246 " "
+    Ident@246..250 "main"
+    ParameterList@250..252
+      LParen@250..251 "("
+      RParen@251..252 ")"
+    Whitespace@252..253 " "
+    ReturnType@253..259
+      Arrow@253..255 "~>"
+      Whitespace@255..256 " "
+      TypeName@256..259
+        Ident@256..259 "I32"
+    Whitespace@259..260 " "
+    Block@260..269
+      LBrace@260..261 "{"
+      TokenGroup@261..268
+        Whitespace@261..266 "\n    "
+        Literal@266..267
+          IntLiteral@266..267 "0"
+        Whitespace@267..268 "\n"
+      RBrace@268..269 "}"
+  Whitespace@269..270 "\n"
