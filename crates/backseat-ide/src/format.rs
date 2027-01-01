@@ -1,8 +1,6 @@
 //! Formatting: the text of a document as `backseat fmt` formats it.
 
-use backseat_fmt::OperatorEnvironment;
-
-use crate::document::{Document, DocumentError, DocumentKind};
+use crate::document::{Document, DocumentError};
 
 /// The result of formatting a document ([`Document::format`]).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -27,19 +25,13 @@ impl Formatting {
     }
 }
 
-/// Formats the text of `document` with [`backseat_fmt::format`], or with
-/// [`backseat_fmt::format_project_file`] for a project file. Source files are formatted with the
-/// empty operator environment until the operators in scope are known (decision 0031, §20).
+/// Formats the text of `document` with [`backseat_fmt::format`] and the operator set of the
+/// document (decision 0033, §11, §15), or with [`backseat_fmt::format_project_file`] for a
+/// project file.
 pub(crate) fn format_document(document: &Document) -> Result<Formatting, DocumentError> {
-    let formatted = match document.kind() {
-        DocumentKind::SourceFile => backseat_fmt::format(
-            document.file(),
-            document.text(),
-            &OperatorEnvironment::new(),
-        ),
-        DocumentKind::ProjectFile => {
-            backseat_fmt::format_project_file(document.file(), document.text())
-        }
+    let formatted = match document.operators() {
+        Some(operators) => backseat_fmt::format(document.file(), document.text(), operators),
+        None => backseat_fmt::format_project_file(document.file(), document.text()),
     }
     .map_err(|source| DocumentError::Format {
         id: document.id().clone(),

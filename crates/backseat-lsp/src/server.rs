@@ -486,17 +486,22 @@ impl<'a> Server<'a> {
     }
 
     /// Answers `textDocument/documentSymbol` with the symbols of an open
-    /// document, and with an empty list for a document that is not open.
+    /// document, with `core`'s declarations for its virtual document
+    /// (decision 0033 §13, §15), and with an empty list for a document that
+    /// is not open.
     fn document_symbol(&self, request: Request) -> Result<(), ServerError> {
         let Some(params) = self.request_params::<lsp::DocumentSymbolRequest>(&request)? else {
             return Ok(());
         };
-        let id = DocumentId::new(params.text_document.uri.0);
+        let uri = params.text_document.uri.0;
+        let id = DocumentId::new(uri.as_str());
         // The store's only error for a query is `NotOpen`.
-        let symbols = self.workspace.document(&id).map_or_else(
-            |_| Vec::new(),
-            |document| convert::document_symbols(document, self.encoding),
-        );
+        let symbols = match self.workspace.document(&id) {
+            Ok(document) => convert::document_symbols(document, self.encoding),
+            Err(_) => backseat_ide::core_document(&uri).map_or_else(Vec::new, |document| {
+                convert::document_symbols(&document, self.encoding)
+            }),
+        };
         let result: <lsp::DocumentSymbolRequest as lsp::Request>::Result = Some(symbols.into());
         self.respond(Response::new_ok(request.id, result))
     }

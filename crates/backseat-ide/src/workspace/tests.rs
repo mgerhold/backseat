@@ -12,6 +12,8 @@ use super::*;
 use crate::testing::{Hooks, PausePoint};
 use crate::worker::Answer;
 
+mod operators;
+
 /// The longest time a test waits for a worker.
 const TIMEOUT: Duration = Duration::from_secs(20);
 

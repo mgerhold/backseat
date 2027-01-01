@@ -324,6 +324,7 @@ mod project;
 mod publish;
 mod quick_fix;
 mod symbols;
+mod syntax;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod testing;
 mod worker;
@@ -333,7 +334,7 @@ pub use document::{
     Document, DocumentError, DocumentId, DocumentKind, DocumentStore, DocumentVersion,
 };
 pub use format::Formatting;
-pub use library::{CORE_DOCUMENT_URI, core_document_text, is_core_document};
+pub use library::{CORE_DOCUMENT_URI, core_document, core_document_text, is_core_document};
 pub use navigate::{Hover, Location};
 pub use project::{Membership, ProjectId, ProjectInfo};
 pub use publish::{FileDiagnostic, FileName, Publication, Related};

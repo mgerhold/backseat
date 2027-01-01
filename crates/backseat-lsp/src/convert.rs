@@ -164,7 +164,7 @@ fn convert_symbol(symbol: &DocumentSymbol, mapper: &PositionMapper<'_>) -> lsp::
         .collect();
     lsp::DocumentSymbol::new(
         symbol.name().to_owned(),
-        None,
+        symbol.detail().map(str::to_owned),
         symbol_kind(symbol.kind()),
         None,
         None,
@@ -179,6 +179,7 @@ const fn symbol_kind(kind: SymbolKind) -> lsp::SymbolKind {
     match kind {
         SymbolKind::Class => lsp::SymbolKind::Class,
         SymbolKind::Field => lsp::SymbolKind::Field,
+        SymbolKind::Operator => lsp::SymbolKind::Operator,
         // `SymbolKind` is non-exhaustive; a kind added later is shown as a
         // function until it gets its own arm.
         SymbolKind::Function | _ => lsp::SymbolKind::Function,
@@ -282,6 +283,7 @@ mod tests {
         assert_eq!(symbol_kind(SymbolKind::Function), lsp::SymbolKind::Function);
         assert_eq!(symbol_kind(SymbolKind::Class), lsp::SymbolKind::Class);
         assert_eq!(symbol_kind(SymbolKind::Field), lsp::SymbolKind::Field);
+        assert_eq!(symbol_kind(SymbolKind::Operator), lsp::SymbolKind::Operator);
     }
 
     #[test]

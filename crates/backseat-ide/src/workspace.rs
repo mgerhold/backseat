@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use backseat_project::PROJECT_FILE_NAME;
 use backseat_sema::CancellationFlag;
+use backseat_syntax::OperatorEnvironment;
 use crossbeam_channel::{Receiver, Sender};
 
 use crate::document::{
@@ -15,6 +16,7 @@ use crate::document::{
 };
 use crate::project::{Membership, ProjectId, ProjectInfo};
 use crate::publish::{FileKey, FileName, Publication};
+use crate::syntax::ProjectSyntax;
 use crate::worker::{
     Answer, Command, Event, EventKind, Hooks, Input, OpenFile, Query, RequestToken, Snapshot,
     Worker,
@@ -82,6 +84,9 @@ struct ProjectState {
     files: BTreeSet<FileKey>,
     /// The files whose last list, published by an analysis, has diagnostics.
     published: BTreeSet<FileKey>,
+    /// The stage-1 parses of the modules of a project directory and their operator sets, for
+    /// the syntax services (decision 0033, §11); `None` for a single file.
+    syntax: Option<ProjectSyntax>,
 }
 
 /// The open documents, their projects and the projects' workers (decision 0028 §1–§6).
@@ -194,11 +199,8 @@ impl Workspace {
         } else {
             DocumentKind::SourceFile
         };
-        let document = self.documents.open_as(id.clone(), kind, text, version)?;
-        let mut outputs = vec![Output::Publish(Publication::syntax(
-            document,
-            path.as_deref(),
-        ))];
+        self.documents.open_as(id.clone(), kind, text, version)?;
+        let mut outputs = Vec::new();
         let membership = Membership::of(path.as_deref());
         let opened = OpenDocument { path, membership };
         let project = opened.project(id);
@@ -207,6 +209,10 @@ impl Workspace {
             self.join(project, id, &mut outputs);
         }
         let affected = self.affected(id);
+        for project in &affected {
+            self.reload_syntax(project);
+        }
+        outputs.insert(0, self.syntax_publication(id));
         self.reanalyze(affected);
         Ok(outputs)
     }
@@ -226,13 +232,12 @@ impl Workspace {
         text: &str,
         version: DocumentVersion,
     ) -> Result<Vec<Output>, DocumentError> {
-        let document = self.documents.change(id, text, version)?;
-        let path = self.open.get(id).and_then(|document| document.path.clone());
-        let outputs = vec![Output::Publish(Publication::syntax(
-            document,
-            path.as_deref(),
-        ))];
+        self.documents.change(id, text, version)?;
         let affected = self.affected(id);
+        for project in &affected {
+            self.update_syntax(project, id);
+        }
+        let outputs = vec![self.syntax_publication(id)];
         self.reanalyze(affected);
         Ok(outputs)
     }
@@ -278,6 +283,10 @@ impl Workspace {
                 Some(id.clone()),
             ))));
         }
+        // The file is read from disk from now on.
+        for project in &affected {
+            self.reload_syntax(project);
+        }
         self.reanalyze(affected);
         Ok(outputs)
     }
@@ -319,10 +328,10 @@ impl Workspace {
                     affected.insert(new.clone());
                 }
                 None => {
-                    // Syntax diagnostics only, from now on.
-                    if let Ok(document) = self.documents.document(&id) {
-                        let path = self.open.get(&id).and_then(|open| open.path.as_deref());
-                        outputs.push(Output::Publish(Publication::syntax(document, path)));
+                    // Syntax diagnostics only, with the document's own operator set, from now
+                    // on.
+                    if self.documents.set_operators(&id, None).is_ok() {
+                        outputs.push(self.syntax_publication(&id));
                     }
                 }
             }
@@ -344,6 +353,9 @@ impl Workspace {
                     affected.insert(project.clone());
                 }
             }
+        }
+        for project in &affected {
+            self.reload_syntax(project);
         }
         self.reanalyze(affected);
         outputs
@@ -503,6 +515,95 @@ impl Workspace {
         affected
     }
 
+    /// The publication of the syntax diagnostics of the open document `id`.
+    fn syntax_publication(&self, id: &DocumentId) -> Output {
+        let path = self.open.get(id).and_then(|open| open.path.clone());
+        Output::Publish(self.documents.document(id).map_or_else(
+            |_| Publication::empty(FileName::new(path.clone(), Some(id.clone()))),
+            |document| Publication::syntax(document, path.as_deref()),
+        ))
+    }
+
+    /// Finds and parses the modules of the analyzed project `project`, if it is a directory,
+    /// again, the open documents' texts first and then the files on disk (decision 0033, §11;
+    /// decision 0028, §2), and parses its open documents with the sets of their modules; a
+    /// single file, with its own set.
+    fn reload_syntax(&mut self, project: &ProjectId) {
+        let ProjectId::Directory(directory) = project else {
+            self.apply_operators(project);
+            return;
+        };
+        if !self.projects.contains_key(project) {
+            return;
+        }
+        let open: Vec<(PathBuf, String)> = self
+            .open
+            .iter()
+            .filter_map(|(id, document)| {
+                let path = document.path.clone()?;
+                let text = self.documents.document(id).ok()?.text().to_owned();
+                path.starts_with(directory).then_some((path, text))
+            })
+            .collect();
+        let syntax = ProjectSyntax::load(directory, &open);
+        if let Some(state) = self.projects.get_mut(project) {
+            state.syntax = Some(syntax);
+        }
+        self.apply_operators(project);
+    }
+
+    /// Replaces the stage-1 parse of the open document `id` in the analyzed project `project`
+    /// with its current text and parses the project's open documents with the new sets; finds
+    /// the modules again if the document is no module of the project yet.
+    fn update_syntax(&mut self, project: &ProjectId, id: &DocumentId) {
+        let path = self.open.get(id).and_then(|document| document.path.clone());
+        let text = self
+            .documents
+            .document(id)
+            .map(|document| document.text().to_owned());
+        let updated = match (path, text, self.projects.get_mut(project)) {
+            (Some(path), Ok(text), Some(state)) => state
+                .syntax
+                .as_mut()
+                .is_some_and(|syntax| syntax.update(&path, &text)),
+            _ => false,
+        };
+        if updated {
+            self.apply_operators(project);
+        } else {
+            self.reload_syntax(project);
+        }
+    }
+
+    /// Parses every open document of `project` with the operator set of its module, or with
+    /// its own set if it is no module of a project directory.
+    fn apply_operators(&mut self, project: &ProjectId) {
+        let Some(state) = self.projects.get(project) else {
+            return;
+        };
+        let members: Vec<DocumentId> = state.members.iter().cloned().collect();
+        for id in members {
+            let operators = self.module_operators(&id);
+            // Every member is open.
+            let _ = self.documents.set_operators(&id, operators);
+        }
+    }
+
+    /// The operator set of the module of the open document `id` in its project directory, or
+    /// `None` if it is no module of one.
+    fn module_operators(&self, id: &DocumentId) -> Option<OperatorEnvironment> {
+        let document = self.open.get(id)?;
+        let Membership::Project { directory } = &document.membership else {
+            return None;
+        };
+        self.projects
+            .get(&ProjectId::Directory(directory.clone()))?
+            .syntax
+            .as_ref()?
+            .environment(document.path.as_deref()?)
+            .cloned()
+    }
+
     /// Adds the document `id` to `project`, starting the project's worker if it has none.
     fn join(&mut self, project: &ProjectId, id: &DocumentId, outputs: &mut Vec<Output>) {
         if !self.projects.contains_key(project) {
@@ -526,6 +627,7 @@ impl Workspace {
                     members: BTreeSet::new(),
                     files: BTreeSet::new(),
                     published: BTreeSet::new(),
+                    syntax: None,
                 },
             );
         }

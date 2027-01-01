@@ -2,13 +2,14 @@
 //! file is the read-only virtual document [`CORE_DOCUMENT_URI`], whose text the language server
 //! serves on request ([`core_document_text`]). Locations, links and related information that
 //! point into `core` carry its URI; no diagnostics are published for it, and the server does not
-//! analyze it when the editor opens it ([`is_core_document`]).
+//! analyze it when the editor opens it ([`is_core_document`]). Its syntax services answer from
+//! [`core_document`]: `core`'s declarations are the symbols of the virtual document (§15).
 
 use std::sync::Arc;
 
 use backseat_base::FileId;
 
-use crate::document::DocumentId;
+use crate::document::{Document, DocumentId, DocumentKind, DocumentVersion};
 use crate::publish::{AnalyzedFile, FileName};
 
 /// The URI of the read-only virtual document that shows the file of `core`.
@@ -29,6 +30,23 @@ pub fn core_document_text(uri: &str) -> Option<&'static str> {
 #[must_use]
 pub fn is_core_document(uri: &str) -> bool {
     uri.starts_with(CORE_SCHEME)
+}
+
+/// The virtual document `uri` of `core` as a document of its own, for its syntax services:
+/// `core`'s embedded text, parsed with its own operator set, whose
+/// [symbols](Document::symbols) are `core`'s declarations (decision 0033, §15); `None` for any
+/// other URI. It belongs to no store and is never analyzed.
+#[must_use]
+pub fn core_document(uri: &str) -> Option<Document> {
+    let text = core_document_text(uri)?;
+    Document::new(
+        DocumentId::new(uri),
+        DocumentKind::SourceFile,
+        text,
+        DocumentVersion::new(0),
+        None,
+    )
+    .ok()
 }
 
 /// The analyzed file of `core` with the ID `id` in the source map of an analysis: named by its
@@ -61,6 +79,15 @@ mod tests {
         assert_eq!(core_document_text("file:///core.bs"), None);
         assert!(is_core_document(CORE_DOCUMENT_URI));
         assert!(!is_core_document("file:///project/src/core.bs"));
+    }
+
+    #[test]
+    fn the_core_document_has_the_embedded_text_and_no_diagnostics() {
+        let document = core_document(CORE_DOCUMENT_URI).unwrap();
+        assert_eq!(document.text(), backseat_library::core_text());
+        assert_eq!(document.id().as_str(), CORE_DOCUMENT_URI);
+        assert!(document.diagnostics().is_empty());
+        assert!(core_document("backseat-core:/other.bs").is_none());
     }
 
     #[test]
