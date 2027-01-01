@@ -15,6 +15,7 @@ use backseat_base::Span;
 use backseat_interpreter::{
     CancellationFlag, EvaluationError, EvaluationErrorKind, ExecutionPolicy, FrameInfo, Host,
     HostError, InternalError, Refusal, Stopped, TokenSequenceHandle, Value, evaluate,
+    evaluate_counted,
 };
 use backseat_ir::{
     BasicBlock, BlockId, Constant, FuncId, Function, Intrinsic, LocalId, Operand, SpliceLiteral,
@@ -852,6 +853,33 @@ fn an_evaluation_may_use_exactly_its_step_budget() {
             vec![ENTRY]
         ))
     );
+}
+
+#[test]
+fn a_counted_evaluation_returns_the_steps_it_executed_also_when_it_fails() {
+    // Decision 0034, §6: the runs of one use share a budget, so the caller needs the steps of
+    // each run. 50 links need 102 steps; with 101, all 101 are spent.
+    let (host, unit) = chain(50);
+    assert_eq!(
+        evaluate_counted(&host, Rc::new(unit), &policy(1000, 1024)),
+        (Ok(Value::I32(42)), 102)
+    );
+    let (host, unit) = chain(50);
+    assert_eq!(
+        evaluate_counted(&host, Rc::new(unit), &policy(101, 1024)),
+        (
+            Err(failed(
+                EvaluationErrorKind::StepBudgetExhausted { budget: 101 },
+                vec![ENTRY]
+            )),
+            101
+        )
+    );
+    // A call-depth limit of zero fails before the first step.
+    let host = TestHost::default();
+    let (result, steps) = evaluate_counted(&host, Rc::new(returns("unit", 1)), &policy(1000, 0));
+    assert!(result.is_err());
+    assert_eq!(steps, 0);
 }
 
 #[test]

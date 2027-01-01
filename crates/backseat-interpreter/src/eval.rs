@@ -49,9 +49,10 @@ pub fn evaluate(
 }
 
 /// Evaluates `entry` like [`evaluate`] and also returns the number of steps
-/// that the evaluation executed, also when it failed: the budget of the
-/// runs that share one step budget (decision 0034, §6) is what remains of
-/// it after each run.
+/// that the evaluation executed, also when it failed.
+///
+/// The budget of runs that share one step budget (decision 0034, §6) is
+/// what remains of it after each run.
 pub fn evaluate_counted(
     host: &dyn Host,
     entry: Rc<Function>,
@@ -181,12 +182,17 @@ impl Evaluator<'_> {
     /// Executes steps until the entry frame returns or a step fails.
     fn run(&mut self) -> Result<Value, Stopped> {
         loop {
-            match self.check_policy().and_then(|()| self.step()) {
+            let stepped = self.check_policy().and_then(|()| self.step());
+            if stepped.is_ok() {
+                // The entry's return is a step too: a counted evaluation
+                // reports every step that it executed.
+                self.steps = self.steps.saturating_add(1);
+            }
+            match stepped {
                 Ok(None) => {}
                 Ok(Some(value)) => return Ok(value),
                 Err(failure) => return Err(self.error(failure)),
             }
-            self.steps = self.steps.saturating_add(1);
         }
     }
 
