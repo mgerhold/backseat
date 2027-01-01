@@ -488,6 +488,60 @@ fn fmt_reports_left_out_files_and_missing_project_files() {
     );
 }
 
+/// A project whose module `main` uses the operator `<>`, which it imports from `digits`, in a
+/// body and in a literal, after the prelude directive and unsorted imports.
+const OPERATORS: &[(&str, &str)] = &[
+    ("ops/project.bs", "project ops;\n"),
+    (
+        "ops/src/digits.bs",
+        "export precedence Joining;\n\nexport infix operator <> (Joining, left) = join;\n\n\
+         export function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {\n    \
+         lhs\n}\n",
+    ),
+    (
+        "ops/src/main.bs",
+        "prelude=false;\nimport digits::operator  <>;\nimport core::I32;\nimport \
+         core::TokenSequence;\nimport digits::join;\nfunction zero() ~> I32 { 0 }\nfunction main() ~> \
+         I32 { 1<>2<>3 }\nfunction code() ~> TokenSequence { `{ function f() ~> I32 { 1<>2 } }` }\n",
+    ),
+];
+
+/// `ops/src/main.bs` formatted with the project's operator sets.
+const OPERATORS_MAIN: &str = "prelude = false;\n\nimport core::I32;\nimport core::TokenSequence;\n\
+                              import digits::join;\nimport digits::operator <>;\n\nfunction \
+                              zero() ~> I32 {\n    0\n}\n\nfunction main() ~> I32 {\n    1 <> 2 <> 3\n}\n\nfunction code() ~> \
+                              TokenSequence {\n    `{\n        function f() ~> I32 {\n            \
+                              1 <> 2\n        }\n    }`\n}\n";
+
+#[test]
+fn fmt_of_a_project_uses_the_operator_sets_of_its_modules() {
+    let workspace = Workspace::with_files(OPERATORS);
+    assert_silent_success(&workspace.backseat(&["fmt", "ops"]));
+    assert_eq!(workspace.read("ops/src/main.bs"), OPERATORS_MAIN);
+    // Idempotent.
+    assert_silent_success(&workspace.backseat(&["fmt", "--check", "ops"]));
+}
+
+#[test]
+fn fmt_of_a_module_file_alone_keeps_bodies_with_imported_operators() {
+    let workspace = Workspace::with_files(OPERATORS);
+    // A module named directly is a single file: the import from `digits` fails there, which
+    // the formatter does not report (only lexical and syntax diagnostics), and the bodies that
+    // use `<>` are kept as written; the preamble and the other declarations are formatted.
+    assert_silent_success(&workspace.backseat(&["fmt", "ops/src/main.bs"]));
+    let formatted = "prelude = false;\n\nimport core::I32;\nimport core::TokenSequence;\nimport \
+                     digits::join;\nimport digits::operator <>;\n\nfunction zero() ~> I32 {\n    \
+                     0\n}\nfunction main() ~> I32 { 1<>2<>3 }\nfunction code() ~> TokenSequence {\n    `{ function f() ~> \
+                     I32 { 1<>2 } }`\n}\n";
+    assert_eq!(workspace.read("ops/src/main.bs"), formatted);
+    // Idempotent.
+    assert_silent_success(&workspace.backseat(&["fmt", "--check", "ops/src/main.bs"]));
+    // The project formats the rest.
+    assert_silent_success(&workspace.backseat(&["fmt", "ops"]));
+    assert_eq!(workspace.read("ops/src/main.bs"), OPERATORS_MAIN);
+    assert_silent_success(&workspace.backseat(&["fmt", "--check", "ops/src/main.bs"]));
+}
+
 /// Copies the multi-file fixture `tests/modules/<name>` (decision 0025, §16) into the workspace
 /// as `<name>`, so that its diagnostics show the stable display names `<name>/src/…`.
 fn copy_fixture(workspace: &Workspace, name: &str) {

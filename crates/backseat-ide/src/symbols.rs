@@ -3,7 +3,8 @@
 
 use backseat_base::{FileId, Span, TextRange};
 use backseat_syntax::cst::{
-    AstNode as _, Class, ExternDecl, Function, Member, SyntaxNode, SyntaxToken,
+    AstNode as _, Class, ExternDecl, Function, Member, OperatorDecl, PrecedenceDecl, SyntaxNode,
+    SyntaxToken,
 };
 use backseat_syntax::{Parse, SyntaxKind};
 
@@ -20,7 +21,15 @@ pub enum SymbolKind {
     Class,
     /// A field of a class (decision 0020, §14).
     Field,
+    /// An operator declaration, named by its fixity and symbol (`infix <>`,
+    /// `prefix -`), or a precedence group, named by its name with the
+    /// detail "precedence group" (decision 0032, §18).
+    Operator,
 }
+
+/// The detail of the symbol of a precedence group (decision 0032, §18): LSP
+/// has no symbol kind for groups.
+const PRECEDENCE_GROUP_DETAIL: &str = "precedence group";
 
 /// A named declaration of a document, for an outline or symbol navigation.
 ///
@@ -37,6 +46,8 @@ pub struct DocumentSymbol {
     full_span: Span,
     /// The range of the name, within `full_span`.
     name_span: Span,
+    /// A short description shown next to the name, if any.
+    detail: Option<&'static str>,
     /// The symbols of the members of a class, in member order; empty for
     /// every other symbol.
     children: Vec<Self>,
@@ -71,6 +82,14 @@ impl DocumentSymbol {
         self.name_span
     }
 
+    /// A short description that an editor shows next to the name: "precedence
+    /// group" for a precedence group (decision 0032, §18), `None` for every
+    /// other symbol.
+    #[must_use]
+    pub const fn detail(&self) -> Option<&'static str> {
+        self.detail
+    }
+
     /// The nested symbols: for a class, its fields and static functions in
     /// member order; empty for functions, extern declarations and fields.
     /// Their spans lie within [`DocumentSymbol::full_span`].
@@ -81,10 +100,12 @@ impl DocumentSymbol {
 }
 
 /// Collects the symbols of the CST of `parse`: one per function, extern
-/// declaration and class with a name, in source order, with the fields and
-/// static functions of each class as its children. Declarations without a
-/// name are skipped; parameters, compile-time blocks, initializations and
-/// anonymous classes are not symbols.
+/// declaration and class with a name, operator declaration with a valid
+/// fixity and symbol, and precedence group with a name, in source order,
+/// with the fields and static functions of each class as its children.
+/// Declarations without a name are skipped; parameters, compile-time blocks,
+/// initializations, anonymous classes, the prelude directive, imports and
+/// attributes are not symbols.
 pub(crate) fn document_symbols(parse: &Parse) -> Vec<DocumentSymbol> {
     let file = parse.file();
     parse
@@ -108,6 +129,26 @@ fn declaration_symbol(file: FileId, node: &SyntaxNode) -> Option<DocumentSymbol>
             &extern_decl.name()?,
             node,
         ));
+    }
+    if let Some(operator) = OperatorDecl::cast(node.clone()) {
+        // A postfix declaration (not supported yet, `E0023`) and an invalid symbol (`E0076`)
+        // declare nothing.
+        operator.fixity()?;
+        let word = operator.fixity_word()?;
+        let symbol = operator.symbol()?;
+        let text = symbol.valid()?;
+        return Some(spanned_symbol(
+            file,
+            SymbolKind::Operator,
+            format!("{} {text}", word.text()),
+            symbol.syntax().text_range(),
+            node,
+        ));
+    }
+    if let Some(group) = PrecedenceDecl::cast(node.clone()) {
+        let mut symbol = symbol(file, SymbolKind::Operator, &group.name()?, node);
+        symbol.detail = Some(PRECEDENCE_GROUP_DETAIL);
+        return Some(symbol);
     }
     let class = Class::cast(node.clone())?;
     let mut symbol = symbol(file, SymbolKind::Class, &class.name()?, node);
@@ -134,6 +175,18 @@ fn member_symbol(file: FileId, member: &Member) -> Option<DocumentSymbol> {
 /// A symbol of `kind` without children, named by the token `name`, for the
 /// declaration `node`.
 fn symbol(file: FileId, kind: SymbolKind, name: &SyntaxToken, node: &SyntaxNode) -> DocumentSymbol {
+    spanned_symbol(file, kind, name.text().to_owned(), name.text_range(), node)
+}
+
+/// A symbol of `kind` without children and without a detail, named `name`,
+/// which is written at `name_range`, for the declaration `node`.
+fn spanned_symbol(
+    file: FileId,
+    kind: SymbolKind,
+    name: String,
+    name_range: TextRange,
+    node: &SyntaxNode,
+) -> DocumentSymbol {
     // The attributes, and the malformed ones in error nodes, are left out
     // (decision 0036, §17).
     let start = node
@@ -151,10 +204,11 @@ fn symbol(file: FileId, kind: SymbolKind, name: &SyntaxToken, node: &SyntaxNode)
         );
     let range = TextRange::new(start, node.text_range().end().max(start));
     DocumentSymbol {
-        name: name.text().to_owned(),
+        name,
         kind,
         full_span: Span::new(file, range),
-        name_span: Span::new(file, name.text_range()),
+        name_span: Span::new(file, name_range),
+        detail: None,
         children: Vec::new(),
     }
 }

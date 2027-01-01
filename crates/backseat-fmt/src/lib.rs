@@ -4,7 +4,25 @@
 //! `project.bs` (decision 0025, §18).
 //!
 //! The formatter works on the lossless CST of `backseat-syntax`, runs no semantic analysis and
-//! builds without LLVM. It has no configuration.
+//! builds without LLVM and without the interpreter. It has no configuration.
+//!
+//! # Operator sets
+//!
+//! The bodies of a module are parsed with its **operator set** (decision 0033, §11, "The
+//! formatter"), which the caller passes to [`format()`]. The sets are built from the modules'
+//! texts without executing code, by the operator-set builder of `backseat-library`:
+//!
+//! - [`project_operator_sets`] for the modules of a project, which the caller discovers and reads
+//!   (decision 0025, §2): each module's own operator and precedence declarations, its operator
+//!   imports and `core`'s prelude unless it opts out with `prelude = false;`;
+//! - [`single_file_operator_set`] for a single file (decision 0025, Q4), also a module formatted
+//!   on its own (`backseat fmt src/main.bs`): the prelude, its own operators and its imports from
+//!   `core`. An operator import from another module makes its symbol known but unresolved, so a
+//!   body that uses it stops silently and is kept as written.
+//!
+//! The builder's diagnostics are not reported: the formatter reports only lexical and syntax
+//! diagnostics (decision 0008, §7). The contents of a token-sequence literal are parsed with the
+//! set of the module in which the literal is written (decision 0032, §17, "Literal contents").
 //!
 //! # Rules in short
 //!
@@ -58,8 +76,11 @@
 //!   one unit where an expression, a type or a name may stand; a splice is written
 //!   `$(expression)` and never split. A marked path `#add_i32`, `#shapes::Point` (decision
 //!   0035, §8) is one unit where a name or a type name refers to something and as the path of
-//!   an attribute (`[[#derive::add_fields]]`), written without spaces; in any other position, such as a declared name, the contents fail to parse and are
-//!   kept as written. Other contents are kept as written, apart from LF line
+//!   an attribute (`[[#derive::add_fields]]`), written without spaces; in any other position,
+//!   such as a declared name, the contents fail to parse and are kept as written. The contents
+//!   are parsed with the operator set of the enclosing text; contents with a diagnostic, or in
+//!   which the expression parser stops silently, are kept as written. Other contents are kept as
+//!   written, apart from LF line
 //!   endings and trailing whitespace. A literal is measured up to its first line break in the
 //!   width check. The contents are parsed, never executed; at most 16 nested literals are
 //!   formatted.
@@ -72,7 +93,11 @@
 //!   blank line after the last import, before the first declaration or comment that follows
 //!   it. The imports are **sorted by path** in the module-path order of decision 0025, §13
 //!   (segment by segment, each by Unicode scalar values, a prefix first; all segments count,
-//!   the declaration's name included); equal paths keep their order. Comments move with the
+//!   the declaration's name included); equal paths keep their order. An operator import
+//!   `import digits::operator <>;` (decision 0033, §10, §15) is written with one space between
+//!   `operator` and the symbol and none elsewhere, and sorts with the others by its path text: the
+//!   module path, then `operator <>` as the last segment, compared by Unicode scalar values
+//!   (`import digits::join;` before `import digits::operator <>;`). Comments move with the
 //!   imports: the comments before an import, after the previous import and its trailing
 //!   comments, move with it without blank lines; trailing comments stay on their import's
 //!   line; comments inside an import are continuation positions. The comments before the
@@ -112,9 +137,11 @@
 //!   written next to each other. Parentheses `(a + b)` have no space inside and are never
 //!   inserted or removed. Positions inside an operator application and inside parentheses are
 //!   continuation positions for comments. The bodies are parsed with the operator environment
-//!   that [`format()`] is given; a body with an operator that is not in it (`E0024`),
+//!   that [`format()`] is given (see [Operator sets](#operator-sets)); a body with an operator
+//!   that is not in it (`E0024`, an operator that is not active),
 //!   operators that need parentheses (`E0079`) or a silent stop at an operator of an error
-//!   group (decision 0032, §7) is erroneous and kept as written.
+//!   group (decision 0032, §7) or at a known but unresolved operator (decision 0033, §11) is
+//!   erroneous and kept as written.
 //! - Long operator chains (decision 0032, §17): the **outermost chain** of an expression (the
 //!   operator applications at its top, below a `comptime` and through prefix operators, not
 //!   inside parentheses, arguments, literals or blocks) is **broken** when a comment at its
@@ -131,10 +158,11 @@
 //!   the parentheses, before `,` and `;` or around `::`:
 //!   `export infix operator <> (Joining, left) = digits::join;`,
 //!   `precedence Joining above Additive, below Multiplicative;`. They are declarations for
-//!   blank lines. The prelude directive `prelude = false;` and operator imports
-//!   `import digits::operator <>;` (decision 0033, §8, §10) are kept as written until their
-//!   layout is decided (#499); the directive is followed by exactly one blank line, and the
-//!   imports of a file with an operator import are not sorted.
+//!   blank lines.
+//! - The preamble (decision 0033, §15): the prelude directive on the first line of the file's
+//!   items, after a file header comment, written `prelude = false;` with one space on each side
+//!   of `=`, then exactly one blank line, then the sorted imports. A trailing comment stays on
+//!   the directive's line.
 //! - Lines are at most 100 columns wide (in Unicode scalar values, trailing comments not
 //!   counted) where calls and operator chains can be split: calls are split from the outermost inwards, one argument
 //!   per line with a trailing comma and the `)` on its own line. The `,`, `(` or `;` that
@@ -205,8 +233,9 @@ mod literal;
 mod plan;
 mod writer;
 
-use backseat_base::{FileId, TextRange};
+use backseat_base::{FileId, ModulePath, TextRange};
 use backseat_diagnostics::Diagnostics;
+use backseat_library::{Mode, ModuleSource};
 pub use backseat_syntax::{OperatorEnvironment, TextTooLargeError};
 
 use backseat_syntax::SyntaxNode;
@@ -258,9 +287,10 @@ impl Formatted {
 /// Formats `text`, the source text of `file` (decision 0008): a module or a single file, whose
 /// bodies are parsed with the operators of `environment` (decision 0032, §17).
 ///
-/// The environment is the operator set of the module; until operator sets are supplied
-/// (decision 0031, §20, tasks 3 and 10), callers pass the empty environment,
-/// [`OperatorEnvironment::new`]. The formatter never executes code.
+/// The environment is the operator set of the module (decision 0033, §11): one of
+/// [`project_operator_sets`] for a module of a project, [`single_file_operator_set`] for a single
+/// file. It also parses the contents of the token-sequence literals of the text (decision 0032,
+/// §17, "Literal contents"). The formatter never executes code.
 ///
 /// `file` is only used for the spans of the returned diagnostics.
 ///
@@ -281,6 +311,79 @@ pub fn format(
         parse.diagnostics(),
         environment,
     ))
+}
+
+/// Builds the operator set of every module of a project from the modules' texts, without
+/// executing code (decision 0033, §11, "The formatter").
+///
+/// `modules` are the project's modules, each with its path, its file and its text, as the caller
+/// discovered and read them (decision 0025, §2). Returns the environment of each module, in the
+/// order given, for [`format()`].
+///
+/// The sets come from each module's own operator and precedence declarations, its operator
+/// imports and the prelude, `core`'s exported operators, unless the module opts out with
+/// `prelude = false;`. The builder's diagnostics (such as `E0066`, an operator import that names
+/// nothing) are not returned: the formatter reports only lexical and syntax diagnostics
+/// (decision 0008, §7). A use of an operator whose import fails is a silent stop of the
+/// expression parser, so its body is kept as written.
+///
+/// # Errors
+///
+/// Returns [`TextTooLargeError`] if a text is too large to be parsed (more than `u32::MAX`
+/// bytes).
+pub fn project_operator_sets(
+    modules: &[(ModulePath, FileId, &str)],
+) -> Result<Vec<OperatorEnvironment>, TextTooLargeError> {
+    operator_sets(modules, Mode::Project)
+}
+
+/// Builds the operator set of the single file `file` with the text `text`, without executing
+/// code (decision 0033, §11, "The formatter"; decision 0025, Q4).
+///
+/// The set holds the prelude, the file's own operators and its operator imports from `core`.
+/// An operator import from any other module
+/// makes its symbol known but unresolved, so a body that uses it is kept as written; this is how
+/// `backseat fmt src/main.bs` formats a module of a project on its own.
+///
+/// # Errors
+///
+/// Returns [`TextTooLargeError`] if `text` is too large to be parsed (more than `u32::MAX`
+/// bytes).
+pub fn single_file_operator_set(
+    file: FileId,
+    text: &str,
+) -> Result<OperatorEnvironment, TextTooLargeError> {
+    let mut environments = operator_sets(&[(ModulePath::empty(), file, text)], Mode::SingleFile)?;
+    Ok(environments.pop().unwrap_or_default())
+}
+
+/// The operator sets of `modules`, a program given in `mode`, with `core` mounted in a file after
+/// theirs.
+fn operator_sets(
+    modules: &[(ModulePath, FileId, &str)],
+    mode: Mode,
+) -> Result<Vec<OperatorEnvironment>, TextTooLargeError> {
+    let structures = modules
+        .iter()
+        .map(|(_, file, text)| backseat_syntax::parse_structure(*file, text))
+        .collect::<Result<Vec<_>, _>>()?;
+    let sources = modules
+        .iter()
+        .zip(&structures)
+        .map(|((path, file, text), structure)| {
+            ModuleSource::new(path.clone(), *file, text, structure.source_file())
+        })
+        .collect();
+    // `core`'s file only labels the builder's diagnostics, which are dropped; it differs from
+    // the modules' files.
+    let core = modules
+        .iter()
+        .map(|(_, file, _)| *file)
+        .max()
+        .and_then(FileId::next)
+        .unwrap_or(FileId::FIRST);
+    let (environments, _) = backseat_library::build_with_core(sources, mode, core)?.into_parts();
+    Ok(environments)
 }
 
 /// Formats `text`, the source text of the project file `file` (`project.bs`, decision 0025).
@@ -353,7 +456,36 @@ pub(crate) fn write_items(writer: &mut Writer<'_, '_>, plan: &FilePlan) {
     let input = writer.input();
     let mut previous = Previous::Start;
     let mut rest = plan.items.as_slice();
-    if let Some(section) = imports::section(input, &plan.items) {
+    if let Some((directive, after)) = split_directive(rest) {
+        // The prelude directive on the first line of the items, after the comments before it
+        // (decision 0033, §15), with the comments on its line.
+        let comments: Vec<GapItem> = rest.iter().map_while(comment).collect();
+        let y_newlines = input.newlines_before(*directive.elements.start());
+        write_gap(writer, &comments, y_newlines, Previous::Start, false);
+        function::write_declaration(writer, directive);
+        previous = Previous::Declaration;
+        rest = after;
+        let trailing = rest
+            .iter()
+            .take_while(|item| {
+                matches!(item, Item::Comment(index) if input.newlines_before(*index) == Some(0))
+            })
+            .count();
+        if let Some(section) = rest
+            .get(trailing..)
+            .and_then(|after_trailing| imports::section(input, after_trailing))
+        {
+            // Exactly one blank line between the directive and the sorted imports.
+            let (line, after_line) = rest.split_at(trailing);
+            let line: Vec<GapItem> = line.iter().filter_map(comment).collect();
+            writer.gap(&line, None, false, &Gap::free_without_blank_lines());
+            writer.line_break(0, true);
+            rest = after_line.get(section.end()..).unwrap_or_default();
+            let sort = plan.sort_imports && !matches!(rest.first(), Some(Item::Verbatim(_)));
+            imports::write_section(writer, section, sort);
+            previous = Previous::Import;
+        }
+    } else if let Some(section) = imports::section(input, rest) {
         rest = plan.items.get(section.end()..).unwrap_or_default();
         // A verbatim region directly after the section continues the line of the last import
         // in the input (with stray tokens such as `/`), so that import stays last.
@@ -398,6 +530,30 @@ pub(crate) fn write_items(writer: &mut Writer<'_, '_>, plan: &FilePlan) {
             previous == Previous::Start,
             &Gap::free(0, 0),
         );
+    }
+}
+
+/// The prelude directive of `items` if it is their first declaration with only comments before
+/// it, and the items after it.
+fn split_directive(items: &[Item]) -> Option<(&plan::Declaration, &[Item])> {
+    let position = items
+        .iter()
+        .position(|item| !matches!(item, Item::Comment(_)))?;
+    match items.get(position)? {
+        Item::Declaration(declaration)
+            if declaration.node.kind() == backseat_syntax::SyntaxKind::PreludeDirective =>
+        {
+            Some((declaration, items.get(position + 1..).unwrap_or_default()))
+        }
+        Item::Declaration(_) | Item::Comment(_) | Item::Verbatim(_) => None,
+    }
+}
+
+/// The gap item of `item` if it is a comment.
+const fn comment(item: &Item) -> Option<GapItem> {
+    match item {
+        Item::Comment(index) => Some(GapItem::Comment(*index)),
+        Item::Declaration(_) | Item::Verbatim(_) => None,
     }
 }
 

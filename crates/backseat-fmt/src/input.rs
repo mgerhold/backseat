@@ -13,9 +13,8 @@ use std::ops::RangeInclusive;
 use backseat_base::{FileId, TextRange, TextSize};
 use backseat_syntax::{OperatorEnvironment, SyntaxElement, SyntaxKind, SyntaxNode};
 
-/// The empty operator environment, for text that is parsed without operators: the contents of a
-/// token-sequence literal until they are parsed with the module's operator set (decision 0032,
-/// §17; task 10 of decision 0031, §20).
+/// The empty operator environment, for text that is parsed without operators: a project file,
+/// `project.bs`, which has no bodies.
 pub(crate) static NO_OPERATORS: OperatorEnvironment = OperatorEnvironment::new();
 
 /// A non-trivia token, a comment or a token-sequence literal of the input.

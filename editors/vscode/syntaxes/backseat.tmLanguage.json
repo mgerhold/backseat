@@ -4,17 +4,24 @@
   "patterns": [
     { "include": "#comments" },
     { "include": "#token-sequence" },
+    { "include": "#attribute" },
+    { "include": "#operator-declaration" },
+    { "include": "#precedence-declaration" },
+    { "include": "#prelude-directive" },
+    { "include": "#import-declaration" },
     { "include": "#function-declaration" },
     { "include": "#class-declaration" },
     { "include": "#project-declaration" },
     { "include": "#keywords" },
+    { "include": "#boolean" },
     { "include": "#unit" },
     { "include": "#self" },
     { "include": "#builtin-types" },
     { "include": "#builtin-functions" },
     { "include": "#integer-literal" },
     { "include": "#arrow" },
-    { "include": "#path" }
+    { "include": "#path" },
+    { "include": "#run" }
   ],
   "repository": {
     "comments": {
@@ -35,7 +42,7 @@
       "patterns": [{ "include": "#block-comment" }]
     },
     "token-sequence": {
-      "comment": "The contents are Backseat tokens and are highlighted with the rules of the language itself, so nested token sequences nest. Like the lexer, `}` followed by a backtick always closes the sequence. Splices are only recognized here, among the contents of a literal.",
+      "comment": "The contents are Backseat tokens and are highlighted with the rules of the language itself, so nested token sequences nest. Like the lexer, `}` followed by a backtick always closes the sequence. Splices and bound names are only recognized here, among the contents of a literal.",
       "begin": "`\\{",
       "end": "\\}`",
       "beginCaptures": {
@@ -47,6 +54,7 @@
       "contentName": "meta.embedded.token-sequence.backseat",
       "patterns": [
         { "include": "#splice" },
+        { "include": "#bound-name" },
         { "include": "$self" }
       ]
     },
@@ -75,6 +83,11 @@
         { "include": "$self" }
       ]
     },
+    "bound-name": {
+      "comment": "A marked path `#name` or `#shapes::Point` among the contents of a token sequence, which binds the name where the literal is written (decision 0035, §8): one bound-name token. Outside a literal, `#` gets no scope.",
+      "name": "entity.other.bound-name.backseat",
+      "match": "#[_\\p{XID_Start}]\\p{XID_Continue}*(?:::[_\\p{XID_Start}]\\p{XID_Continue}*)*"
+    },
     "function-declaration": {
       "comment": "The name after `function`, also in extern declarations.",
       "match": "(?<!\\p{XID_Continue})(function)\\s+([_\\p{XID_Start}]\\p{XID_Continue}*)",
@@ -97,6 +110,124 @@
       "captures": {
         "1": { "name": "keyword.other.project.backseat" }
       }
+    },
+    "attribute": {
+      "comment": "An attribute `[[path]]` before a declaration or member (decision 0036, §17): a line that starts with `[` after its indentation starts one, since `[` has no other use. The two `[` may have whitespace and comments between them, also a line comment, and so may the two `]`.",
+      "name": "meta.attribute.backseat",
+      "begin": "^\\s*(\\[)",
+      "end": "\\]",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.attribute.backseat" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.attribute.backseat" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#attribute-inner" }
+      ]
+    },
+    "attribute-inner": {
+      "comment": "The inner brackets of an attribute with its path, each segment of which is scoped as the attribute's name.",
+      "begin": "\\[",
+      "end": "\\]",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.attribute.backseat" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.attribute.backseat" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#path" },
+        {
+          "name": "entity.name.function.attribute.backseat",
+          "match": "[_\\p{XID_Start}]\\p{XID_Continue}*"
+        }
+      ]
+    },
+    "operator-declaration": {
+      "comment": "An operator declaration `export infix operator <> (Joining, left) = join;` (decision 0032, §4, §18): `infix`, `prefix`, `postfix` and `operator` are keywords only in this shape at the start of a top-level line, optionally after `export`; elsewhere they are ordinary names. The declaration ends at its `;` or before the next line that starts without indentation.",
+      "begin": "^(?:(export)\\s+)?(infix|prefix|postfix)\\s+(operator)(?!\\p{XID_Continue})",
+      "end": ";|(?=^\\S)",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.export.backseat" },
+        "2": { "name": "keyword.other.backseat" },
+        "3": { "name": "keyword.other.backseat" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#operator-declaration-parentheses" },
+        { "include": "#arrow" },
+        { "include": "#path" },
+        { "include": "#run" }
+      ]
+    },
+    "operator-declaration-parentheses": {
+      "comment": "The parentheses of an operator declaration: the group, a name or a path whose last segment is scoped as a type name, and `left` or `right` as keywords after the comma.",
+      "begin": "\\(",
+      "end": "\\)|(?=;)",
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "match": "(,)\\s*(left|right)(?!\\p{XID_Continue})",
+          "captures": {
+            "2": { "name": "keyword.other.backseat" }
+          }
+        },
+        { "include": "#group-name" },
+        { "include": "#path" }
+      ]
+    },
+    "precedence-declaration": {
+      "comment": "A precedence-group declaration `export precedence Joining above Additive below Multiplicative;` (decision 0032, §4, §18): `precedence` is a keyword only at the start of a top-level line, optionally after `export`, and directly followed by the group's name, which is scoped as a type name. `above` and `below` are keywords where a group list follows them; the groups are type names.",
+      "begin": "^(?:(export)\\s+)?(precedence)\\s+([_\\p{XID_Start}]\\p{XID_Continue}*)",
+      "end": ";|(?=^\\S)",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.export.backseat" },
+        "2": { "name": "keyword.other.backseat" },
+        "3": { "name": "entity.name.type.precedence.backseat" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "match": "(?<!\\p{XID_Continue})(above|below)(?=\\s+[_\\p{XID_Start}])",
+          "name": "keyword.other.backseat"
+        },
+        { "include": "#group-name" },
+        { "include": "#path" }
+      ]
+    },
+    "group-name": {
+      "comment": "A precedence group named in a declaration: the last segment of a name or path, scoped as a type name; the module segments before `::` get no scope.",
+      "match": "(?<!\\p{XID_Continue})[_\\p{XID_Start}]\\p{XID_Continue}*(?!\\p{XID_Continue}|\\s*::)",
+      "name": "entity.name.type.precedence.backseat"
+    },
+    "prelude-directive": {
+      "comment": "The prelude directive `prelude = false;` (decision 0033, §8, §15): `prelude` is a keyword only at the start of a line and directly followed by the run `=`; elsewhere it is an ordinary name.",
+      "match": "^(prelude)(?!\\p{XID_Continue})(?=\\s*=(?![+\\-*/%<>=&|^~:]))",
+      "captures": {
+        "1": { "name": "keyword.other.backseat" }
+      }
+    },
+    "import-declaration": {
+      "comment": "An import (decision 0025, §6): in an operator import `import digits::operator <>;` (decision 0033, §10, §15), `operator` is a keyword only between `::` and a run; `import a::operator;` and `import a::operator::b;` name a declaration or module `operator`.",
+      "begin": "^\\s*(import)(?!\\p{XID_Continue})",
+      "end": ";|(?=^\\S)",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.import.backseat" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "match": "(?<=::)(operator)(?=\\s*(?!//|/\\*|~>|::)[+\\-*/%<>=&|^~:])",
+          "captures": {
+            "1": { "name": "keyword.other.backseat" }
+          }
+        },
+        { "include": "#path" },
+        { "include": "#run" }
+      ]
     },
     "keywords": {
       "patterns": [
@@ -128,6 +259,11 @@
         }
       ]
     },
+    "boolean": {
+      "comment": "`true` and `false` are reserved keywords (decision 0033, §8, §15).",
+      "name": "constant.language.boolean.backseat",
+      "match": "(?<!\\p{XID_Continue})(?:true|false)(?!\\p{XID_Continue})"
+    },
     "unit": {
       "name": "constant.language.unit.backseat",
       "match": "(?<!\\p{XID_Continue})unit(?!\\p{XID_Continue})"
@@ -158,6 +294,11 @@
       "comment": "The path operator `::`, as in `Point::seen()`.",
       "name": "keyword.operator.path.backseat",
       "match": "::"
+    },
+    "run": {
+      "comment": "A maximal run of the characters `+ - * / % < > = & | ^ ~ :`, one operator token (decision 0032, §1, §18). Like the lexer, a run ends where `//`, `/*`, `~>` or `::` would begin, so `~~>` is `~` followed by the arrow `~>`, and `+//x` is `+` followed by a comment.",
+      "name": "keyword.operator.backseat",
+      "match": "(?:(?!//|/\\*|~>|::)[+\\-*/%<>=&|^~:])+"
     }
   }
 }

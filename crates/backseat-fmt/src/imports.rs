@@ -17,6 +17,8 @@
 //! An import section with a verbatim region is written in source order by
 //! [`crate::write_items`], which keeps the verbatim regions where they are.
 
+use std::borrow::Cow;
+
 use backseat_base::compare_paths;
 use backseat_syntax::SyntaxKind;
 
@@ -35,7 +37,7 @@ struct Group<'p, 'a> {
     /// The comments on the line of the import after its `;`.
     trailing: Vec<GapItem>,
     /// The segments of the import's path, the sort key.
-    path: Vec<&'a str>,
+    path: Vec<Cow<'a, str>>,
 }
 
 /// The import section of a level without verbatim regions.
@@ -162,13 +164,33 @@ fn lead_start(input: &Input<'_>, comments: &[usize], first: usize) -> usize {
     start
 }
 
-/// The segments of the path of `import`: the texts of its names.
-fn path<'a>(input: &Input<'a>, import: &Declaration) -> Vec<&'a str> {
-    import
+/// The segments of the path of `import`: the texts of its names. The last segment of an operator
+/// import is `operator <>`, the word and the symbol separated by one space, as written by the
+/// formatter (decision 0033, §15), so that `import digits::join;` sorts before
+/// `import digits::operator <>;`.
+fn path<'a>(input: &Input<'a>, import: &Declaration) -> Vec<Cow<'a, str>> {
+    let mut segments: Vec<Cow<'a, str>> = Vec::new();
+    let mut symbol: Option<String> = None;
+    for element in import
         .elements
         .clone()
         .filter_map(|index| input.element(index))
-        .filter(|element| element.kind == SyntaxKind::Ident)
-        .map(|element| element.text)
-        .collect()
+        .filter(|element| !element.is_comment())
+    {
+        if let Some(symbol) = &mut symbol {
+            if element.kind == SyntaxKind::Punct {
+                symbol.push_str(element.text);
+            }
+        } else if element.kind == SyntaxKind::Ident {
+            segments.push(Cow::Borrowed(element.text));
+        } else if element.kind == SyntaxKind::Punct && crate::grammar::is_operator_import(import) {
+            symbol = Some(String::from(element.text));
+        }
+    }
+    if let Some(symbol) = symbol
+        && let Some(word) = segments.pop()
+    {
+        segments.push(Cow::Owned(format!("{word} {symbol}")));
+    }
+    segments
 }

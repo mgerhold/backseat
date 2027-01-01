@@ -7,7 +7,11 @@ use std::fmt;
 
 use backseat_base::{AddFileError, FileId, SourceFile, SourceMap};
 use backseat_diagnostics::Diagnostics;
-use backseat_syntax::{Parse, ProjectParse, TextTooLargeError, parse, parse_project_file};
+use backseat_fmt::single_file_operator_set;
+use backseat_syntax::{
+    OperatorEnvironment, Parse, ProjectParse, TextTooLargeError, parse_project_file,
+    parse_with_environment,
+};
 
 use crate::format::{Formatting, format_document};
 use crate::symbols::{DocumentSymbol, document_symbols};
@@ -103,10 +107,30 @@ pub enum DocumentKind {
 /// The CST and the syntax diagnostics of a document, by its kind.
 #[derive(Clone, Debug)]
 enum Syntax {
-    /// The parse of a source file.
-    SourceFile(Parse),
+    /// The parse of a source file, with the operator set of its bodies.
+    SourceFile(Parse, Operators),
     /// The parse of a project file.
     ProjectFile(ProjectParse),
+}
+
+/// The operator set with which a source file is parsed and formatted (decision 0033, §11).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Operators {
+    /// The set of the file on its own, single-file mode: the prelude, its own operators and its
+    /// imports from `core`.
+    Own(OperatorEnvironment),
+    /// The set of its module, which the workspace built from the stage-1 parses of its
+    /// project.
+    Project(OperatorEnvironment),
+}
+
+impl Operators {
+    /// The environment.
+    const fn environment(&self) -> &OperatorEnvironment {
+        match self {
+            Self::Own(environment) | Self::Project(environment) => environment,
+        }
+    }
 }
 
 /// One version of an open document: its text and the result of its syntax
@@ -132,12 +156,14 @@ pub struct Document {
 
 impl Document {
     /// Creates the document `id` of `kind` with `text` at `version` and
-    /// parses it.
-    fn new(
+    /// parses it, a source file with the operator set `project` of its module
+    /// in a project, or without one with its own set (single-file mode).
+    pub(crate) fn new(
         id: DocumentId,
         kind: DocumentKind,
         text: &str,
         version: DocumentVersion,
+        project: Option<OperatorEnvironment>,
     ) -> Result<Self, DocumentError> {
         let mut sources = SourceMap::new();
         // The source map keeps its own copy of the text.
@@ -148,7 +174,16 @@ impl Document {
                 source,
             })?;
         let syntax = match kind {
-            DocumentKind::SourceFile => parse(file, text).map(Syntax::SourceFile),
+            DocumentKind::SourceFile => {
+                let operators = project.map_or_else(
+                    || single_file_operator_set(file, text).map(Operators::Own),
+                    |environment| Ok(Operators::Project(environment)),
+                );
+                operators.and_then(|operators| {
+                    parse_with_environment(file, text, operators.environment())
+                        .map(|parse| Syntax::SourceFile(parse, operators))
+                })
+            }
             DocumentKind::ProjectFile => {
                 parse_project_file(file, text, None).map(Syntax::ProjectFile)
             }
@@ -177,7 +212,7 @@ impl Document {
     #[must_use]
     pub const fn kind(&self) -> DocumentKind {
         match self.syntax {
-            Syntax::SourceFile(_) => DocumentKind::SourceFile,
+            Syntax::SourceFile(..) => DocumentKind::SourceFile,
             Syntax::ProjectFile(_) => DocumentKind::ProjectFile,
         }
     }
@@ -211,33 +246,56 @@ impl Document {
         self.file
     }
 
+    /// The operator set with which the bodies of a source file are parsed and
+    /// formatted (decision 0033, §11): its module's set in a project, or its
+    /// own set, with the prelude, its own operators and its imports from
+    /// `core`; `None` for a project file.
+    #[must_use]
+    pub const fn operators(&self) -> Option<&OperatorEnvironment> {
+        match &self.syntax {
+            Syntax::SourceFile(_, operators) => Some(operators.environment()),
+            Syntax::ProjectFile(_) => None,
+        }
+    }
+
+    /// The operators of a source file, with where they come from.
+    pub(crate) const fn operator_source(&self) -> Option<&Operators> {
+        match &self.syntax {
+            Syntax::SourceFile(_, operators) => Some(operators),
+            Syntax::ProjectFile(_) => None,
+        }
+    }
+
     /// The syntax diagnostics of all parsing stages (lexical, structural and
     /// expression diagnostics), ordered by the start of their primary
-    /// labels; see [`Parse::diagnostics`]. For a project file, they are
+    /// labels; see [`Parse::diagnostics`]. The bodies are parsed with
+    /// [`Document::operators`]. For a project file, they are
     /// those of [`backseat_syntax::parse_project_file`], as `backseat check`
     /// reports them.
     #[must_use]
     pub const fn diagnostics(&self) -> &Diagnostics {
         match &self.syntax {
-            Syntax::SourceFile(parse) => parse.diagnostics(),
+            Syntax::SourceFile(parse, _) => parse.diagnostics(),
             Syntax::ProjectFile(parse) => parse.diagnostics(),
         }
     }
 
-    /// The document symbols: one per function, extern declaration and class
-    /// with a name, in source order, with the fields and static functions of
-    /// each class as its children; none for a project file. See the
+    /// The document symbols: one per function, extern declaration, class,
+    /// operator declaration and precedence group with a name, in source
+    /// order, with the fields and static functions of each class as its
+    /// children; none for a project file. See the
     /// [crate documentation](crate#document-symbols) for their spans.
     #[must_use]
     pub fn symbols(&self) -> Vec<DocumentSymbol> {
         match &self.syntax {
-            Syntax::SourceFile(parse) => document_symbols(parse),
+            Syntax::SourceFile(parse, _) => document_symbols(parse),
             Syntax::ProjectFile(_) => Vec::new(),
         }
     }
 
-    /// Formats the text with `backseat-fmt`, exactly as `backseat fmt`
-    /// formats a file (decision 0008), and returns the whole new text, or
+    /// Formats the text with `backseat-fmt` and [`Document::operators`],
+    /// exactly as `backseat fmt` formats the file in its project, or on its
+    /// own outside one (decision 0008; decision 0033, §15), and returns the whole new text, or
     /// [`Formatting::Unchanged`] if the text is already formatted. Parts
     /// with syntax errors stay verbatim. See the
     /// [crate documentation](crate#formatting).
@@ -303,10 +361,47 @@ impl DocumentStore {
         match self.documents.entry(id) {
             Entry::Occupied(entry) => Err(DocumentError::AlreadyOpen(entry.key().clone())),
             Entry::Vacant(entry) => {
-                let document = Document::new(entry.key().clone(), kind, text, version)?;
+                let document = Document::new(entry.key().clone(), kind, text, version, None)?;
                 Ok(entry.insert(document))
             }
         }
+    }
+
+    /// Parses the open source file `id` again with the operator set
+    /// `project` of its module, or with its own set if `None`, unless it was
+    /// parsed with that set. Returns whether it was parsed again; a project
+    /// file is never.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DocumentError::NotOpen`] if `id` is not open; the errors of
+    /// parsing cannot occur for a text that the store holds.
+    pub(crate) fn set_operators(
+        &mut self,
+        id: &DocumentId,
+        project: Option<OperatorEnvironment>,
+    ) -> Result<bool, DocumentError> {
+        let document = self
+            .documents
+            .get_mut(id)
+            .ok_or_else(|| DocumentError::NotOpen(id.clone()))?;
+        let same = match (document.operator_source(), &project) {
+            (None, _) | (Some(Operators::Own(_)), None) => true,
+            (Some(Operators::Project(current)), Some(new)) => current == new,
+            _ => false,
+        };
+        if same {
+            return Ok(false);
+        }
+        let text = document.text().to_owned();
+        *document = Document::new(
+            id.clone(),
+            document.kind(),
+            &text,
+            document.version,
+            project,
+        )?;
+        Ok(true)
     }
 
     /// Replaces the full text of the open document `id` with `text` at
@@ -336,7 +431,11 @@ impl DocumentStore {
                 new: version,
             });
         }
-        *document = Document::new(id.clone(), document.kind(), text, version)?;
+        let project = match document.operator_source() {
+            Some(Operators::Project(environment)) => Some(environment.clone()),
+            _ => None,
+        };
+        *document = Document::new(id.clone(), document.kind(), text, version, project)?;
         Ok(document)
     }
 
