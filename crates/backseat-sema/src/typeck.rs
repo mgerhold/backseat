@@ -765,7 +765,7 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
                     continue;
                 }
                 if let Some(intrinsic) = intrinsic_callee(db, *callee) {
-                    check_intrinsic_arguments(db, intrinsic, args, diagnostics);
+                    check_intrinsic_arguments(db, id, intrinsic, args, diagnostics);
                     continue;
                 }
                 diagnostics.extend(check_callable(db, *callee));
@@ -1118,7 +1118,7 @@ pub(crate) fn param_type_exprs(db: &Database, function: Callable) -> Vec<TypeExp
         .collect()
 }
 
-/// Reports the problems of the argument list `args` of a call of
+/// Reports the problems of the argument list `args` of the call `call` of
 /// `intrinsic` (decision 0015-capability-gate, §2, decision
 /// 0016-token-sequences-and-inject, §3): a wrong number of arguments
 /// (`E0010`), or else each argument whose type is not the type of its
@@ -1129,6 +1129,7 @@ pub(crate) fn param_type_exprs(db: &Database, function: Callable) -> Vec<TypeExp
 /// argument with the error type.
 fn check_intrinsic_arguments(
     db: &Database,
+    call: ExprId,
     intrinsic: Intrinsic,
     args: &ArgumentList,
     diagnostics: &mut Vec<Diagnostic>,
@@ -1149,10 +1150,45 @@ fn check_intrinsic_arguments(
     }
     let params = params.iter().map(|&param| intrinsic_type(param));
     for (_, expected, diagnostic) in mismatched_arguments(db, args, params) {
-        diagnostics.push(diagnostic.with_note(format!(
-            "the parameter of `{intrinsic}` has type {}",
-            describe(db, &expected)
+        diagnostics.push(diagnostic.with_note(intrinsic_parameter_note(
+            db,
+            call,
+            intrinsic,
+            &describe(db, &expected),
         )));
+    }
+}
+
+/// The note of `E0012` (mismatched types) on an argument of the call
+/// `call` of `intrinsic` whose parameter has the type `expected`, as
+/// described: ``the parameter of `read_env` has type `I32` ``. A call
+/// written in the literal of one of `core`'s transformers names the
+/// operator of the use instead of the intrinsic, which the user can neither
+/// see nor call (decision 0034, §11): ``the operands of `+` have type
+/// `I32` ``, ``the operand of `-` has type `I32` ``.
+pub(crate) fn intrinsic_parameter_note(
+    db: &Database,
+    call: ExprId,
+    intrinsic: Intrinsic,
+    expected: &str,
+) -> String {
+    let ast = db.program_now();
+    let operator_use = ast
+        .provenance(call)
+        .and_then(Provenance::expansion)
+        .filter(|&(_, _, transformer)| {
+            db.core_module().is_some() && ast.module_of(transformer) == db.core_module()
+        })
+        .and_then(|(use_, _, _)| match ast.expr(use_) {
+            Some(Expr::Operator {
+                symbol, operands, ..
+            }) => Some((symbol.text(), operands.len())),
+            _ => None,
+        });
+    match operator_use {
+        Some((symbol, 1)) => format!("the operand of `{symbol}` has type {expected}"),
+        Some((symbol, _)) => format!("the operands of `{symbol}` have type {expected}"),
+        None => format!("the parameter of `{intrinsic}` has type {expected}"),
     }
 }
 

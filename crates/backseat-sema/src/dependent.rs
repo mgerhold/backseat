@@ -638,9 +638,11 @@ fn argument_mismatch(
         &format!("expected {expected}"),
     );
     if let Some(intrinsic) = intrinsic_callee(db, *callee) {
-        return Some(diagnostic.with_note(format!(
-            "the parameter of `{intrinsic}` has type {expected}"
-        )));
+        return Some(
+            diagnostic.with_note(crate::typeck::intrinsic_parameter_note(
+                db, call, intrinsic, expected,
+            )),
+        );
     }
     let function = db.type_of_now(*callee).and_then(|ty| ty.called());
     Some(

@@ -637,6 +637,35 @@ function broken(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
         })
         .collect();
     assert_eq!(codes, [Some("E0034")], "{}", analyzed.rendered());
+    // Its labels move to the use as written, like every label in `core`'s literal (decision
+    // 0034, §11): the primary label on the use, "expanded from this use" on the operator and
+    // "operator declared here" in `core`; nothing points into `core`'s literal.
+    let [diagnostic] = diagnostics else {
+        panic!("expected one diagnostic:\n{}", analyzed.rendered());
+    };
+    let label = diagnostic.primary_label().unwrap();
+    assert_eq!(analyzed.sources.resolve(label.span()).unwrap(), "1 <+> 2");
+    assert_eq!(
+        label.message(),
+        Some("in the expansion of this use of `<+>`")
+    );
+    let secondary: Vec<(&str, &str)> = diagnostic
+        .secondary_labels()
+        .iter()
+        .map(|label| {
+            (
+                analyzed.sources.resolve(label.span()).unwrap(),
+                label.message(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        secondary,
+        [
+            ("<+>", "expanded from this use of `<+>`"),
+            ("<+>", "operator declared here"),
+        ]
+    );
     insta::assert_snapshot!(analyzed.rendered());
 }
 
@@ -693,4 +722,28 @@ fn the_written_operand_of_a_prefix_minus_gets_the_help_for_the_smallest_value() 
     assert_eq!(help("2147483648"), Vec::<String>::new());
     assert_eq!(help("1 - 2147483648"), Vec::<String>::new());
     assert_eq!(help("-(2147483648)"), Vec::<String>::new());
+}
+
+#[test]
+fn a_wrong_operand_of_cores_arithmetic_names_the_operator_not_the_intrinsic() {
+    // Decision 0034, §11: the note of `E0012` (mismatched types) on an argument of an intrinsic
+    // that `core`'s literal calls names the operator of the use, since the user can neither see
+    // nor call the intrinsic; a call of an intrinsic written in the program keeps its name.
+    let notes = |body: &str| {
+        let analyzed = Analyzed::new(&format!("function main() ~> I32 {{\n    {body}\n}}\n"), "");
+        let diagnostics = analyzed.db.diagnostics().unwrap();
+        let [diagnostic] = diagnostics else {
+            panic!("expected one diagnostic:\n{}", analyzed.rendered());
+        };
+        assert_eq!(
+            diagnostic.message(),
+            "mismatched types: expected `I32`, found `Unit`",
+            "{body}"
+        );
+        diagnostic.notes().to_vec()
+    };
+    assert_eq!(notes("unit + 1"), ["the operands of `+` have type `I32`"]);
+    assert_eq!(notes("2 * unit"), ["the operands of `*` have type `I32`"]);
+    assert_eq!(notes("1 - unit"), ["the operands of `-` have type `I32`"]);
+    assert_eq!(notes("-unit"), ["the operand of `-` has type `I32`"]);
 }
