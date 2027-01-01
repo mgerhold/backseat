@@ -1,0 +1,7 @@
+class Outer {
+    class Inner;
+}
+
+function main() ~> I32 {
+    0
+}

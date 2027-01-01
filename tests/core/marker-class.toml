@@ -1,0 +1,8 @@
+# `class Marker;` is `class Marker {}` (decision 0033 §3): the module's hook runs when it is
+# complete and injects the static function `tag` into it.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 7

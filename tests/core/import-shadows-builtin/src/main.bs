@@ -1,0 +1,6 @@
+import numbers::I32;
+
+function main() ~> core::I32 {
+    comptime same_type(I32, core::I32);
+    I32::seven()
+}

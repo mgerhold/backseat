@@ -1,6 +1,6 @@
 [package]
 name = "backseat-library"
-description = "The library side of the Backseat toolchain: the operator-set builder over the stage-1 parses of a program's modules, without LLVM"
+description = "The library side of the Backseat toolchain: the embedded sources of `core` and the operator-set builder over the stage-1 parses of a program's modules, without LLVM"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +14,7 @@ backseat-diagnostics = { path = "../backseat-diagnostics" }
 backseat-syntax = { path = "../backseat-syntax" }
 
 [dev-dependencies]
+backseat-fmt = { path = "../backseat-fmt" }
 insta.workspace = true
 
 [lints]

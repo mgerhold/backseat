@@ -28,8 +28,10 @@ location: src/census.bs:3:17 `count`
 
 at src/census.bs:3:28: type name `I32`
 symbol: built-in type
-signature: I32
+signature: export class I32
 name: I32
+module: `core`
+location: <core>/core.bs:7:14 `I32`
 
 at src/census.bs:4:13: path name `Point`
 symbol: class
@@ -65,8 +67,10 @@ location: src/derive.bs:1:25 `T`
 
 at src/derive.bs:2:5: name `inject`
 symbol: intrinsic
-signature: function inject(tokens: TokenSequence) ~> Unit
+signature: export function inject(tokens: TokenSequence) ~> Unit
 name: inject
+module: `core`
+location: <core>/core.bs:30:17 `inject`
 
 at src/derive.bs:2:15: no name
 
@@ -107,8 +111,10 @@ location: src/derive.bs:1:17 `add_tag`
 
 at src/shapes.bs:6:5: name `on_class_complete`
 symbol: intrinsic
-signature: function on_class_complete(handler) ~> Unit
+signature: export function on_class_complete
 name: on_class_complete
+module: `core`
+location: <core>/core.bs:58:17 `on_class_complete`
 
 at src/shapes.bs:6:23: name `add_tag`
 symbol: function

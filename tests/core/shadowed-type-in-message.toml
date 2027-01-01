@@ -1,0 +1,12 @@
+# The printing rule of decision 0033 §9: where `I32` does not name the built-in type, messages
+# write it as `core::I32`.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0012"
+message = "mismatched types: expected `core::I32`, found `TokenSequence`"
+line = 10
+column = 20

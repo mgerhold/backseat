@@ -1,0 +1,14 @@
+[[intrinsic::I32]]
+class Number;
+
+[[intrinsic::add_i32]]
+function add(lhs: I32, rhs: I32) ~> I32;
+
+class Holder {
+    [[intrinsic::x]]
+    x: I32;
+}
+
+function main() ~> I32 {
+    0
+}

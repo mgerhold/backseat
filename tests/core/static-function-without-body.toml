@@ -1,0 +1,12 @@
+# Only a top-level function may end in `;` (decision 0033 §3): in a class body, a static function
+# without a body stays `E0021` (an unexpected token).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected `{`, found `;`"
+line = 2
+column = 29

@@ -1,6 +1,6 @@
 //! Attributes in the constructed program (decision 0036-attributes): the
-//! handlers that class attributes name, and the interim diagnostics of the
-//! intrinsic attributes.
+//! handlers that class attributes name, and the intrinsic attributes
+//! outside `core`.
 //!
 //! # Handlers
 //!
@@ -18,21 +18,17 @@
 //! name of an unresolved import, adds nothing. The handler's signature is
 //! checked after construction ([`crate::hooks::signature_diagnostics`]).
 //!
-//! # Interim diagnostics
+//! # Intrinsic attributes
 //!
-//! Until `core` exists (task 4), an `intrinsic::` attribute in any position
-//! that the parser accepts is `E0023` (not supported yet), ``intrinsic
-//! attributes are not supported yet`` (decision 0036, §18; decision 0033,
-//! §3), labeled on the attribute, from its first `[` to its last `]`, once
-//! per attribute. An attribute with arguments has only the `E0023` of its
-//! arguments, which the parser reports, and the other attributes of a
-//! function, an extern declaration, a field or a static function have the
-//! `E0023` of their position, which the parser reports as well.
+//! An `intrinsic::` attribute outside `core`, in every position that the
+//! parser accepts, is `E0080` (an intrinsic declaration outside `core`),
+//! labeled on its path, also with arguments (decision
+//! 0033-core-library-and-prelude, §3; decision 0036, §14); those of `core`
+//! are checked against the intrinsic table (see `crate::library`).
 
 use backseat_ast::{Ast, AttributeId, ClassId, FunctionId, MemberId, NodeId};
 use backseat_base::{ModulePath, Span};
 use backseat_diagnostics::Diagnostic;
-use backseat_syntax::not_supported_yet;
 
 use crate::database::{Database, Definition};
 use crate::hygiene::Target;
@@ -41,9 +37,6 @@ use crate::module::AllModules as _;
 use crate::qualified::{self, Qualified};
 use crate::resolve::{UNRESOLVED_NAME, with_primary};
 use crate::scope::{module_candidate, program_functions};
-
-/// The message of the interim `E0023` of an intrinsic attribute.
-const INTRINSIC: &str = "intrinsic attributes are not supported yet";
 
 /// Code of the diagnostic for a construct that is not supported yet.
 const NOT_SUPPORTED: &str = "E0023";
@@ -291,24 +284,25 @@ pub(crate) fn unit_name(db: &Database, attribute: AttributeId, class: ClassId) -
     ast.attribute_unit_name(attribute, class, lines)
 }
 
-/// The interim diagnostics of the attributes of the constructed program, in
-/// the order of the declarations.
-pub(crate) fn interim_diagnostics(db: &Database) -> Vec<Diagnostic> {
+/// The diagnostics of the intrinsic attributes of the constructed program
+/// outside `core`, `E0080` (an intrinsic declaration outside `core`), in the
+/// order of the declarations.
+pub(crate) fn intrinsic_diagnostics(db: &Database) -> Vec<Diagnostic> {
     let ast = db.program_now();
     let mut diagnostics = Vec::new();
     for (class, _) in ast.all_classes() {
-        class_attributes(ast, class, &mut diagnostics);
+        class_attributes(db, class, &mut diagnostics);
     }
     for &class in db.body_scopes().anonymous_classes() {
-        class_attributes(ast, class, &mut diagnostics);
+        class_attributes(db, class, &mut diagnostics);
     }
     for function in program_functions(ast) {
         if let Some(function) = ast.function(function) {
-            report(ast, function.attributes(), &mut diagnostics);
+            report(db, function.attributes(), &mut diagnostics);
         }
     }
     for (_, function) in ast.all_extern_functions() {
-        report(ast, function.attributes(), &mut diagnostics);
+        report(db, function.attributes(), &mut diagnostics);
     }
     diagnostics
 }
@@ -317,11 +311,12 @@ pub(crate) fn interim_diagnostics(db: &Database) -> Vec<Diagnostic> {
 /// fields; its static functions are among the
 /// [program's functions](program_functions) for a declared class, and are
 /// reported here for an anonymous class.
-fn class_attributes(ast: &Ast, class: ClassId, diagnostics: &mut Vec<Diagnostic>) {
+fn class_attributes(db: &Database, class: ClassId, diagnostics: &mut Vec<Diagnostic>) {
+    let ast = db.program_now();
     let Some(node) = ast.class(class) else {
         return;
     };
-    report(ast, node.attributes(), diagnostics);
+    report(db, node.attributes(), diagnostics);
     for &member in node.members() {
         let attributes = match member {
             MemberId::Field(field) => ast.field(field).map(backseat_ast::Field::attributes),
@@ -330,27 +325,19 @@ fn class_attributes(ast: &Ast, class: ClassId, diagnostics: &mut Vec<Diagnostic>
                 .map(backseat_ast::Function::attributes),
             MemberId::Function(_) | MemberId::ComptimeBlock(_) => None,
         };
-        report(ast, attributes.unwrap_or_default(), diagnostics);
+        report(db, attributes.unwrap_or_default(), diagnostics);
     }
 }
 
 /// Reports each intrinsic attribute among `attributes`, the attributes of
-/// one declaration or member, that has no arguments.
-fn report(ast: &Ast, attributes: &[AttributeId], diagnostics: &mut Vec<Diagnostic>) {
+/// one declaration or member, outside `core` (`E0080`); those of `core` are
+/// checked against the intrinsic table (decision
+/// 0033-core-library-and-prelude, §3; see `crate::library`).
+fn report(db: &Database, attributes: &[AttributeId], diagnostics: &mut Vec<Diagnostic>) {
+    let ast = db.program_now();
     for &id in attributes {
-        let Some(attribute) = ast.attribute(id) else {
-            continue;
-        };
-        if attribute.arguments().is_some() || !attribute.is_intrinsic() {
-            continue;
-        }
-        let span = ast.provenance(id).and_then(|provenance| {
-            provenance
-                .span()
-                .or_else(|| provenance.injection().map(|(_, call)| call))
-        });
-        if let Some(span) = span {
-            diagnostics.push(not_supported_yet(INTRINSIC, span));
+        if ast.attribute(id).is_some_and(backseat_ast::Attribute::is_intrinsic) {
+            diagnostics.extend(crate::library::outside_core(db, id));
         }
     }
 }

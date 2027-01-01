@@ -1,0 +1,8 @@
+# A declaration of the file shadows the prelude's name (decision 0033 §9): `I32` is the class of
+# the file, and the built-in type is still reachable as `core::I32`.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 0

@@ -143,6 +143,8 @@ pub struct Hover {
     signature: String,
     /// The provenance line.
     line: Vec<Piece>,
+    /// The documentation comments of the declaration, as Markdown.
+    documentation: Option<String>,
     /// The lines of the member list, without their `- `.
     members: Vec<String>,
 }
@@ -162,7 +164,8 @@ impl Hover {
 
     /// The hover text in Markdown: the signature in a fenced code block of the language
     /// `backseat`, the provenance line, whose links target the URIs that `uri` gives for their
-    /// files with the fragment `#Lline,column`, and on a class the list of its members.
+    /// files with the fragment `#Lline,column`, the documentation comments of the declaration
+    /// after a blank line, and on a class the list of its members.
     #[must_use]
     pub fn markdown(&self, uri: &dyn Fn(&FileName) -> String) -> String {
         let line: String = self
@@ -174,6 +177,11 @@ impl Hover {
             })
             .collect();
         let mut text = format!("```backseat\n{}\n```\n{line}\n", self.signature);
+        if let Some(documentation) = &self.documentation {
+            text.push('\n');
+            text.push_str(documentation);
+            text.push('\n');
+        }
         if !self.members.is_empty() {
             text.push('\n');
             for member in &self.members {
@@ -254,6 +262,7 @@ pub(crate) fn hover(
         range,
         signature,
         line: separated(line),
+        documentation: database.symbol_documentation(&symbol)?,
         members,
     }))
 }
@@ -304,7 +313,8 @@ fn kind_words(database: &Database, symbol: &Symbol) -> Result<Option<String>, Ca
 /// The provenance of `symbol` on the hover line (decision 0028 §8): ``in module `shapes` `` and
 /// a link to the declaration (the link alone in a single file); ``injected by `unit` ``, the
 /// handler of a hook in parentheses, and a link to the `inject` call; for a module a link to
-/// its file; "built in" for a built-in name.
+/// its file; for a built-in name ``in module `core` `` and a link to its declaration in the
+/// virtual document of `core` (decision 0033-core-library-and-prelude, §13).
 fn provenance(
     database: &Database,
     files: &Files<'_>,
@@ -313,7 +323,12 @@ fn provenance(
     let mut pieces = Vec::new();
     match symbol {
         Symbol::BuiltinType(_) | Symbol::Intrinsic(_) => {
-            pieces.push(Piece::Text("built in".to_owned()));
+            if let Some(module) = database.symbol_module(symbol)? {
+                pieces.push(Piece::Text(format!("in module `{module}`")));
+            }
+            if let Some(span) = database.symbol_location(symbol)? {
+                pieces.extend(files.link(span).map(Piece::Link));
+            }
         }
         Symbol::Module(path) => match database.module_file(path) {
             Some(file) => pieces.extend(files.file_link(file).map(Piece::Link)),

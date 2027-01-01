@@ -394,14 +394,18 @@ fn unreadable_modules_and_directories_fail_the_load() {
     );
 }
 
-/// The names of the files in the source map of `loaded`, in order.
+/// The names of the program's files in the source map of `loaded`, in order. The embedded
+/// `core` library is the last file, after the program's (decision 0033-core-library-and-prelude,
+/// §13), and is left out.
 fn source_names(loaded: &LoadedProject) -> Vec<String> {
-    loaded
+    let mut names: Vec<String> = loaded
         .files()
         .sources()
         .iter()
         .map(|(_, file)| file.name().to_owned())
-        .collect()
+        .collect();
+    assert_eq!(names.pop().as_deref(), Some("<core>/core.bs"));
+    names
 }
 
 #[test]
@@ -448,6 +452,10 @@ fn the_source_map_holds_project_bs_first_then_the_modules_in_module_path_order()
         .map(|module| module.path().to_string())
         .collect();
     assert_eq!(paths, ["a", "a::x", "b", "main"]);
+    // The database mounts `core` with the file that the loader added.
+    let core = loaded.files().sources().iter().last().map(|(file, _)| file);
+    let database = backseat_sema::Database::from_project(loaded.input().clone());
+    assert_eq!(database.project().core_file(), core);
     assert_eq!(loaded.input().name(), Some("demo"));
     let declaration = loaded.input().declaration().unwrap();
     assert_eq!(declaration.file(), files.project_file());

@@ -17,7 +17,8 @@ use backseat_ast::{Ast, DeclId, Origin, Provenance};
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::{Constant, Operand, TerminatorKind};
 use backseat_sema::{
-    BlockFailure, BlockResult, Capability, CheckedBir, ExecutionPolicy, InterpretError, Value,
+    BlockFailure, BlockResult, Capability, CheckedBir, CheckedFunctionBir, ExecutionPolicy,
+    InterpretError, Value,
 };
 use common::Analyzed;
 
@@ -306,15 +307,16 @@ fn a_literal_in_an_injected_function_gets_a_handle_after_those_of_the_input() {
          comptime {\n    inject(`{ function make() ~> TokenSequence { `{ x }` } }`);\n}\n",
     );
     assert_eq!(analyzed.db.diagnostics().unwrap(), []);
-    let CheckedBir::Built(program) = analyzed.db.bir().unwrap() else {
-        panic!("the program should build");
+    assert!(matches!(analyzed.db.bir().unwrap(), CheckedBir::Built(_)));
+    // `tokens0` is the literal of the block; the injected literal is `tokens1`. `main` does not
+    // reach `make` at runtime, so its BIR is not part of the runtime program (decision
+    // 0033-core-library-and-prelude, §14).
+    let CheckedFunctionBir::Built(make) =
+        analyzed.db.function_bir(analyzed.function("make")).unwrap()
+    else {
+        panic!("`make` should have BIR");
     };
-    // `tokens0` is the literal of the block; the injected literal is `tokens1`.
-    assert!(
-        program.dump().contains("const tokens1"),
-        "{}",
-        program.dump()
-    );
+    assert!(make.dump().contains("const tokens1"), "{}", make.dump());
     let literal = analyzed
         .db
         .token_sequence(backseat_sema::TokenSequenceHandle::new(1))
@@ -371,7 +373,7 @@ fn a_syntax_error_in_injected_tokens_rolls_the_block_back() {
     let emit = analyzed.function("emit");
     assert!(matches!(
         analyzed.db.function_bir(emit).unwrap(),
-        backseat_sema::CheckedFunctionBir::Built(_)
+        CheckedFunctionBir::Built(_)
     ));
 }
 

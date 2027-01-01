@@ -1,0 +1,14 @@
+# `core` is a top-level module for the first-segment rule in a single file too (decision 0033 §2,
+# decision 0025 §7): next to a declaration named `core`, the path `core::I32` is `E0068` (an
+# ambiguous first segment). The declaration itself is no `E0004` (a declaration named like a
+# child module): the core library is no child of the file.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0068"
+message = "the name `core` is ambiguous"
+line = 6
+column = 24

@@ -56,6 +56,8 @@ let
       (src + "/Cargo.toml")
       (src + "/Cargo.lock")
       (src + "/crates")
+      # The embedded sources of the core library (`include_str!` in `backseat-library`).
+      (src + "/library")
       (src + "/about.toml")
       (src + "/about.hbs")
     ];

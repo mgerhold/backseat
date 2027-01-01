@@ -140,6 +140,49 @@ impl Function {
     }
 }
 
+impl Function {
+    /// Returns the dump of the function as the [program dump](Program::dump)
+    /// shows it with the ID `id`, `function fn1 derive::add_tag(…`, with
+    /// its type constants and memoized factories named as by
+    /// [`dump_with_names`](Self::dump_with_names). The driver uses it for
+    /// the functions that compile-time evaluation called, which the
+    /// runtime program does not hold.
+    #[must_use]
+    pub fn dump_with_id(
+        &self,
+        id: FuncId,
+        types: impl Fn(TypeHandle) -> Option<String>,
+        functions: impl Fn(FuncId) -> Option<String>,
+    ) -> String {
+        IdentifiedFunction {
+            id,
+            function: self,
+            names: Names {
+                types: &types,
+                functions: &functions,
+            },
+        }
+        .to_string()
+    }
+}
+
+/// Formats a function with its ID as [`Function::dump_with_id`] does.
+struct IdentifiedFunction<'a> {
+    /// The ID of the function.
+    id: FuncId,
+    /// The dumped function.
+    function: &'a Function,
+    /// The names of the types of its type constants and of the factories
+    /// of its memoized factories.
+    names: Names<'a>,
+}
+
+impl fmt::Display for IdentifiedFunction<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_function(f, Some(self.id), self.function, None, self.names)
+    }
+}
+
 /// Formats a function outside a program as its [dump](Function::dump).
 struct DumpedFunction<'a> {
     /// The dumped function.
@@ -216,8 +259,9 @@ fn write_program(
         types: &types,
         functions: &functions,
     };
-    for (id, entry) in program.entries() {
-        if id != FuncId::new(0) {
+    // The IDs may have gaps, so the first entry need not be `fn0`.
+    for (index, (id, entry)) in program.entries().enumerate() {
+        if index > 0 {
             writeln!(f)?;
         }
         let note = notes(id);

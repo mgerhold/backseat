@@ -14,6 +14,23 @@ use crate::line_index::LineIndex;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct FileId(u32);
 
+impl FileId {
+    /// The ID of the first file added to a source map.
+    pub const FIRST: Self = Self(0);
+
+    /// The ID of the file added to a source map directly after the file with this ID, or
+    /// `None` if there is none (`u32::MAX` files). The core library is added after the files
+    /// of a program (decision 0033-core-library-and-prelude, §2), so its ID is the `next` of
+    /// the program's last file.
+    #[must_use]
+    pub const fn next(self) -> Option<Self> {
+        match self.0.checked_add(1) {
+            Some(index) => Some(Self(index)),
+            None => None,
+        }
+    }
+}
+
 /// Formats the ID as `file #<n>`, e.g. `file #0` for the first file added to
 /// a source map.
 ///
@@ -194,6 +211,16 @@ pub enum AddFileError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_id_is_the_id_of_the_next_file_added() {
+        let mut sources = SourceMap::new();
+        let first = sources.add("a.bs", "").unwrap();
+        assert_eq!(first, FileId::FIRST);
+        let second = sources.add("b.bs", "").unwrap();
+        assert_eq!(first.next(), Some(second));
+        assert_eq!(FileId(u32::MAX).next(), None);
+    }
 
     #[test]
     fn two_files_receive_distinct_ids() {

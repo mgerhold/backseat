@@ -1,0 +1,38 @@
+---
+source: crates/backseat-ide/tests/navigation.rs
+expression: session.at_cursors()
+---
+## docs.bs:16:5
+hover on `answer`:
+```backseat
+function answer() ~> I32
+```
+[docs.bs:3:10](file:///ROOT/docs.bs#L3,10)
+
+The answer.
+Twice.
+definition: file:///ROOT/docs.bs:3:10 `answer`
+
+## docs.bs:17:5
+hover on `plain`:
+```backseat
+function plain() ~> I32
+```
+[docs.bs:6:10](file:///ROOT/docs.bs#L6,10)
+definition: file:///ROOT/docs.bs:6:10 `plain`
+
+## docs.bs:18:5
+hover on `separated`:
+```backseat
+function separated() ~> I32
+```
+[docs.bs:9:10](file:///ROOT/docs.bs#L9,10)
+definition: file:///ROOT/docs.bs:9:10 `separated`
+
+## docs.bs:19:5
+hover on `detached`:
+```backseat
+function detached() ~> I32
+```
+[docs.bs:13:10](file:///ROOT/docs.bs#L13,10)
+definition: file:///ROOT/docs.bs:13:10 `detached`

@@ -1110,11 +1110,13 @@ fn check_intrinsic_arguments(
     }
     let params = intrinsic.params();
     if args.len() != params.len() {
-        diagnostics.push(wrong_argument_count(
-            &format!("intrinsic `{intrinsic}`"),
-            params.len(),
-            args,
-        ));
+        let mut diagnostic =
+            wrong_argument_count(&format!("intrinsic `{intrinsic}`"), params.len(), args);
+        // Its declaration in `core` (decision 0033-core-library-and-prelude, §13).
+        if let Some(span) = crate::library::intrinsic_name_span(db, intrinsic) {
+            diagnostic = diagnostic.with_secondary_label(span, "intrinsic declared here");
+        }
+        diagnostics.push(diagnostic);
         return;
     }
     let params = params.iter().map(|&param| intrinsic_type(param));

@@ -116,12 +116,12 @@ file @ file #4 0..198
     field: field1 "y" @ 188..195
       type: type9 name "I32" @ 191..194
     field: field2 "tag" @ file #2 57..66 injected by shapes::Point::hook@6:5 at src/derive.bs:2:5
-      type: type10 name "I32" @ file #2 62..65
-    function: fn4 @ file #2 135..181 injected by shapes::Point::hook@7:5 at src/derive.bs:6:5
+      type: type38 name "I32" @ file #2 62..65
+    function: fn16 @ file #2 135..181 injected by shapes::Point::hook@7:5 at src/derive.bs:6:5
       name: "fields" @ file #2 144..150
-      params: params4 @ file #2 150..152
-      return type: type11 name "I32" @ file #2 156..159
-      body: block5 @ file #2 160..181
-        tail: expr19 int 3 @ file #2 162..179
+      params: params16 @ file #2 150..152
+      return type: type39 name "I32" @ file #2 156..159
+      body: block17 @ file #2 160..181
+        tail: expr31 int 3 @ file #2 162..179
     hook: shapes::Point::hook@6:5 derive::add_tag committed
     hook: shapes::Point::hook@7:5 derive::add_fields committed

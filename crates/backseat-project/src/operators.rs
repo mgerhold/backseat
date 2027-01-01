@@ -4,6 +4,14 @@
 //! from them; stage 3, the expression stage of each module with its set.
 //! The builder's diagnostics join the syntax diagnostics of the module
 //! whose file they label.
+//!
+//! The embedded `core` library takes part in the builder as the mounted
+//! module `core` (decision 0033, §2, §10, §11): its exported operators and
+//! groups form the prelude, and operator imports from `core` resolve
+//! against it, also in a single file. `core`'s own parse, checks and
+//! diagnostics are the database's (`backseat_sema::Project`), which mounts
+//! it again from the same embedded text; the builder's results for `core`
+//! are not returned.
 
 use backseat_base::{FileId, ModulePath};
 use backseat_diagnostics::{Diagnostic, Diagnostics};
@@ -14,9 +22,11 @@ use backseat_syntax::{OperatorEnvironment, Parse, TextTooLargeError};
 pub(crate) type Source<'text> = (ModulePath, FileId, &'text str);
 
 /// Parses the modules `sources` of a program given in `mode` through the
-/// three stages and returns, for each module in the order given, its parse
-/// and its diagnostics: those of the parse and those of the builder that
-/// label its file, ordered by position.
+/// three stages, with the embedded `core` library mounted as the file
+/// `core` (which the caller added to its source map after the program's
+/// files, `backseat_library::add_core`), and returns, for each module in
+/// the order given, its parse and its diagnostics: those of the parse and
+/// those of the builder that label its file, ordered by position.
 ///
 /// # Errors
 ///
@@ -25,19 +35,29 @@ pub(crate) type Source<'text> = (ModulePath, FileId, &'text str);
 pub(crate) fn parse_program(
     sources: &[Source<'_>],
     mode: Mode,
+    core: FileId,
 ) -> Result<Vec<(Parse, Diagnostics)>, TextTooLargeError> {
     let structures = sources
         .iter()
         .map(|(_, file, text)| backseat_syntax::parse_structure(*file, text))
         .collect::<Result<Vec<_>, _>>()?;
-    let modules = sources
+    let core_structure = backseat_syntax::parse_structure(core, backseat_library::core_text())?;
+    let mut modules: Vec<ModuleSource<'_>> = sources
         .iter()
         .zip(&structures)
         .map(|((path, file, text), structure)| {
             ModuleSource::new(path.clone(), *file, text, structure.source_file())
         })
         .collect();
-    let (environments, builder) = build(&Program::new(modules, mode)).into_parts();
+    let core_index = modules.len();
+    modules.push(ModuleSource::new(
+        ModulePath::new([backseat_library::CORE_MODULE]),
+        core,
+        backseat_library::core_text(),
+        core_structure.source_file(),
+    ));
+    let program = Program::new(modules, mode).with_core(core_index);
+    let (environments, builder) = build(&program).into_parts();
     let empty = OperatorEnvironment::new();
     Ok(structures
         .iter()
@@ -58,11 +78,14 @@ pub(crate) fn parse_program(
 }
 
 /// Parses the single source file `file` with the text `text` through the
-/// three stages (decision 0033, §11).
+/// three stages (decision 0033, §11), with the embedded `core` library
+/// mounted as the file `core`, which the caller added to its source map
+/// after `file` (`backseat_library::add_core`).
 ///
-/// Its operator set comes from its own declarations (and, once `core` is
-/// mounted, the prelude). Returns the parse and its diagnostics, the
-/// builder's included.
+/// Its operator set comes from its own declarations and the prelude, and
+/// its operator imports from `core` resolve against the mounted `core`
+/// (no `E0065`, an import in a single file). Returns the parse and its
+/// diagnostics, the builder's included.
 ///
 /// # Errors
 ///
@@ -71,8 +94,9 @@ pub(crate) fn parse_program(
 pub fn parse_single_file(
     file: FileId,
     text: &str,
+    core: FileId,
 ) -> Result<(Parse, Diagnostics), TextTooLargeError> {
-    let mut parsed = parse_program(&[(ModulePath::empty(), file, text)], Mode::SingleFile)?;
+    let mut parsed = parse_program(&[(ModulePath::empty(), file, text)], Mode::SingleFile, core)?;
     if let Some(parsed) = parsed.pop() {
         return Ok(parsed);
     }

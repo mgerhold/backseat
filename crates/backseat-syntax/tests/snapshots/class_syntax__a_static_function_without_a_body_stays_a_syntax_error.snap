@@ -1,0 +1,6 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: report(text)
+---
+[E0021] expected `{`, found `;` @ 2:24 ";"
+  label: expected `{`

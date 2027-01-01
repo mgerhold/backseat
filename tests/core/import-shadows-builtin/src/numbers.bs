@@ -1,0 +1,5 @@
+export class I32 {
+    function seven() ~> core::I32 {
+        7
+    }
+}

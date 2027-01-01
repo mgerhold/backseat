@@ -80,8 +80,9 @@ fn a_block_that_only_calls_functions_commits_and_the_program_builds() {
     let CheckedBir::Built(program) = analyzed.db.bir().unwrap() else {
         panic!("the program should be built");
     };
-    // The block is not a function of the program.
-    assert_eq!(program.functions().count(), 3);
+    // The block is not a function of the program, and `helper`, which only the block calls, is
+    // not lowered (decision 0033-core-library-and-prelude, §14): `main` and `answer` are.
+    assert_eq!(program.functions().count(), 2);
     // The unit discards the values of its statements and of its tail.
     insta::assert_snapshot!(outcome.unit().unwrap().dump());
 }

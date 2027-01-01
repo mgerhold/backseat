@@ -453,15 +453,20 @@ fn a_helper_called_by_a_class_level_block_injects_into_its_class() {
     analyzed.assert_builds();
     assert_eq!(analyzed.members("P"), ["comptime", "two", "t", "one"]);
     assert_eq!(analyzed.run(analyzed.function("main")), Value::I32(2));
-    // The injected static function is numbered in member order, before `one`.
+    // The injected static function is numbered in member order, before `one`; the runtime
+    // program holds what `main` reaches, with the IDs of the analysis (decision
+    // 0033-core-library-and-prelude, §14).
     let CheckedBir::Built(program) = analyzed.db.bir().unwrap() else {
         panic!("the program builds");
     };
-    let names: Vec<&str> = program
+    let names: Vec<(String, &str)> = program
         .functions()
-        .map(|(_, function)| function.name())
+        .map(|(id, function)| (id.to_string(), function.name()))
         .collect();
-    assert_eq!(names, ["emit", "P::two", "P::one", "main"]);
+    assert_eq!(
+        names,
+        [("fn1".to_owned(), "P::two"), ("fn3".to_owned(), "main")]
+    );
 }
 
 #[test]

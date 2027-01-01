@@ -424,17 +424,21 @@ fn hover_and_definition_answer_on_the_reference_program_and_into_hook_injected_m
         )
     );
 
-    // In `derive.bs`: `inject` is built in and has no definition; inside a token-sequence
-    // literal there is neither (decision 0028 §8, "Nothing inside literals").
+    // In `derive.bs`: `inject` is declared in `core`, so hover shows its declaration and doc
+    // comment and the definition is in the virtual document; inside a token-sequence literal
+    // there is neither (decision 0028 §8, "Nothing inside literals").
     session.open(&derive, 1);
     let hover = session.result("textDocument/hover", at(&derive, 1, 5));
     assert_eq!(
         hover["contents"]["value"],
-        "```backseat\nfunction inject(tokens: TokenSequence) ~> Unit\n```\nbuilt in\n"
+        "```backseat\nexport function inject(tokens: TokenSequence) ~> Unit\n```\n\
+         in module `core`, [<core>/core.bs:30:17](backseat-core:/core.bs#L30,17)\n\n\
+         Injects the declarations of `tokens` at the position of the running compile-time \
+         block or\nhook. Compile-time only.\n"
     );
     assert_eq!(
         session.result("textDocument/definition", at(&derive, 1, 5)),
-        Value::Null
+        json!({ "uri": "backseat-core:/core.bs", "range": range((29, 16), (29, 22)) })
     );
     for (line, character) in [(1, 15), (5, 24)] {
         assert_eq!(
@@ -751,6 +755,41 @@ fn build_and_run_finds_the_project_and_backseat_run_builds_and_runs_it() {
         );
         assert_eq!(String::from_utf8(output.stdout).unwrap(), "Hi\n");
     }
+    session.shutdown_and_exit();
+}
+
+#[test]
+fn the_core_document_is_served_by_request_and_never_analyzed() {
+    let mut session = Session::start(&[], &json!({}));
+    let core = "backseat-core:/core.bs";
+    let text = session.result("backseat/coreDocument", json!({ "uri": core }))["text"].clone();
+    assert_eq!(text, include_str!("../../../library/core/core.bs"));
+    assert_eq!(
+        session.result("backseat/coreDocument", json!({ "uri": "file:///core.bs" })),
+        Value::Null
+    );
+    assert!(
+        session
+            .request("backseat/coreDocument", json!({}))
+            .get("error")
+            .is_some()
+    );
+
+    // Opening, changing and closing the virtual document publishes nothing.
+    session.open_uri(core, text.as_str().unwrap(), 1);
+    assert!(session.quiet(), "no diagnostics for the virtual document");
+    session.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": core, "version": 2 },
+            "contentChanges": [{ "text": "garbage" }],
+        }),
+    );
+    session.notify(
+        "textDocument/didClose",
+        json!({ "textDocument": { "uri": core } }),
+    );
+    assert!(session.quiet(), "no diagnostics for the virtual document");
     session.shutdown_and_exit();
 }
 

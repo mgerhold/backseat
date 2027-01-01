@@ -1860,8 +1860,33 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             }
         }
         self.bump();
-        let complete = self.signature() && self.body();
+        let complete = self.signature() && (self.bodyless_end() || self.body());
         self.finish_declaration(complete);
+    }
+
+    /// Whether the next token is the `;` that ends a top-level function
+    /// without a body (decision 0033-core-library-and-prelude, §3): after its
+    /// name, its parameter list or its return type; if so, it is added to the
+    /// function. Semantic analysis reports every such function that is not an
+    /// intrinsic declaration of `core` (`E0081`); in a class, a static
+    /// function without a body stays a syntax error.
+    fn bodyless_end(&mut self) -> bool {
+        let at_end = self.at_bodyless_end();
+        if at_end {
+            self.bump();
+        }
+        at_end
+    }
+
+    /// Whether the next token is the `;` of a top-level function without a
+    /// body (see [`Parser::bodyless_end`]), which ends its signature early.
+    /// After an error in the header, a `;` is skipped as before, so that the
+    /// body after it is still the function's.
+    fn at_bodyless_end(&self) -> bool {
+        self.header == Header::Function
+            && self.level == Level::Top
+            && !self.header_reported
+            && self.peek_kind() == Some(SyntaxKind::Semicolon)
     }
 
     /// Parses an extern declaration (decision 0017, §3); the next token is
@@ -2035,6 +2060,13 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
                 self.finish_declaration(false);
                 return;
             }
+        }
+        // `class Name;` is `class Name {}` (decision
+        // 0033-core-library-and-prelude, §3).
+        if self.peek_kind() == Some(SyntaxKind::Semicolon) {
+            self.bump();
+            self.finish_node();
+            return;
         }
         match self.expect(Item::LBrace) {
             Expected::Found => self.class_body(),
@@ -2307,8 +2339,13 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
         if self.peek_kind() == Some(SyntaxKind::Ident) {
             self.bump();
         }
-        if self.peek_kind() == Some(SyntaxKind::LBrace) {
-            self.bump_braces();
+        match self.peek_kind() {
+            Some(SyntaxKind::LBrace) => {
+                self.bump_braces();
+            }
+            // `class Name;` (decision 0033-core-library-and-prelude, §3).
+            Some(SyntaxKind::Semicolon) => self.bump(),
+            _ => {}
         }
         self.finish_node();
     }
@@ -2509,6 +2546,9 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             Expected::Missing => {}
             Expected::Stop => return false,
         }
+        if self.at_bodyless_end() {
+            return true;
+        }
 
         match self.expect(Item::LParen) {
             Expected::Found => {
@@ -2534,6 +2574,9 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
                 Expected::Stop => return false,
             },
             Expected::Stop => return false,
+        }
+        if self.at_bodyless_end() {
+            return true;
         }
 
         match self.expect(Item::Arrow) {
@@ -3348,15 +3391,6 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             diagnostic = diagnostic.with_help(UNIT_TYPE_HELP);
         } else if item == Item::Semicolon && found == Some(SyntaxKind::LBrace) {
             diagnostic = diagnostic.with_help("extern functions are declared without a body");
-        } else if item == Item::LBrace
-            && found == Some(SyntaxKind::Semicolon)
-            && self.level == Level::Top
-        {
-            // In a class, an extern declaration is not supported yet, so
-            // the help applies only among the declarations of a file.
-            diagnostic = diagnostic.with_help(
-                "only extern functions are declared without a body: `unsafe extern function …;`",
-            );
         }
         self.diagnostics.push(diagnostic);
     }

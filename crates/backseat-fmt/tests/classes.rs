@@ -33,6 +33,20 @@ cases! {
     empty_class:
         "class P {}\nclass Q {\n\n}\n"
         => "class P { }\n\nclass Q { }\n";
+    /// `class Name;` stays on one line, with one blank line to other declarations (decision
+    /// 0033, §15). A nested class, whatever its form, is not supported yet and stays as written.
+    shorthand_class:
+        "export  class Marker ;class Point{x:I32;}\nclass  Q;"
+        => "export class Marker;\n\nclass Point {\n    x: I32;\n}\n\nclass Q;\n";
+    /// A function without a body is on one line, with or without a signature, its attributes
+    /// on their own lines above it (decision 0033, §15; decision 0036, §15).
+    function_without_body:
+        "[[intrinsic::read_env]] export function read_env( name:TokenSequence )~>I32 ;\nfunction  Memoize ;"
+        => "[[intrinsic::read_env]]\nexport function read_env(name: TokenSequence) ~> I32;\n\nfunction Memoize;\n";
+    /// A long function without a body is split like a header (decision 0017, §9).
+    long_function_without_body:
+        "function a_rather_long_function_name(first_parameter: TokenSequence, second_parameter: TokenSequence) ~> I32;"
+        => "function a_rather_long_function_name(\n    first_parameter: TokenSequence,\n    second_parameter: TokenSequence,\n) ~> I32;\n";
     /// A comment-only class has one comment per line.
     comment_only_class:
         "class P { /* a */ /* b */ }"

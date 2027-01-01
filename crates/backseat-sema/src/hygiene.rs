@@ -6,7 +6,7 @@
 //!   its literal is resolved ([`BodyScopes`](crate::scope::BodyScopes)), by
 //!   the rules of the same name or path written at the literal's position:
 //!   the names in scope there (`Self`, bindings and parameters), the
-//!   module's declarations and imports, the built-in scope and
+//!   module's declarations and imports, the prelude and
 //!   module-qualified paths (decision 0025-modules-imports-and-the-scheduler,
 //!   §7), whose `export` is checked at the literal's site (§5). The names
 //!   after the first are looked up among the static functions of a class.
@@ -26,7 +26,6 @@ use backseat_ast::{DeclId, ExprId, Ident, MarkedPath, NodeId, Referent};
 use backseat_base::{ModulePath, Span};
 use backseat_diagnostics::Diagnostic;
 
-use crate::builtins::{self, Builtin};
 use crate::database::{Database, Definition};
 use crate::imports::{
     RELATIVE, Step, definition, is_exported, missing_decl, no_module, not_exported, relative_path,
@@ -107,7 +106,10 @@ pub(crate) fn resolve(
     let at = NodeId::from(literal);
     let name = first.text();
     let tree = db.tree();
-    if segments.len() > 1 && !tree.is_single_file() {
+    // In a single file, only `core` is a module (decision
+    // 0033-core-library-and-prelude, §2).
+    if segments.len() > 1 && (!tree.is_single_file() || tree.has_child(&ModulePath::empty(), name))
+    {
         let found = candidate(name, at);
         let is_module = tree.has_child(&ModulePath::empty(), name);
         match (found, is_module) {
@@ -141,10 +143,7 @@ pub(crate) fn resolve(
         }
         None if db.is_unresolved_import(db.module_of_node(at), name) => Outcome::Unresolved,
         // A top-level module named alone cannot be bound (`E0086`).
-        None if segments.len() == 1
-            && !tree.is_single_file()
-            && tree.has_child(&ModulePath::empty(), name) =>
-        {
+        None if segments.len() == 1 && tree.has_child(&ModulePath::empty(), name) => {
             let module = ModulePath::new([name]);
             if let Some(target) = targets.first_mut() {
                 *target = Some(Target::Module(module.clone()));
@@ -195,7 +194,7 @@ fn qualified(
             }
             Step::Decl(decl) => {
                 let checked = Some(&at) == own_path.as_ref() || is_exported(db.ast(), decl);
-                let Some(definition) = definition(decl).filter(|_| checked) else {
+                let Some(definition) = definition(db.ast(), decl).filter(|_| checked) else {
                     return Outcome::Error(not_exported(db, &at, decl, text, span(name)));
                 };
                 if let Some(target) = targets.get_mut(index) {
@@ -425,30 +424,15 @@ pub(crate) fn referent(outcome: &Outcome) -> Option<Referent> {
         Definition::Function(function) => Some(Referent::Function(*function)),
         Definition::ExternFunction(function) => Some(Referent::ExternFunction(*function)),
         Definition::Class(class) => Some(Referent::Class(*class)),
-        Definition::BuiltinType(ty) => Some(Referent::Builtin(builtin_type_name(ty)?.to_owned())),
-        Definition::Intrinsic(intrinsic) => Some(Referent::Builtin(intrinsic.name().to_owned())),
+        // A built-in type or intrinsic is bound by the name of its
+        // declaration in `core` (decision 0033-core-library-and-prelude, §3).
+        definition @ (Definition::BuiltinType(_) | Definition::Intrinsic(_)) => Some(
+            Referent::Builtin(crate::library::entry_of(definition)?.name().to_owned()),
+        ),
         Definition::Param(_)
         | Definition::Binding(_)
         | Definition::AnonymousSelf(_)
         | Definition::Group(_) => None,
-    }
-}
-
-/// The name of the built-in type `ty` in the built-in scope.
-const fn builtin_type_name(ty: &Type) -> Option<&'static str> {
-    match ty {
-        Type::I32 => Some("I32"),
-        Type::Unit => Some("Unit"),
-        Type::TokenSequence => Some("TokenSequence"),
-        Type::Type => Some("Type"),
-        Type::Class(_)
-        | Type::Anonymous(_)
-        | Type::Function(_)
-        | Type::ExternFunction(_)
-        | Type::CreatedFunction(..)
-        | Type::Memoized(_)
-        | Type::PerCall
-        | Type::Error => None,
     }
 }
 
@@ -460,10 +444,7 @@ pub(crate) fn bound_definition(db: &Database, node: NodeId) -> Option<Definition
         Referent::Function(function) => Definition::Function(*function),
         Referent::ExternFunction(function) => Definition::ExternFunction(*function),
         Referent::Class(class) => Definition::Class(*class),
-        Referent::Builtin(name) => match builtins::lookup(name)? {
-            Builtin::Type(ty) => Definition::BuiltinType(ty),
-            Builtin::Intrinsic(intrinsic) => Definition::Intrinsic(intrinsic),
-        },
+        Referent::Builtin(name) => db.core_declaration_now(name)?,
     })
 }
 

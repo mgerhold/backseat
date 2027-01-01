@@ -152,9 +152,12 @@
 //!   and a link to the declaration (the link alone in a single file), or
 //!   ``injected by `shapes::Point::hook@7:5` (`derive::add_fields`) at `` (or by an
 //!   attribute run, ``injected by `shapes::Point::attribute@1:3` (`derive::add_fields`) at ``) and a
-//!   link to the `inject` call, a link to a module's file, or "built in"; a
-//!   link is labeled `src/derive.bs:6:5` and targets the URI that the caller
-//!   gives for the file with the fragment `#L6,5`; on a class, the list of
+//!   link to the `inject` call, or a link to a module's file; a built-in name
+//!   has ``in module `core` `` and a link to its declaration, in a single file
+//!   too; a link is labeled `src/derive.bs:6:5` and targets the URI that the
+//!   caller gives for the file with the fragment `#L6,5`; then the `///`
+//!   documentation comments of the declaration (decision
+//!   0033-core-library-and-prelude, §13); on a class, the list of
 //!   its members with their signatures and origins (``written``,
 //!   ``injected by `…` ``). A binding whose value is known per call, such
 //!   as `comptime let M = T::Make();` in a compile-time-only function, shows
@@ -171,11 +174,12 @@
 //!   location or none: the name of a written declaration, member, parameter
 //!   or binding; for an injected one its name's tokens in the literal, the
 //!   splice that produced the name, or else the `inject` call; the start of
-//!   a module's file. Built-in names, modules without a file, the name
-//!   after the `::` of a dependent path and positions inside literals have
-//!   none, except the names of a marked path, which lead to what they name.
-//!   The segments of a class attribute's handler path lead to the handler
-//!   and to its modules.
+//!   a module's file; for a built-in name its declaration in the read-only
+//!   virtual document of `core`, [`CORE_DOCUMENT_URI`]. Modules without a
+//!   file, the name after the `::` of a dependent path and positions inside
+//!   literals have none, except the names of a marked path, which lead to
+//!   what they name. The segments of a class attribute's handler path lead
+//!   to the handler and to its modules.
 //! - **Quick fixes** ([`Query::QuickFixes`], [`QuickFix`], §10): the
 //!   suggestions of the diagnostics of the last analysis whose primary
 //!   label lies in the document and intersects a byte range, one
@@ -314,6 +318,7 @@
 
 mod document;
 mod format;
+mod library;
 mod navigate;
 mod project;
 mod publish;
@@ -328,6 +333,7 @@ pub use document::{
     Document, DocumentError, DocumentId, DocumentKind, DocumentStore, DocumentVersion,
 };
 pub use format::Formatting;
+pub use library::{CORE_DOCUMENT_URI, core_document_text, is_core_document};
 pub use navigate::{Hover, Location};
 pub use project::{Membership, ProjectId, ProjectInfo};
 pub use publish::{FileDiagnostic, FileName, Publication, Related};

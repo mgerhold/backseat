@@ -2,21 +2,6 @@
 source: crates/backseat-cli/tests/dump.rs
 expression: dump
 ---
-function fn0 Pick() ~> Type {
-    local %0: Type // return place
-    bb0:
-        %0 = const I32: Type
-        return
-}
-
-function fn1 Wrap(%1: Type) ~> Type {
-    local %0: Type // return place
-    local %1: Type // parameter T
-    bb0:
-        %0 = copy %1
-        return
-}
-
 function fn2 f(%1: I32) ~> I32 {
     local %0: I32 // return place
     local %1: I32 // parameter x
@@ -71,5 +56,22 @@ function type@5:32() ~> Type {
     bb0:
         %0 = call const fn1(const I32: Type) on_return bb1
     bb1:
+        return
+}
+
+// functions called at compile time
+
+function fn0 Pick() ~> Type {
+    local %0: Type // return place
+    bb0:
+        %0 = const I32: Type
+        return
+}
+
+function fn1 Wrap(%1: Type) ~> Type {
+    local %0: Type // return place
+    local %1: Type // parameter T
+    bb0:
+        %0 = copy %1
         return
 }

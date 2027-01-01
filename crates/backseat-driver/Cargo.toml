@@ -14,6 +14,9 @@ backseat-base = { path = "../backseat-base" }
 backseat-codegen-llvm = { path = "../backseat-codegen-llvm", default-features = false }
 backseat-diagnostics = { path = "../backseat-diagnostics" }
 backseat-ir = { path = "../backseat-ir" }
+# The embedded `core` library, whose file a single source file's source map holds after it
+# (decision 0033-core-library-and-prelude, §13).
+backseat-library = { path = "../backseat-library" }
 # Loading projects (decision 0028 §2): the project file, the walk of `src/` and the project input.
 backseat-project = { path = "../backseat-project" }
 backseat-sema = { path = "../backseat-sema" }

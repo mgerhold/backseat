@@ -261,6 +261,37 @@ fn check_reports_diagnostics_of_invalid_file() {
 }
 
 #[test]
+fn a_label_inside_core_renders_with_the_core_source_name() {
+    // Decision 0033 §13: locations inside `core` show as `<core>/core.bs:L:C`; the label
+    // "intrinsic declared here" of `E0010` (a wrong number of arguments) points at the
+    // declaration of `same_type` in `core`.
+    let workspace = Workspace::with_file(
+        "count.bs",
+        "function main() ~> I32 {\n    comptime same_type(I32)\n}\n",
+    );
+    let output = workspace.backseat(&["check", "count.bs"]);
+    let error = assert_failure(
+        &output,
+        "E0010",
+        "intrinsic `same_type` takes 2 arguments but 1 argument was supplied",
+    );
+    let line = include_str!("../../../library/core/core.bs")
+        .lines()
+        .position(|line| line.starts_with("export function same_type("))
+        .unwrap()
+        + 1;
+    assert!(
+        error.contains(&format!("[ <core>/core.bs:{line}:17 ]")),
+        "{error}"
+    );
+    assert!(
+        error.contains("export function same_type(T: Type, U: Type) ~> I32;"),
+        "{error}"
+    );
+    assert!(error.contains("intrinsic declared here"), "{error}");
+}
+
+#[test]
 fn build_writes_executable_to_default_output() {
     let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
     assert_silent_success(&workspace.backseat(&["build", "answer.bs"]));

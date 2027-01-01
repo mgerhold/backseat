@@ -2,6 +2,25 @@
 source: crates/backseat-cli/tests/dump.rs
 expression: dump
 ---
+function fn3 main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = const 5: I32
+        return
+}
+
+// compile-time evaluation units
+
+function comptime@14:5() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn2(const Point: Type) on_return bb1
+    bb1:
+        return
+}
+
+// functions called at compile time
+
 function fn0 Inner::size() ~> I32 {
     local %0: I32 // return place
     bb0:
@@ -29,12 +48,5 @@ function fn2 size_of_made(%1: Type) ~> I32 {
         %2 = path_call copy %4::size() on_return bb2
     bb2:
         %0 = check point1 copy %2 as I32
-        return
-}
-
-function fn3 main() ~> I32 {
-    local %0: I32 // return place
-    bb0:
-        %0 = const 5: I32
         return
 }

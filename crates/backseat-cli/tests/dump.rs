@@ -787,7 +787,9 @@ fn dumps_ast_of_reflect_program() {
     let dump = dump_program("reflect.bs", REFLECT_PROGRAM, &["ast"]);
     insta::assert_snapshot!(dump);
     assert!(
-        dump.contains("function: fn1 @ 72..147 injected by comptime@4:5 at 5:9"),
+        // The functions of `core` (decision 0033-core-library-and-prelude, §2) are `fn1`–`fn12`
+        // in the store, so the injected function is `fn13`.
+        dump.contains("function: fn13 @ 72..147 injected by comptime@4:5 at 5:9"),
         "{dump}"
     );
 }
@@ -893,23 +895,25 @@ function f(x: Point::Size()) ~> I32 { x }
 
 function main() ~> I32 {
     f(comptime Point::seen());
+    Point::main();
     Point::seen()
 }
 ";
 
 #[test]
 fn dumps_bir_of_classes_program() {
-    // Static functions are numbered at their class's position and shown with their path; the
-    // class is a type constant `const Point: Type` (#333).
+    // Static functions are numbered at their class's position and shown with their path (#333);
+    // only those that `main` reaches at runtime are dumped, with the IDs of the analysis
+    // (decision 0033-core-library-and-prelude, §14).
     let dump = dump_program("classes.bs", CLASSES_PROGRAM, &["bir"]);
     insta::assert_snapshot!(dump);
     for expected in [
         "function fn0 Point::seen() ~> I32 {",
         "function fn4 Point::main() ~> I32 {",
-        "const Point: Type",
     ] {
         assert!(dump.contains(expected), "{expected}:\n{dump}");
     }
+    assert!(!dump.contains("Point::Me"), "{dump}");
 }
 
 #[test]
@@ -923,6 +927,19 @@ fn dumps_bir_with_comptime_units_of_classes_program() {
             dump.contains(&format!("function {unit}() ~> ")),
             "{unit}:\n{dump}"
         );
+    }
+    // The static functions that only the evaluations called follow them; the class is a type
+    // constant `const Point: Type` (#333; decision 0033-core-library-and-prelude, §14).
+    let called = dump
+        .split_once("// functions called at compile time\n")
+        .map(|(_, called)| called)
+        .unwrap_or_default();
+    for expected in [
+        "function fn2 Point::Me() ~> Type {",
+        "function fn3 Point::Size() ~> Type {",
+        "const Point: Type",
+    ] {
+        assert!(called.contains(expected), "{expected}:\n{dump}");
     }
 }
 
@@ -1098,8 +1115,14 @@ function main() ~> I32 {
 fn dumps_bir_of_a_factory_with_dependent_paths() {
     // Each lookup is a `path_call` with the left operand and the name; each check point is a
     // `check` with its number and expected type; the values known per call have the type
-    // `PerCall` (decision 0029-parameter-dependent-paths, §8).
-    let dump = dump_program("dependent.bs", DEPENDENT_PATH_PROGRAM, &["bir"]);
+    // `PerCall` (decision 0029-parameter-dependent-paths, §8). The factory runs only at compile
+    // time, so its BIR follows the evaluation units (decision 0033-core-library-and-prelude,
+    // §14).
+    let dump = dump_program(
+        "dependent.bs",
+        DEPENDENT_PATH_PROGRAM,
+        &["bir", "--comptime"],
+    );
     insta::assert_snapshot!(dump);
     for expected in [
         "%3 = path_call copy %1::Make() on_return bb1",
@@ -1113,11 +1136,10 @@ fn dumps_bir_of_a_factory_with_dependent_paths() {
 
 #[test]
 fn dumps_llvm_ir_of_a_factory_with_dependent_paths() {
-    // The compile-time-only factory is lowered as a trap; `main` holds the evaluated constant.
+    // The compile-time-only factory is not lowered: `main` does not reach it at runtime and holds
+    // the evaluated constant (decision 0033-core-library-and-prelude, §14).
     let ir = dump_program("dependent.bs", DEPENDENT_PATH_PROGRAM, &["llvm-ir"]);
     insta::assert_snapshot!(ir);
-    assert!(
-        ir.contains("define internal i32 @size_of_made() {\nstart:\n  call void @llvm.trap()"),
-        "{ir}"
-    );
+    assert!(!ir.contains("size_of_made"), "{ir}");
+    assert!(!ir.contains("@llvm.trap"), "{ir}");
 }

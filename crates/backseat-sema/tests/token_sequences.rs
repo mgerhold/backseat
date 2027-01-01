@@ -250,12 +250,23 @@ fn a_literal_evaluates_to_a_handle_that_sema_resolves_to_the_literal() {
 }
 
 #[test]
-fn helpers_that_only_compile_time_code_calls_are_built() {
+fn helpers_that_only_compile_time_code_calls_are_built_but_not_lowered() {
     let analyzed = Analyzed::error_free(COMPILE_TIME_HELPERS);
     let CheckedBir::Built(program) = analyzed.db.bir().unwrap() else {
         panic!("the program should be built");
     };
-    assert_eq!(program.functions().count(), 3);
+    // Only `main` is reached at runtime (decision 0033-core-library-and-prelude, §14); the
+    // helpers have checked BIR, which the compile-time evaluations called.
+    assert_eq!(program.functions().count(), 1);
+    let called: Vec<String> = analyzed
+        .db
+        .functions_called_at_compile_time()
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .map(|(_, function)| function.name().to_owned())
+        .collect();
+    assert_eq!(called, ["make", "again"]);
 }
 
 #[test]

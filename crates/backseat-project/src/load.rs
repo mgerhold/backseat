@@ -134,7 +134,8 @@ impl ProjectFiles {
     }
 
     /// The source map: `project.bs` first, then the modules in module-path order, each named by
-    /// its path as reached from the argument.
+    /// its path as reached from the argument, and last the embedded `core` library, named
+    /// `<core>/core.bs` (decision 0033-core-library-and-prelude, §13).
     #[must_use]
     pub const fn sources(&self) -> &SourceMap {
         &self.sources
@@ -381,13 +382,20 @@ fn assemble<E>(
             Err(error) => return Ok(Err(error.into())),
         }
     }
+    // The embedded `core` library follows the program's files, so their IDs do not change
+    // (decision 0033-core-library-and-prelude, §13); the operator-set builder and the database
+    // mount it.
+    let core_file = match backseat_library::add_core(&mut sources) {
+        Ok(file) => file,
+        Err(error) => return Ok(Err(error.into())),
+    };
     let program: Vec<crate::operators::Source<'_>> = modules
         .iter()
         .zip(&files)
         .map(|((path, _, text), file)| (path.clone(), *file, text.as_str()))
         .collect();
     check()?;
-    let parsed = match crate::operators::parse_program(&program, Mode::Project) {
+    let parsed = match crate::operators::parse_program(&program, Mode::Project, core_file) {
         Ok(parsed) => parsed,
         Err(error) => return Ok(Err(error.into())),
     };
@@ -413,7 +421,9 @@ fn assemble<E>(
         Err(error) => return Ok(Err(error.into())),
     };
 
-    let mut input = Project::new(ast).with_project_diagnostics(project_parse.diagnostics().clone());
+    let mut input = Project::new(ast)
+        .with_project_diagnostics(project_parse.diagnostics().clone())
+        .with_core_file(core_file);
     if let Some(name) = project_parse.name()
         && let Some(declaration) = project_parse
             .syntax()

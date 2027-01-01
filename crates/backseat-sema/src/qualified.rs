@@ -5,7 +5,7 @@
 //! A path `a::b::c` is a chain of [`Expr::Path`] nodes whose left sides are
 //! type positions: the innermost path's left side is the name of the first
 //! segment. The **first segment** is looked up both among the names of the
-//! file (its declarations and imports, the built-in scope, and the
+//! file (its declarations and imports, the prelude, and the
 //! parameters, bindings and `Self` in scope) and among the top-level
 //! modules:
 //!
@@ -66,7 +66,7 @@ pub(crate) enum Candidate {
     Decl(DeclId),
     /// An import of the file.
     Import(ImportId),
-    /// A name of the built-in scope: a type or an intrinsic.
+    /// A name of the prelude: a type or an intrinsic.
     Builtin(&'static str),
     /// A parameter or a compile-time binding in scope, with its node.
     Local(NodeId, &'static str),
@@ -108,9 +108,6 @@ pub(crate) fn resolve(
     own: Option<ModuleId>,
     candidate: &dyn Fn(&str, NodeId) -> Option<Candidate>,
 ) -> Option<Vec<(ExprId, Qualified)>> {
-    if db.tree().is_single_file() {
-        return None;
-    }
     let ast = db.program_now();
     let (chain, first, first_node) = chain(ast, outer)?;
     let first_span = ast
@@ -148,10 +145,13 @@ pub(crate) fn resolve_segments(
     found: Option<Candidate>,
 ) -> Option<Vec<Qualified>> {
     let tree = db.tree();
-    if tree.is_single_file() {
+    let is_module = tree.has_child(&ModulePath::empty(), first);
+    // In a single file, `::` keeps its meaning of decision
+    // 0020-classes-and-type-values, except after `core`, a top-level module
+    // in both modes (decision 0033-core-library-and-prelude, §2).
+    if tree.is_single_file() && !is_module {
         return None;
     }
-    let is_module = tree.has_child(&ModulePath::empty(), first);
     let mut resolved = Vec::new();
     let poison = |resolved: &mut Vec<Qualified>, from: usize, error: Diagnostic| {
         for index in from..rest.len() {
@@ -203,7 +203,7 @@ pub(crate) fn resolve_segments(
             }
             Step::Decl(decl) => {
                 let checked = Some(&at) == own_path.as_ref() || is_exported(db.ast(), decl);
-                let Some(definition) = definition(decl).filter(|_| checked) else {
+                let Some(definition) = definition(db.ast(), decl).filter(|_| checked) else {
                     poison(
                         &mut resolved,
                         index,

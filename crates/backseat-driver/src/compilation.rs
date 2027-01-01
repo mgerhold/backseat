@@ -19,7 +19,7 @@ use backseat_ir::Program;
 use backseat_project::{Input, LoadedModule, LoadedProject, ProjectDirectory, ProjectFiles};
 use backseat_sema::{
     CheckedBir, Database, Environment, EvaluationErrorKind, ExecutionPolicy, InterpretError,
-    Refusal, Value,
+    Project, Refusal, Value,
 };
 use backseat_syntax::Parse;
 
@@ -99,16 +99,23 @@ pub enum DumpStage {
     Tokens,
     /// The lossless concrete syntax tree (`backseat_syntax::Parse::dump`).
     Cst,
-    /// The abstract syntax tree (`backseat_ast::Ast::dump`).
+    /// The abstract syntax tree (`backseat_ast::Ast::dump`) of the program's modules, without
+    /// the embedded `core` library.
     Ast,
-    /// The checked Backseat intermediate representation (`backseat_ir::Program::dump`).
+    /// The checked Backseat intermediate representation (`backseat_ir::Program::dump`): `main`
+    /// and the functions it reaches at runtime, with the function IDs of the analysis (decision
+    /// 0033-core-library-and-prelude, §14).
     Bir,
     /// The checked BIR as in [`Bir`](Self::Bir), followed by the compile-time evaluation units
     /// (`backseat_sema::Database::evaluation_units`, each dumped with
     /// `backseat_ir::Function::dump`): an empty line, the heading
     /// `// compile-time evaluation units` and every unit in source order, each preceded by an
     /// empty line (decision record 0010-interpreter-and-host-interface, §5). A file without
-    /// compile-time code ends with the heading.
+    /// compile-time code ends with the heading. If compile-time evaluations called functions
+    /// that the runtime program does not show, an empty line and the heading
+    /// `// functions called at compile time` follow, then each such function in ID order
+    /// (`backseat_sema::Database::functions_called_at_compile_time`), each preceded by an empty
+    /// line (decision 0033-core-library-and-prelude, §14).
     BirWithComptime,
     /// The verified textual LLVM IR (`backseat_codegen_llvm::LlvmModule::llvm_ir`).
     LlvmIr,
@@ -161,7 +168,8 @@ impl Compilation {
     /// of a project passed directly is compiled alone, and its imports are `E0065`.
     ///
     /// The file is added to a new source map under its path as given (lossily converted to
-    /// UTF-8), which is the name that rendered diagnostics show.
+    /// UTF-8), which is the name that rendered diagnostics show; the embedded `core` library
+    /// follows it as `<core>/core.bs` (decision 0033-core-library-and-prelude, §13).
     ///
     /// # Errors
     ///
@@ -186,10 +194,14 @@ impl Compilation {
         })?;
         let mut sources = SourceMap::new();
         let file = sources.add(path.display().to_string(), text.as_str())?;
-        let (parse, syntax_diagnostics) =
-            backseat_project::parse_single_file(file, &text).map_err(InternalError::from)?;
+        // The embedded `core` library follows the file (decision 0033-core-library-and-prelude,
+        // §13), so its diagnostics and locations render as `<core>/core.bs`.
+        let core = backseat_library::add_core(&mut sources)?;
+        let (parse, syntax_diagnostics) = backseat_project::parse_single_file(file, &text, core)
+            .map_err(InternalError::from)?;
         let ast = backseat_ast::lower(&parse).map_err(InternalError::from)?;
-        let mut database = Database::new(text, ast, syntax_diagnostics);
+        let project = Project::single_file(text, ast, syntax_diagnostics).with_core_file(core);
+        let mut database = Database::from_project(project);
         database.set_environment(Rc::new(ProcessEnvironment));
         Ok(Self {
             path,
@@ -854,9 +866,12 @@ impl Compilation {
         let notes = |node| notes.get(&node).cloned();
         let runs = self.hook_runs(program)?;
         let hooks = |class| runs.get(&class).cloned().unwrap_or_default();
+        // The embedded `core` library is not part of the dumped program.
+        let core = self.database.core_module();
+        let shown = |module| Some(module) != core;
         let CompilationInput::Project(files) = &self.input else {
             let lines = self.line_index(self.file())?;
-            return Ok(program.dump_with_notes(&lines, notes, hooks));
+            return Ok(program.dump_modules_with_notes(shown, &lines, notes, hooks));
         };
         let mut displays = HashMap::new();
         for module in files.modules() {
@@ -865,7 +880,8 @@ impl Compilation {
                 (module.relative_file(), self.line_index(module.file())?),
             );
         }
-        Ok(program.dump_project(
+        Ok(program.dump_project_modules(
+            shown,
             |module| {
                 let (file, lines) = displays.get(program.module_path(module)?)?;
                 Some(ModuleDisplay { file, lines })
@@ -1051,8 +1067,9 @@ impl Compilation {
         Ok(LineIndex::new(self.source_text(file)).map_err(InternalError::from)?)
     }
 
-    /// Appends the compile-time evaluation units of the program to `text`, the dump of its
-    /// runtime program, in the format of [`DumpStage::BirWithComptime`].
+    /// Appends the compile-time evaluation units of the program and the functions that they
+    /// called to `text`, the dump of its runtime program, in the format of
+    /// [`DumpStage::BirWithComptime`].
     ///
     /// # Errors
     ///
@@ -1069,6 +1086,30 @@ impl Compilation {
             // Type constants are printed by the names of their types, and
             // memoized factories by the names of their functions.
             text.push_str(&unit.dump_with_names(
+                |handle| self.database.type_name(handle),
+                |id| {
+                    self.database
+                        .function_of(id)
+                        .ok()
+                        .flatten()
+                        .and_then(|function| self.database.function_name(function).ok().flatten())
+                },
+            ));
+        }
+        // The functions that the evaluations called and that the runtime
+        // program does not show (decision 0033-core-library-and-prelude, §14).
+        let called = self
+            .database
+            .functions_called_at_compile_time()
+            .map_err(InternalError::from)?
+            .map_err(InternalError::from)?;
+        if !called.is_empty() {
+            text.push_str("\n// functions called at compile time\n");
+        }
+        for (id, function) in called {
+            text.push('\n');
+            text.push_str(&function.dump_with_id(
+                id,
                 |handle| self.database.type_name(handle),
                 |id| {
                     self.database

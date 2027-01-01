@@ -1,0 +1,6 @@
+---
+source: crates/backseat-syntax/tests/class_syntax.rs
+expression: report(text)
+---
+[E0023] nested classes are not supported yet @ 5:5 "class"
+  label: not supported yet

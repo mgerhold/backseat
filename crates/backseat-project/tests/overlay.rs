@@ -33,14 +33,19 @@ fn load_located(root: &TempDir, overlay: &Overlay) -> Result<LoadedProject, Load
     .unwrap()
 }
 
-/// The display names of the files of `loaded` and their texts, in source-map order.
+/// The display names of the program's files of `loaded` and their texts, in source-map order.
 fn files(loaded: &LoadedProject) -> Vec<(String, String)> {
-    loaded
+    let mut files: Vec<(String, String)> = loaded
         .files()
         .sources()
         .iter()
         .map(|(_, file)| (file.name().to_owned(), file.text().to_owned()))
-        .collect()
+        .collect();
+    // The embedded `core` library follows the program's files (decision
+    // 0033-core-library-and-prelude, §13).
+    let core = files.pop().map(|(name, _)| name);
+    assert_eq!(core.as_deref(), Some("<core>/core.bs"));
+    files
 }
 
 #[test]
