@@ -427,3 +427,55 @@ fn an_invalid_module_name_alone_blocks_bir_and_llvm_ir() {
         );
     }
 }
+
+#[test]
+fn the_import_help_of_generated_code_inserts_into_the_file_of_the_insertion_site() {
+    // Decision 0034, §4: tokens written in `derive` and injected into `bad` are parsed with
+    // `bad`'s operator set, where `<>` is not active: `E0024` (an operator that is not active)
+    // with the import help, whose edit goes into `src/bad.bs`, the insertion site, not into the
+    // literal's file.
+    let modules = [
+        (
+            "digits",
+            "export precedence Joining;\n\nexport infix operator <> (Joining, left) = join;\n\n\
+             export function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {\n    \
+             rhs\n}\n",
+        ),
+        (
+            "derive",
+            "export function make() ~> TokenSequence {\n    \
+             `{ function eight() ~> I32 { 1 <> 8 } }`\n}\n",
+        ),
+        ("bad", "comptime {\n    inject(derive::make());\n}\n"),
+        ("main", "function main() ~> I32 {\n    0\n}\n"),
+    ];
+    let compilation = Compilation::load_project_in_memory(
+        "",
+        "project demo;\n",
+        modules.map(|(path, text)| (ModulePath::new([path]), text.to_owned())),
+    )
+    .unwrap();
+    let diagnostics = compilation.diagnostics().unwrap();
+    let [diagnostic] = diagnostics else {
+        panic!("expected one diagnostic, got {diagnostics:#?}");
+    };
+    assert_eq!(diagnostic.code().unwrap().as_str(), "E0024");
+    assert_eq!(
+        diagnostic.help(),
+        ["import it: `import digits::operator <>;`"]
+    );
+    let [suggestion] = diagnostic.suggestions() else {
+        panic!("expected one suggestion");
+    };
+    assert_eq!(
+        suggestion.message(),
+        "import the operator `<>` from `digits`"
+    );
+    let [edit] = suggestion.edits() else {
+        panic!("expected one edit");
+    };
+    let file = compilation.sources().get(edit.span().file()).unwrap();
+    assert_eq!(file.name(), "src/bad.bs");
+    assert_eq!(u32::from(edit.span().range().start()), 0);
+    assert_eq!(edit.new_text(), "import digits::operator <>;\n\n");
+}

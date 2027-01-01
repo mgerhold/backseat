@@ -1,0 +1,15 @@
+---
+source: crates/backseat-ide/tests/navigation.rs
+expression: session.at_cursors()
+---
+## src/main.bs:6:5
+hover on `helper`:
+```backseat
+function helper() ~> I32
+```
+in module `main`, [src/main.bs:1:10](file:///ROOT/src/main.bs#L1,10)
+definition: file:///ROOT/src/main.bs:1:10 `helper`
+
+## src/main.bs:7:7
+hover: null
+definition: null

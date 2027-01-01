@@ -1,0 +1,11 @@
+---
+source: crates/backseat-ide/tests/navigation.rs
+expression: session.at_cursors()
+---
+## hover.bs:10:7
+hover on `<>`:
+```backseat
+infix operator <> (Joining, left) = join
+```
+[hover.bs:3:16](file:///ROOT/hover.bs#L3,16)
+definition: file:///ROOT/hover.bs:3:16 `<>`

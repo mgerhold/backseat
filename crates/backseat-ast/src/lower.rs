@@ -7,18 +7,20 @@ use std::vec;
 
 use backseat_base::{ModulePath, Span, TextRange, TextSize};
 use backseat_syntax::cst::{self, AstNode};
-use backseat_syntax::{Fixity, Parse, SpanMap, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
+use backseat_syntax::{
+    Fixity, Parse, SpanMap, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TokenOrigin,
+};
 
 use crate::ast::{Ast, AstError};
 use crate::id::{
-    AttributeId, BlockId, ClassId, DeclId, ExprId, FieldId, InitId, MemberId, ModuleId, ParamId,
-    ParamListId, StmtId, TypeExprId,
+    AttributeId, BlockId, ClassId, DeclId, ExprId, FieldId, FunctionId, InitId, MemberId, ModuleId,
+    OperatorId, ParamId, ParamListId, StmtId, TypeExprId,
 };
 use crate::int_value::IntValue;
 use crate::node::{
     ArgumentList, Attribute, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field,
-    Function, Ident, Import, Init, MarkedPath, OperatorDecl, Param, ParamList, PrecedenceDecl,
-    PreludeDirective, Referent, Splice, Stmt, Token, TokenSequence, TypeExpr,
+    Function, Ident, Import, Init, MarkedPath, OperandToken, OperatorDecl, Param, ParamList,
+    PrecedenceDecl, PreludeDirective, Referent, Splice, Stmt, Token, TokenSequence, TypeExpr,
 };
 use crate::provenance::{Origin, Provenance};
 
@@ -252,6 +254,49 @@ pub fn lower_members(
     Ok(members)
 }
 
+/// Lowers the expression of `parse`, the output of a transformer parsed as
+/// [`Fragment::Expression`](backseat_syntax::Fragment::Expression), into
+/// `ast` as a **detached** subtree and returns its root (decision 0034,
+/// §8, §10).
+///
+/// Every node gets [`Provenance::Expanded`] with the use `use_`, the
+/// operator declaration `operator` and the transformer `transformer`, and
+/// the span of its tokens by their origins. The bound names of the output
+/// take the `referents` in order, as for [`lower_injected`]. An output
+/// without an expression (the parser reported it) is an error expression.
+/// The caller links the root to the use ([`Ast::link_expansion`]).
+///
+/// # Errors
+///
+/// Returns [`AstError::TooManyNodes`] if an arena of `ast` is full, as for
+/// [`lower`].
+pub fn lower_expanded(
+    parse: &Parse,
+    ast: &mut Ast,
+    (use_, operator, transformer): (ExprId, OperatorId, FunctionId),
+    referents: &[Referent],
+) -> Result<ExprId, AstError> {
+    let mut lowerer = Lowerer {
+        spans: parse.span_map(),
+        origin: Lowering::Expanded {
+            use_,
+            operator,
+            transformer,
+        },
+        ast,
+        decls: Vec::new(),
+        classes: Vec::new(),
+        referents: bound_referents(parse, referents),
+    };
+    let operand = parse.expansion().map_or_else(
+        || Operand::Error(TextRange::empty(TextSize::new(0))),
+        Operand::Expr,
+    );
+    let root = lowerer.lower_expr(operand)?;
+    lowerer.finish_classes()?;
+    Ok(root)
+}
+
 /// Where the lowered nodes come from, which determines their provenance.
 #[derive(Clone, Copy)]
 enum Lowering {
@@ -268,6 +313,16 @@ enum Lowering {
         origin: Origin,
         /// The span of the `inject` call.
         call: Span,
+    },
+    /// The output of a transformer (decision 0034, §10):
+    /// [`Provenance::Expanded`], the expression allocated detached.
+    Expanded {
+        /// The operator use.
+        use_: ExprId,
+        /// The operator declaration of the use.
+        operator: OperatorId,
+        /// The transformer that produced the output.
+        transformer: FunctionId,
     },
 }
 
@@ -353,6 +408,8 @@ struct PendingOperator {
     operands: Vec<ExprId>,
     /// The operands that remain to be lowered, in source order.
     remaining: vec::IntoIter<Operand>,
+    /// The tokens of each operand (decision 0034, §3).
+    tokens: Vec<Vec<OperandToken>>,
 }
 
 /// A call whose callee or arguments are being lowered.
@@ -393,6 +450,17 @@ impl Lowerer<'_> {
                 span: self.spans.span(range),
                 splice: self.spans.splice(range),
             },
+            Lowering::Expanded {
+                use_,
+                operator,
+                transformer,
+            } => Provenance::Expanded {
+                use_,
+                operator,
+                transformer,
+                span: self.spans.span(range),
+                splice: self.spans.splice(range),
+            },
         }
     }
 
@@ -415,7 +483,9 @@ impl Lowerer<'_> {
             Import::erroneous(segments)
         };
         let node = match import.operator().and_then(|operator| operator.symbol()) {
-            Some(symbol) => node.with_operator(symbol.text()),
+            Some(symbol) => node
+                .with_operator(symbol.text())
+                .with_operator_span(self.spans.span(symbol.syntax().text_range())),
             None => node,
         };
         let node = if declared {
@@ -442,10 +512,10 @@ impl Lowerer<'_> {
     /// 0032, §5), if it declares an operator: one whose fixity and symbol
     /// the parser accepted.
     fn operator(&mut self, module: ModuleId, decl: &cst::OperatorDecl) -> Result<(), AstError> {
-        let (Some(fixity), Some(symbol)) = (
-            decl.fixity(),
-            decl.symbol().and_then(|symbol| symbol.valid()),
-        ) else {
+        let Some(written) = decl.symbol() else {
+            return Ok(());
+        };
+        let (Some(fixity), Some(symbol)) = (decl.fixity(), written.valid()) else {
             return Ok(());
         };
         let associativity = decl
@@ -458,7 +528,8 @@ impl Lowerer<'_> {
             self.qualified(decl.group()),
             associativity,
             self.qualified(decl.transformer()),
-        );
+        )
+        .with_symbol_span(self.spans.span(written.syntax().text_range()));
         let provenance = self.source(declaration_range(decl.syntax()));
         self.ast.add_operator(module, node, provenance)?;
         Ok(())
@@ -540,7 +611,7 @@ impl Lowerer<'_> {
     fn export_span(&self, export: Option<SyntaxToken>) -> Option<Span> {
         match self.origin {
             Lowering::Source { .. } => export.map(|token| self.span(token.text_range())),
-            Lowering::Injected { .. } => None,
+            Lowering::Injected { .. } | Lowering::Expanded { .. } => None,
         }
     }
 
@@ -554,7 +625,7 @@ impl Lowerer<'_> {
             Lowering::Source { module } => {
                 self.ast.add_function(module, function, provenance)?;
             }
-            Lowering::Injected { .. } => {
+            Lowering::Injected { .. } | Lowering::Expanded { .. } => {
                 let id = self.ast.alloc_function(function, provenance)?;
                 self.decls.push(id.into());
             }
@@ -641,7 +712,7 @@ impl Lowerer<'_> {
             Lowering::Source { module } => {
                 self.ast.add_extern_function(module, function, provenance)?;
             }
-            Lowering::Injected { .. } => {
+            Lowering::Injected { .. } | Lowering::Expanded { .. } => {
                 let id = self.ast.alloc_extern_function(function, provenance)?;
                 self.decls.push(id.into());
             }
@@ -688,7 +759,7 @@ impl Lowerer<'_> {
             Lowering::Source { module } => {
                 self.ast.add_class(module, node, provenance)?;
             }
-            Lowering::Injected { .. } => {
+            Lowering::Injected { .. } | Lowering::Expanded { .. } => {
                 let id = self.ast.alloc_class(node, provenance)?;
                 self.decls.push(id.into());
             }
@@ -801,7 +872,11 @@ impl Lowerer<'_> {
             },
             Some(cst::Type::Expr(ty)) => {
                 let elements: Vec<SyntaxElement> = ty.syntax().children_with_tokens().collect();
-                match segment(&elements) {
+                let segment = match segment(&elements) {
+                    Some(Operand::Expr(expr)) => Some(Operand::Expr(ungrouped(expr))),
+                    other => other,
+                };
+                match segment {
                     Some(Operand::Expr(cst::Expr::NameRef(name))) => self.name_type(&name),
                     Some(Operand::Expr(expr)) => {
                         let expr = self.lower_expr(Operand::Expr(expr))?;
@@ -1065,12 +1140,16 @@ impl Lowerer<'_> {
             .rhs()
             .map_or_else(|| Operand::Error(TextRange::empty(after)), Operand::Expr);
         let operator = self.symbol(syntax, operator.as_ref());
+        let tokens = [infix.lhs(), infix.rhs()]
+            .iter()
+            .map(|operand| self.operand_tokens(syntax, operand.as_ref()))
+            .collect();
         start_operator(
             pending,
             syntax.text_range(),
             operator,
             Fixity::Infix,
-            vec![lhs, rhs],
+            (vec![lhs, rhs], tokens),
         )
     }
 
@@ -1083,13 +1162,32 @@ impl Lowerer<'_> {
             .operand()
             .map_or_else(|| Operand::Error(gap(syntax, None)), Operand::Expr);
         let operator = self.symbol(syntax, operator.as_ref());
+        let tokens = vec![self.operand_tokens(syntax, prefix.operand().as_ref())];
         start_operator(
             pending,
             syntax.text_range(),
             operator,
             Fixity::Prefix,
-            vec![operand],
+            (vec![operand], tokens),
         )
+    }
+
+    /// The expression of the name `name`, with the referent of a bound
+    /// name (decision 0035, §6); a bound name without a referent is an
+    /// error node.
+    fn name_ref(&self, name: &cst::NameRef) -> (Expr, Option<Referent>) {
+        if let Some(ident) = name.ident() {
+            return (Expr::Name(ident.text().to_owned()), None);
+        }
+        let Some(bound) = name.bound_name() else {
+            return (Expr::Error, None);
+        };
+        self.referents
+            .get(&bound.text_range().start())
+            .cloned()
+            .map_or((Expr::Error, None), |referent| {
+                (Expr::Name(bound.text().to_owned()), Some(referent))
+            })
     }
 
     /// Lowers an expression and returns its ID.
@@ -1119,18 +1217,8 @@ impl Lowerer<'_> {
                     (self.token_sequence(&tokens)?, tokens.syntax().text_range())
                 }
                 Operand::Expr(cst::Expr::NameRef(name)) => {
-                    let expr = if let Some(ident) = name.ident() {
-                        Expr::Name(ident.text().to_owned())
-                    } else if let Some(bound) = name.bound_name() {
-                        referent = self.referents.get(&bound.text_range().start()).cloned();
-                        if referent.is_some() {
-                            Expr::Name(bound.text().to_owned())
-                        } else {
-                            Expr::Error
-                        }
-                    } else {
-                        Expr::Error
-                    };
+                    let (expr, bound) = self.name_ref(&name);
+                    referent = bound;
                     (expr, name.syntax().text_range())
                 }
                 Operand::Expr(cst::Expr::Comptime(comptime)) => {
@@ -1146,6 +1234,16 @@ impl Lowerer<'_> {
                 }
                 Operand::Expr(cst::Expr::Paren(paren)) => {
                     next = start_group(&mut pending, &paren);
+                    continue;
+                }
+                Operand::Expr(cst::Expr::Group(group)) => {
+                    // An invisible group stands for its contents (decision
+                    // 0034, §3); the parser reported contents that are no
+                    // expression.
+                    next = group.contents().map_or_else(
+                        || Operand::Error(group.syntax().text_range()),
+                        Operand::Expr,
+                    );
                     continue;
                 }
                 Operand::Expr(cst::Expr::Infix(infix)) => {
@@ -1232,6 +1330,7 @@ impl Lowerer<'_> {
                         symbol,
                         fixity,
                         operands,
+                        tokens,
                         ..
                     } = operator;
                     let expr = Expr::Operator {
@@ -1240,6 +1339,7 @@ impl Lowerer<'_> {
                         operands,
                     };
                     done = self.ast.alloc_expr(expr, self.source(range))?;
+                    self.ast.set_operand_tokens(done, tokens);
                     continue;
                 }
                 Some(Pending::Path {
@@ -1283,6 +1383,49 @@ impl Lowerer<'_> {
 }
 
 impl Lowerer<'_> {
+    /// The tokens of `operand`, an operand of the operator application
+    /// `application`, as its transformer receives them (decision 0034, §3):
+    /// from its first to its last token, inner trivia included, each with
+    /// its origin and, for a bound name, its referent. A token of a file
+    /// lies "in" the whole application for the span rule of decision 0021,
+    /// §8. A missing operand has no tokens.
+    fn operand_tokens(
+        &self,
+        application: &SyntaxNode,
+        operand: Option<&cst::Expr>,
+    ) -> Vec<OperandToken> {
+        let Some(operand) = operand else {
+            return Vec::new();
+        };
+        let whole = self.span(application.text_range());
+        let tokens: Vec<SyntaxToken> = operand
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(SyntaxElement::into_token)
+            .collect();
+        let first = tokens.iter().position(|token| !token.kind().is_trivia());
+        let last = tokens.iter().rposition(|token| !token.kind().is_trivia());
+        let (Some(first), Some(last)) = (first, last) else {
+            return Vec::new();
+        };
+        tokens
+            .get(first..=last)
+            .unwrap_or_default()
+            .iter()
+            .map(|token| {
+                let range = token.text_range();
+                let origin = self
+                    .spans
+                    .origin(range)
+                    .unwrap_or_else(|| TokenOrigin::written(self.span(range), whole));
+                let referent = (token.kind() == SyntaxKind::BoundName)
+                    .then(|| self.referents.get(&range.start()).cloned())
+                    .flatten();
+                OperandToken::new(token.kind(), token.text(), origin, referent)
+            })
+            .collect()
+    }
+
     /// The symbol of the operator application `node` with the operator
     /// token `operator`; the parser always adds the token, so without one
     /// the symbol is empty and has the span of the application.
@@ -1304,7 +1447,7 @@ impl Lowerer<'_> {
         let name = path
             .name()
             .map(|token| Ident::new(token.text(), self.source(token.text_range())));
-        let left = match path.left() {
+        let left = match path.left().map(ungrouped) {
             Some(cst::Expr::NameRef(left)) => self.name_type(&left)?,
             Some(left) => {
                 let left_range = left.syntax().text_range();
@@ -1545,13 +1688,14 @@ fn start_group(pending: &mut Vec<Pending>, paren: &cst::ParenExpr) -> Operand {
 
 /// Starts lowering an operator application with the range `range`, the
 /// operator token `operator` of `fixity` and the `operands` in source
-/// order: pushes it as pending and returns its first operand.
+/// order with their tokens: pushes it as pending and returns its first
+/// operand.
 fn start_operator(
     pending: &mut Vec<Pending>,
     range: TextRange,
     operator: Ident,
     fixity: Fixity,
-    operands: Vec<Operand>,
+    (operands, tokens): (Vec<Operand>, Vec<Vec<OperandToken>>),
 ) -> Operand {
     let mut remaining = operands.into_iter();
     let first = remaining.next().unwrap_or(Operand::Error(range));
@@ -1561,8 +1705,20 @@ fn start_operator(
         fixity,
         operands: Vec::new(),
         remaining,
+        tokens,
     }));
     first
+}
+
+/// `expr` without the invisible groups around it (decision 0034, §3): a
+/// group in a name or type position stands for its contents. A group
+/// without contents stays as it is.
+fn ungrouped(expr: cst::Expr) -> cst::Expr {
+    if let cst::Expr::Group(group) = &expr {
+        group.contents().unwrap_or(expr)
+    } else {
+        expr
+    }
 }
 
 /// Whether an import has no syntax error: exactly `import`, a name, any

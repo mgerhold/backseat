@@ -1,0 +1,17 @@
+precedence Additive;
+precedence Multiplicative above Additive;
+
+infix operator + (Additive, left) = first;
+infix operator * (Multiplicative, left) = broken;
+
+function first(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    lhs
+}
+
+function broken(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ unit }`
+}
+
+function main() ~> I32 {
+    1 + 2 * 3
+}

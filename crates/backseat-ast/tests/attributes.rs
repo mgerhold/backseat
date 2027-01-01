@@ -239,6 +239,7 @@ fn attributes_of_injected_classes() {
         file,
         start,
         tokens.iter().map(|(kind, text)| (*kind, text.as_str())),
+        &backseat_syntax::OperatorEnvironment::new(),
     )
     .unwrap();
     assert!(injected.diagnostics().is_empty());
@@ -275,6 +276,7 @@ fn attributes_of_injected_members() {
         file,
         start,
         tokens.iter().map(|(kind, text)| (*kind, text.as_str())),
+        &backseat_syntax::OperatorEnvironment::new(),
     )
     .unwrap();
     let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();

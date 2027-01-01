@@ -218,6 +218,15 @@
 //!   literals have none, except the names of a marked path, which lead to
 //!   what they name. The segments of a class attribute's handler path lead
 //!   to the handler and to its modules.
+//! - **Operators** (decision 0034-transformers-and-expansion, §12): the
+//!   operator token of a use, the symbol of an operator import and the
+//!   symbol of an operator declaration are hovered with the declaration as
+//!   written, ``in module `digits` `` with its link and its `///`
+//!   documentation (an import of a symbol with both fixities shows both),
+//!   and lead to the declaration's symbol (into the virtual document of
+//!   `core` for its operators). An inactive operator and an operator token
+//!   inside a literal have neither; the names in operands keep their
+//!   answers through the expansion.
 //! - **Quick fixes** ([`Query::QuickFixes`], [`QuickFix`], §10): the
 //!   suggestions of the diagnostics of the last analysis whose primary
 //!   label lies in the document and intersects a byte range, one

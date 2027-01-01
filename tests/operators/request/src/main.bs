@@ -1,0 +1,9 @@
+import digits::operator <>;
+
+comptime {
+    inject(`{ function seven() ~> I32 { $(1 <> 7) } }`);
+}
+
+function main() ~> I32 {
+    seven()
+}

@@ -1,0 +1,7 @@
+function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ #combine($(lhs), $(rhs)) }`
+}
+
+function combine(lhs: I32, rhs: I32) ~> I32 {
+    lhs
+}

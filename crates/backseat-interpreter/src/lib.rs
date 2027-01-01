@@ -259,7 +259,7 @@ mod policy;
 mod value;
 
 pub use error::{EvaluationError, EvaluationErrorKind, FrameInfo, InternalError, Stopped};
-pub use eval::evaluate;
+pub use eval::{evaluate, evaluate_counted};
 pub use host::{Host, HostError, Refusal};
 pub use policy::{CancellationFlag, Capability, ExecutionPolicy};
 pub use value::Value;

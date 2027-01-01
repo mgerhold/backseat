@@ -1,0 +1,14 @@
+# The doubling `twice` of decision 0034 (§6, Examples): with outside-in expansion, each level has
+# one run whose operands double, so the runs stay cheap while the output grows. Each token of a
+# run's output costs 100 steps of the budget that all expansions of `1 <> 2` share (§6 as
+# amended on #495), so the default budget of 10 000 000 steps ends the tree with `E0042` (the
+# step budget exceeded) on the run whose output exceeds the rest, instead of exhausting memory.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0042"
+message = "compile-time evaluation exceeded its budget of 10000000 steps"
+line = 6
+column = 27

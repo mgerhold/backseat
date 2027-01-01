@@ -1,0 +1,14 @@
+# An expansion that needs itself (decision 0034, §7): `join`'s body uses its own operator outside
+# a literal, so building `join` for a run needs the expansion being computed: `E0041` (an
+# evaluation that depends on its own result), labeled on the use inside the transformer, with
+# the note `cycle: expansion of `<>` → join → expansion of `<>``. The use in `main` is an error
+# node without a further diagnostic.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0041"
+message = "compile-time evaluation depends on its own result"
+line = 6
+column = 9

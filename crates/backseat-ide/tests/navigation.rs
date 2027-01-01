@@ -384,3 +384,62 @@ fn a_document_of_no_analyzed_project_is_not_answered() {
         Requested::Unanswerable
     );
 }
+
+#[test]
+fn operator_uses_imports_and_declarations_are_hovered_with_the_declaration() {
+    // Decision 0034, §12: hover on the operator token of a use, the symbol of an operator
+    // import and the symbol of a declaration shows the declaration as written with its
+    // documentation; go-to-definition leads to the declaration's symbol. The name in an operand
+    // keeps its answers through the expansion.
+    let mut session = Session::project(&[
+        (
+            "digits.bs",
+            "export precedence Joining;\n\n\
+             /// Joins two numbers.\n\
+             export infix operator ⌖<> (Joining, left) = join;\n\n\
+             export function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {\n    \
+             `{ $(lhs) }`\n}\n",
+        ),
+        (
+            "main.bs",
+            "import digits::operator ⌖<>;\n\n\
+             function helper() ~> I32 {\n    2\n}\n\n\
+             function main() ~> I32 {\n    ⌖helper() ⌖<> 1\n}\n",
+        ),
+    ]);
+    insta::assert_snapshot!(session.at_cursors());
+}
+
+#[test]
+fn an_operator_use_in_a_single_file_has_a_link_without_a_module() {
+    let mut session = Session::single(
+        "hover.bs",
+        "precedence Joining;\n\n\
+         infix operator <> (Joining, left) = join;\n\n\
+         function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {\n    lhs\n}\n\n\
+         function main() ~> I32 {\n    1 ⌖<> 2\n}\n",
+    );
+    insta::assert_snapshot!(session.at_cursors());
+}
+
+#[test]
+fn an_inactive_operator_has_no_hover_and_no_definition() {
+    // Decision 0034, §12: without the import, `<>` is not active in `main.bs` (`E0024`, an
+    // inactive operator); its token denotes no declaration, while a name outside the failed
+    // expression keeps its answers.
+    let mut session = Session::project(&[
+        (
+            "digits.bs",
+            "export precedence Joining;\n\n\
+             export infix operator <> (Joining, left) = join;\n\n\
+             export function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {\n    \
+             lhs\n}\n",
+        ),
+        (
+            "main.bs",
+            "function helper() ~> I32 {\n    2\n}\n\n\
+             function main() ~> I32 {\n    ⌖helper();\n    1 ⌖<> 2\n}\n",
+        ),
+    ]);
+    insta::assert_snapshot!(session.at_cursors());
+}

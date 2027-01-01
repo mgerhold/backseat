@@ -42,8 +42,9 @@ pub(crate) fn parse_expressions(
     structure: &Parse,
     environment: &OperatorEnvironment,
     splices: bool,
+    whole_file: bool,
 ) -> Parse {
-    parse_expressions_at(structure, environment, 0, splices).0
+    parse_expressions_at(structure, environment, 0, splices, whole_file).0
 }
 
 /// Like [`parse_expressions`] for a CST whose expressions lie `base_levels`
@@ -55,14 +56,18 @@ fn parse_expressions_at(
     environment: &OperatorEnvironment,
     base_levels: usize,
     splices: bool,
+    whole_file: bool,
 ) -> (Parse, usize) {
     let mut builder = GreenNodeBuilder::new();
     let mut diagnostics: Vec<Diagnostic> = structure.diagnostics().iter().cloned().collect();
     let mut height = 0;
     // The text of a whole file, for the suggested edits of the import help
-    // of an inactive operator (decision 0033, §11).
-    let source = (environment.has_exporters() && structure.offset() == TextSize::new(0))
-        .then(|| structure.syntax().to_string());
+    // of an inactive operator (decision 0033, §11); generated code has no
+    // file text of its own, so its edits are the caller's (decision 0034,
+    // §4).
+    let source =
+        (whole_file && environment.has_exporters() && structure.offset() == TextSize::new(0))
+            .then(|| structure.syntax().to_string());
     let mut preorder = structure.syntax().preorder_with_tokens();
     while let Some(event) = preorder.next() {
         match event {
@@ -161,6 +166,11 @@ fn group_context(group: &SyntaxNode, parser: &mut GroupParser<'_>) {
         });
     parser.contents = if parser.block.is_some() {
         Contents::ComptimeBlock
+    } else if group
+        .parent()
+        .is_some_and(|parent| parent.kind() == SyntaxKind::Expansion)
+    {
+        Contents::Expansion
     } else {
         Contents::Body
     };
@@ -182,6 +192,9 @@ enum Contents {
     /// The tokens of a type position, parsed as one expression (decision
     /// 0020, Grammar).
     Type,
+    /// The output of a transformer, parsed as one expression (decision
+    /// 0034, §4).
+    Expansion,
 }
 
 /// What the expression parser does next.
@@ -199,8 +212,11 @@ enum Step {
         /// The height of the expression's tree, in nodes.
         height: usize,
         /// Whether a `::` may follow the expression: after a name, a call
-        /// or a path (decision 0020, §8).
+        /// or a path (decision 0020, §8), or an invisible group (decision
+        /// 0034, §3).
         path: bool,
+        /// The invisible group that the expression is, if it is one.
+        group: Option<ClosedGroup>,
     },
     /// Continue after a complete operand that starts at `start` and whose
     /// tree has the height `height`: an infix operator may follow.
@@ -218,6 +234,17 @@ enum Step {
     },
     /// Continue the innermost open argument list after an argument.
     AfterArgument,
+}
+
+/// An invisible group that the parser has closed (decision 0034, §3): the
+/// index of its [`SyntaxKind::GroupOpen`] among the group's tokens and the
+/// kind of the node of its contents.
+#[derive(Clone, Copy, Debug)]
+struct ClosedGroup {
+    /// The index of the group's opening token.
+    open: usize,
+    /// The kind of the node of the contents, with inner groups removed.
+    contents: SyntaxKind,
 }
 
 /// An open construct whose inner expression the parser is parsing.
@@ -259,6 +286,16 @@ enum Frame {
         /// The height of the left operand's tree, in nodes.
         height: usize,
     },
+    /// An open invisible group (decision 0034, §3): the parser has started
+    /// a [`SyntaxKind::OperandGroup`] node, added its
+    /// [`SyntaxKind::GroupOpen`] and parses the contents, whose depth is
+    /// counted afresh.
+    Group {
+        /// The position of the group.
+        start: Checkpoint,
+        /// The index of the group's opening token.
+        open: usize,
+    },
     /// A prefix operator whose operand the parser is parsing: it has started
     /// the [`SyntaxKind::PrefixExpr`] node and added the operator.
     Prefix {
@@ -280,6 +317,7 @@ impl Frame {
             Self::Arguments { .. } => 2,
             Self::Comptime { .. }
             | Self::Paren { .. }
+            | Self::Group { .. }
             | Self::Infix { .. }
             | Self::Prefix { .. } => 1,
         }
@@ -447,9 +485,86 @@ impl GroupParser<'_> {
     /// for a function body and `block_contents = { expr_stmt } ,
     /// [ expression ] ;` for a compile-time block (decision 0013, §1).
     fn group(mut self) -> usize {
-        let height = self.contents();
+        let height = if self.contents == Contents::Expansion {
+            self.expansion()
+        } else {
+            self.contents()
+        };
         self.add_trivia();
         height
+    }
+
+    /// Parses the output of a transformer as one expression, as if it stood
+    /// in parentheses (decision 0034, §4), and returns the height of its
+    /// tree: an empty output and tokens after the expression are reported
+    /// (`E0021`, an unexpected token).
+    fn expansion(&mut self) -> usize {
+        let first = self.peek();
+        self.add_trivia();
+        let Some(height) = self.expression() else {
+            self.report_expression_start(first.as_ref(), Position::Operand);
+            self.skip_rest();
+            return 0;
+        };
+        if let Some(token) = self.peek() {
+            // An inactive operator is `E0024` under the insertion site's
+            // operator set (decision 0034, §16).
+            self.report_after_expression(&token, "the end of the expansion");
+            self.skip_rest();
+        }
+        height
+    }
+
+    /// Reports the invisible group `group` where `expected` (a name, a
+    /// path or a type) must stand (`E0021`, decision 0034, §3), labeled on
+    /// the group's first token, with the note naming the operator whose
+    /// operand the group holds.
+    fn report_group(&mut self, group: ClosedGroup, expected: &str) {
+        let symbol = self
+            .tokens
+            .get(group.open)
+            .map(|token| token.text().to_owned())
+            .unwrap_or_default();
+        let first = self
+            .tokens
+            .iter()
+            .skip(group.open + 1)
+            .find(|token| !token.kind().is_trivia())
+            .cloned();
+        let Some(first) = first else {
+            return;
+        };
+        let mut contents = String::new();
+        let mut depth = 0_usize;
+        for token in self.tokens.iter().skip(group.open) {
+            let kind = token.kind();
+            if kind == SyntaxKind::GroupOpen {
+                depth += 1;
+            } else if kind == SyntaxKind::GroupClose {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    break;
+                }
+            } else {
+                contents.push_str(token.text());
+            }
+        }
+        let mut diagnostic = Diagnostic::error(format!(
+            "expected {expected}, found {}",
+            quote(contents.trim())
+        ))
+        .with_code(codes::UNEXPECTED_TOKEN);
+        if !symbol.is_empty() {
+            diagnostic = diagnostic.with_note(format!(
+                "these tokens come from an operand of {}",
+                quote(&symbol)
+            ));
+        }
+        self.error(
+            diagnostic,
+            first.text_range(),
+            format!("expected {expected}"),
+        );
     }
 
     /// Parses the tokens of a type position as one expression, a name with
@@ -595,11 +710,33 @@ impl GroupParser<'_> {
                     start,
                     height,
                     path,
+                    group,
                 } => {
                     if self.peek_kind() == Some(SyntaxKind::LParen) {
                         self.open_call(start, height).map(Ok)
                     } else if path && self.peek_kind() == Some(SyntaxKind::ColonColon) {
-                        self.path_suffix(start, height).map(Ok)
+                        // Decision 0034, §3: a group on the left of `::`
+                        // holds a name, a path or a call.
+                        if let Some(group) = group
+                            && !matches!(
+                                group.contents,
+                                SyntaxKind::NameRef | SyntaxKind::Path | SyntaxKind::Call
+                            )
+                        {
+                            self.report_group(group, "a name or a path");
+                            None
+                        } else {
+                            self.path_suffix(start, height).map(Ok)
+                        }
+                    } else if let Some(group) = group
+                        && self.contents == Contents::Type
+                        && self.frames.is_empty()
+                        && !matches!(group.contents, SyntaxKind::NameRef | SyntaxKind::Path)
+                    {
+                        // Decision 0034, §3: a group in a type position
+                        // holds one name or one path.
+                        self.report_group(group, "a type");
+                        None
                     } else {
                         Some(Ok(Step::Operand { start, height }))
                     }
@@ -660,6 +797,7 @@ impl GroupParser<'_> {
                     start,
                     height,
                     path: false,
+                    group: None,
                 })
             });
         }
@@ -671,11 +809,15 @@ impl GroupParser<'_> {
                     start,
                     height,
                     path: false,
+                    group: None,
                 })
             });
         }
         if kind == Some(SyntaxKind::LParen) {
             return self.open_paren().map(Ok);
+        }
+        if kind == Some(SyntaxKind::GroupOpen) {
+            return self.open_group().map(Ok);
         }
         if let Some(token) = self.peek()
             && let Some(operator) = self.environment.prefix(token.text())
@@ -688,6 +830,7 @@ impl GroupParser<'_> {
                 start,
                 height,
                 path,
+                group: None,
             }));
         }
         let found = self.peek();
@@ -706,6 +849,19 @@ impl GroupParser<'_> {
             Some(Frame::Paren { .. }) => {
                 self.report_expression_start(found.as_ref(), Position::Paren);
                 self.skip_paren_contents();
+                Ok(Step::Complete { height: 0 })
+            }
+            Some(Frame::Group { .. }) => {
+                // An operator that is not active at the insertion site is
+                // `E0024`, such as the `-` of a spliced negative value
+                // (decision 0035, §12).
+                match found.as_ref().filter(|token| is_operator_run(token)) {
+                    Some(token) => {
+                        self.report_expression_start(Some(token), Position::Operand);
+                        self.skip_group_contents();
+                    }
+                    None => self.report_group_contents(),
+                }
                 Ok(Step::Complete { height: 0 })
             }
             Some(Frame::Infix { .. } | Frame::Prefix { .. }) => {
@@ -846,6 +1002,10 @@ impl GroupParser<'_> {
             Some(Frame::Paren { start }) => {
                 let start = *start;
                 Ok(self.close_paren(start, height))
+            }
+            Some(Frame::Group { start, open }) => {
+                let (start, open) = (*start, *open);
+                Ok(self.close_group(start, open))
             }
         }
     }
@@ -1027,7 +1187,7 @@ impl GroupParser<'_> {
             Tokens::Written,
         );
         let (parse, height) =
-            parse_expressions_at(&members, self.environment, levels, self.splices);
+            parse_expressions_at(&members, self.environment, levels, self.splices, false);
         let root = parse.syntax();
         for event in root.preorder_with_tokens() {
             match event {
@@ -1515,6 +1675,7 @@ impl GroupParser<'_> {
                     Frame::Comptime { keyword, .. } => Some(keyword.text_range()),
                     Frame::Arguments { .. }
                     | Frame::Paren { .. }
+                    | Frame::Group { .. }
                     | Frame::Infix { .. }
                     | Frame::Prefix { .. } => None,
                 })
@@ -1522,9 +1683,151 @@ impl GroupParser<'_> {
     }
 
     /// The number of levels that the open frames and the surrounding
-    /// expressions and unsafe blocks add above the next expression.
+    /// expressions and unsafe blocks add above the next expression. Inside
+    /// an invisible group, only the group and the frames inside it count:
+    /// its contents start a fresh count (decision 0034, §3).
     fn open_levels(&self) -> usize {
-        self.base_levels + self.frames.iter().map(Frame::levels).sum::<usize>()
+        let inner = self
+            .frames
+            .iter()
+            .rposition(|frame| matches!(frame, Frame::Group { .. }));
+        inner.map_or_else(
+            || self.base_levels + self.frames.iter().map(Frame::levels).sum::<usize>(),
+            |group| self.frames.iter().skip(group).map(Frame::levels).sum(),
+        )
+    }
+
+    /// Opens an invisible group; the next token is its
+    /// [`SyntaxKind::GroupOpen`] (decision 0034, §3). The group counts as
+    /// one level, and its contents start a fresh count. Returns the next
+    /// step, or `None` after reporting that the expression would be nested
+    /// too deeply.
+    fn open_group(&mut self) -> Option<Step> {
+        let open = self.peek()?;
+        if 1 + self.open_levels() > MAX_EXPRESSION_DEPTH {
+            self.report_too_deep(&open);
+            return None;
+        }
+        self.add_trivia();
+        let index = self.position;
+        let start = self.builder.checkpoint();
+        self.builder.start_node(raw(SyntaxKind::OperandGroup));
+        self.bump();
+        self.frames.push(Frame::Group { start, open: index });
+        Some(Step::Start)
+    }
+
+    /// Closes the innermost open invisible group, which starts at `start`
+    /// and whose opening token has the index `open`, after its contents,
+    /// and returns the step that applies calls and paths to it. Contents
+    /// that are not one expression are an internal compiler error
+    /// (`E0034`, decision 0034, §3): the tokens up to the group's end are
+    /// skipped.
+    fn close_group(&mut self, start: Checkpoint, open: usize) -> Step {
+        match self.peek() {
+            Some(token) if token.kind() == SyntaxKind::GroupClose => {}
+            // An operator that is not active at the insertion site is
+            // `E0024` (decision 0035, §12).
+            Some(token) if is_operator_run(&token) => {
+                self.report_after_expression(&token, "the end of the operand");
+                self.skip_group_contents();
+            }
+            _ => self.report_group_contents(),
+        }
+        if self.peek_kind() == Some(SyntaxKind::GroupClose) {
+            self.bump();
+        }
+        self.frames.pop();
+        self.builder.finish_node();
+        let contents = self.group_contents_kind(open);
+        Step::Postfix {
+            start,
+            height: 1,
+            path: true,
+            group: Some(ClosedGroup { open, contents }),
+        }
+    }
+
+    /// The kind of the node of the contents of the invisible group whose
+    /// opening token has the index `open`, with inner groups removed, as
+    /// the tokens show it: a name, a path, a call or something else.
+    fn group_contents_kind(&self, open: usize) -> SyntaxKind {
+        let mut tokens: Vec<&SyntaxToken> = Vec::new();
+        let mut depth = 0_usize;
+        for token in self.tokens.iter().skip(open) {
+            let kind = token.kind();
+            if kind == SyntaxKind::GroupOpen {
+                depth += 1;
+            } else if kind == SyntaxKind::GroupClose {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    break;
+                }
+            } else if !kind.is_trivia() {
+                tokens.push(token);
+            }
+        }
+        let is_name = |token: &&SyntaxToken| {
+            matches!(token.kind(), SyntaxKind::Ident | SyntaxKind::BoundName)
+        };
+        match tokens.as_slice() {
+            [name] if is_name(name) => SyntaxKind::NameRef,
+            [first, rest @ ..]
+                if is_name(first)
+                    && !rest.is_empty()
+                    && rest.chunks(2).all(|pair| {
+                        matches!(pair, [separator, name]
+                            if separator.kind() == SyntaxKind::ColonColon
+                                && name.kind() == SyntaxKind::Ident)
+                    }) =>
+            {
+                SyntaxKind::Path
+            }
+            [.., last] if last.kind() == SyntaxKind::RParen => SyntaxKind::Call,
+            _ => SyntaxKind::ErrorNode,
+        }
+    }
+
+    /// Reports contents of an invisible group that are not one expression
+    /// (`E0034`, an internal compiler error, decision 0034, §3) and skips
+    /// the tokens up to the group's end into an error node.
+    fn report_group_contents(&mut self) {
+        if let Some(token) = self.peek() {
+            self.error(
+                Diagnostic::error(
+                    "internal compiler error: the tokens of an operand do not form one expression",
+                )
+                .with_code(codes::INTERNAL_ERROR),
+                token.text_range(),
+                "not one expression".to_owned(),
+            );
+        }
+        self.skip_group_contents();
+    }
+
+    /// Skips the tokens up to the end of the innermost invisible group into
+    /// an error node.
+    fn skip_group_contents(&mut self) {
+        if self
+            .peek_kind()
+            .is_none_or(|kind| kind == SyntaxKind::GroupClose)
+        {
+            return;
+        }
+        self.start_node(SyntaxKind::ErrorNode);
+        let mut depth = 0_usize;
+        while let Some(kind) = self.peek_kind() {
+            if depth == 0 && kind == SyntaxKind::GroupClose {
+                break;
+            }
+            if kind == SyntaxKind::GroupOpen {
+                depth += 1;
+            } else if kind == SyntaxKind::GroupClose {
+                depth = depth.saturating_sub(1);
+            }
+            self.bump();
+        }
+        self.builder.finish_node();
     }
 
     /// Opens a pair of parentheses; the next token is its `(` (decision
@@ -1576,6 +1879,7 @@ impl GroupParser<'_> {
             start,
             height: height + 1,
             path: false,
+            group: None,
         }
     }
 
@@ -1766,6 +2070,38 @@ impl GroupParser<'_> {
         self.bump();
         match self.peek() {
             Some(name) if name.kind() == SyntaxKind::Ident => self.bump(),
+            Some(open) if open.kind() == SyntaxKind::GroupOpen => {
+                // Decision 0034, §3: a group of one name or one path
+                // stands for its contents after `::`.
+                self.add_trivia();
+                let index = self.position;
+                let contents = self.group_contents_kind(index);
+                if contents == SyntaxKind::NameRef {
+                    self.bump();
+                    self.bump();
+                    self.bump();
+                } else if contents == SyntaxKind::Path {
+                    self.bump();
+                    self.bump();
+                    while self.peek_kind() == Some(SyntaxKind::ColonColon) {
+                        self.builder.finish_node();
+                        self.builder.start_node_at(start, raw(SyntaxKind::Path));
+                        self.bump();
+                        self.bump();
+                    }
+                    self.bump();
+                } else {
+                    self.builder.finish_node();
+                    self.report_group(
+                        ClosedGroup {
+                            open: index,
+                            contents,
+                        },
+                        "a name",
+                    );
+                    return None;
+                }
+            }
             found => self.report_expected(found.as_ref(), "a name"),
         }
         self.builder.finish_node();
@@ -1773,6 +2109,7 @@ impl GroupParser<'_> {
             start,
             height,
             path: true,
+            group: None,
         })
     }
 
@@ -1801,6 +2138,7 @@ impl GroupParser<'_> {
                 start,
                 height,
                 path: true,
+                group: None,
             })
         } else {
             self.frames.push(Frame::Arguments {
@@ -1853,6 +2191,7 @@ impl GroupParser<'_> {
             start,
             height,
             path: true,
+            group: None,
         })
     }
 
@@ -2219,6 +2558,26 @@ impl GroupParser<'_> {
                     diagnostic = diagnostic.with_help(help);
                 }
                 self.error(diagnostic, closer.text_range(), expectation.to_owned());
+            }
+            // A transformer's output has no closer: the end of the
+            // expansion is labeled on its last token (decision 0034, §16).
+            None if self.contents == Contents::Expansion => {
+                let last = self
+                    .tokens
+                    .iter()
+                    .rev()
+                    .find(|token| !token.kind().is_trivia())
+                    .map_or_else(
+                        || TextRange::empty(TextSize::new(0)),
+                        SyntaxToken::text_range,
+                    );
+                let mut diagnostic =
+                    Diagnostic::error(format!("{expectation}, found the end of the expansion"))
+                        .with_code(codes::UNEXPECTED_TOKEN);
+                if let Some(help) = help {
+                    diagnostic = diagnostic.with_help(help);
+                }
+                self.error(diagnostic, last, expectation.to_owned());
             }
             None => self.reported = true,
         }

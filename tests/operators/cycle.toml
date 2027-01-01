@@ -1,0 +1,23 @@
+# A request that closes a cycle (decision 0034, §7): `digits`' block needs `main` finalized for
+# `base()`, and `main`'s block expands `<>`, a request into `digits`: `E0041` (a circular
+# compile-time dependency between modules), labeled "needs module `digits` finalized" on the
+# operator token of the use, with the chain note. `main`'s block fails, so `seven` is not
+# declared (`E0005`, an unknown name).
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0041"
+message = "circular compile-time dependency between modules `digits` and `main`"
+file = "src/digits.bs"
+line = 12
+column = 47
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `seven` in this file"
+file = "src/main.bs"
+line = 12
+column = 5

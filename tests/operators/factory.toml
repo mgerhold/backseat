@@ -1,0 +1,8 @@
+# Expansion belongs to the static phase of a factory (decision 0034, §4; decision 0029, §3): the
+# use `1 <> 2` in the static function of the class that `Box` creates expands before any call,
+# the same for `Box(I32)` and `Box(Unit)`; `main` returns `Box(Unit)::size()`, 2.
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 2

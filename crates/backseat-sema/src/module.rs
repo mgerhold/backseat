@@ -113,7 +113,17 @@ impl ModuleOf {
                 break ast.module_path(module).map(|_| module);
             }
             passed.push(current);
-            let Some(parent) = ast.parent(current) else {
+            // The root of an expansion has no parent: its nodes belong to
+            // the module of the use, the insertion site (decision 0034, §4).
+            let parent = ast
+                .parent(current)
+                .or_else(|| match ast.provenance(current) {
+                    Some(backseat_ast::Provenance::Expanded { use_, .. }) => {
+                        Some(NodeId::Expr(*use_))
+                    }
+                    _ => None,
+                });
+            let Some(parent) = parent else {
                 break None;
             };
             #[cfg(test)]

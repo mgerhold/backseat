@@ -770,6 +770,50 @@ pub(crate) fn memo_unit(
     Ok(body.function)
 }
 
+/// Builds and validates the evaluation unit of a transformer run, named
+/// `name` (decision 0034, §5): a call of the transformer `transformer` with
+/// the operand sequences `operands`, whose result it returns. The call has
+/// no span, so the transformer's frame gets no call-stack label; the
+/// failure of a run is labeled at the use instead.
+///
+/// # Errors
+///
+/// Returns [`BuildFailure::CalleeSignatureErrors`] if the transformer's
+/// signature has errors, and a [`BuildFailure::Internal`] if the unit does
+/// not pass validation against the program table.
+pub(crate) fn transformer_unit(
+    db: &Database,
+    name: &str,
+    transformer: FunctionId,
+    operands: &[backseat_interpreter::TokenSequenceHandle],
+) -> Result<Function, BuildFailure> {
+    let table = db.program_table().as_ref().map_err(Clone::clone)?;
+    let transformer = table.func_id(transformer)?;
+    if table.is_erroneous(db, transformer) {
+        return Err(BuildFailure::CalleeSignatureErrors);
+    }
+    let mut body = Body::new(name, backseat_ir::Type::TokenSequence)?;
+    let target = body.next_block()?;
+    body.finish(Terminator {
+        kind: TerminatorKind::Call {
+            callee: Constant::Function(transformer).into(),
+            args: operands
+                .iter()
+                .map(|&operand| Constant::TokenSequence(operand).into())
+                .collect(),
+            destination: LocalId::RETURN_PLACE.into(),
+            target,
+        },
+        span: None,
+    })?;
+    body.finish(Terminator {
+        kind: TerminatorKind::Return,
+        span: None,
+    })?;
+    table.validate(db, &body.function, table.unit_id)?;
+    Ok(body.function)
+}
+
 /// Builds and validates the evaluation unit of a hook run, named `name`
 /// (decision 0026-initialization-hooks-and-edit-ownership, §7): a
 /// zero-parameter function returning `Unit` that calls the handler
@@ -1804,6 +1848,11 @@ impl<'db> Builder<'db> {
             Expr::Class(class) => self.class(body, (expr, *class), destination)?,
             // A group is its contents (decision 0032-operator-syntax, §11).
             Expr::Group { inner } => self.expr(body, *inner, destination)?,
+            // An operator use is its expansion (decision 0034, §4).
+            Expr::Operator { .. } => {
+                let root = self.expansion(expr)?;
+                self.expr(body, root, destination)?;
+            }
             // In a compile-time-only function, `comptime e` is evaluated per
             // call: it is `e` (decision 0022-factories-and-identity, §1).
             Expr::Comptime { operand } if self.compile_time_only => {
@@ -1815,7 +1864,6 @@ impl<'db> Builder<'db> {
             | Expr::Unit
             | Expr::TokenSequence(_)
             | Expr::Path { .. }
-            | Expr::Operator { .. }
             | Expr::Error => {
                 let value = self.value(expr, node)?;
                 body.assign(destination, value, self.span(expr));
@@ -1963,6 +2011,13 @@ impl<'db> Builder<'db> {
         }
     }
 
+    /// The root of the expansion of the operator use `expr`; a use whose
+    /// expansion failed has no value, like a failed evaluation (its cause
+    /// is reported where it is, decision 0034, §5).
+    fn expansion(&self, expr: ExprId) -> Result<ExprId, BuildFailure> {
+        crate::expansion::expansion_root(self.db, expr).ok_or(BuildFailure::MissingValue)
+    }
+
     /// The operand of the argument `expr` of a call or of a splice: the
     /// operand that an expression other than a call, an unsafe block or a
     /// literal with splices evaluates to ([`value`](Self::value)), or a copy
@@ -1977,15 +2032,13 @@ impl<'db> Builder<'db> {
         let evaluated = match node {
             // A group is its contents (decision 0032-operator-syntax, §11).
             Expr::Group { inner } => return self.operand(body, *inner),
+            Expr::Operator { .. } => return self.operand(body, self.expansion(expr)?),
             Expr::Call { .. } | Expr::Unsafe { .. } | Expr::Class(_) => true,
             Expr::Comptime { .. } => self.compile_time_only,
             Expr::TokenSequence(tokens) => !tokens.splices().is_empty(),
-            Expr::IntLiteral(_)
-            | Expr::Name(_)
-            | Expr::Unit
-            | Expr::Path { .. }
-            | Expr::Operator { .. }
-            | Expr::Error => false,
+            Expr::IntLiteral(_) | Expr::Name(_) | Expr::Unit | Expr::Path { .. } | Expr::Error => {
+                false
+            }
         };
         if evaluated {
             let ty = self
@@ -2040,10 +2093,10 @@ impl<'db> Builder<'db> {
                     .ok_or(BirBuildError::MissingTokenSequenceHandle { expr })?;
                 Ok(Constant::TokenSequence(handle).into())
             }
-            // Calls, unsafe blocks, class expressions and groups are built
-            // by `expr` and `operand`, which never ask for their value. A
-            // path that is not called is not supported yet, and so is an
-            // operator (`E0023`).
+            // Calls, unsafe blocks, class expressions, groups and operator
+            // uses (through their expansions) are built by `expr` and
+            // `operand`, which never ask for their value. A path that is not
+            // called is not supported yet (`E0023`).
             Expr::Call { .. }
             | Expr::Unsafe { .. }
             | Expr::Path { .. }

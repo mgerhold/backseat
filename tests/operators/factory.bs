@@ -1,0 +1,21 @@
+precedence Joining;
+
+infix operator <> (Joining, left) = join;
+
+function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    rhs
+}
+
+function Box(T: Type) ~> Type {
+    class {
+        value: T;
+
+        function size() ~> I32 {
+            1 <> 2
+        }
+    }
+}
+
+function main() ~> I32 {
+    Box(I32)::size() <> Box(Unit)::size()
+}

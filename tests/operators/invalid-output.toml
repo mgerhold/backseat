@@ -1,0 +1,23 @@
+# An invalid output (C16, decision 0034, §9, §11, Examples): `$(lhs) +` is `E0021` (an
+# unexpected token) on the `+` in `digits.bs`'s literal, and `unit` where `I32` is expected is
+# `E0012` (mismatched types) on `unit` in the literal; both have the trace "expanded from this
+# use of `<+>`" (or `<->`) and "operator declared here". The program declares `+` itself, since
+# the prelude has no operators yet.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected an expression, found the end of the expansion"
+file = "src/digits.bs"
+line = 8
+column = 15
+
+[[diagnostics]]
+severity = "error"
+code = "E0012"
+message = "mismatched types: expected `I32`, found `Unit`"
+file = "src/digits.bs"
+line = 12
+column = 8

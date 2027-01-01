@@ -1,0 +1,13 @@
+# A transformer by path (decision 0034, §1, Examples) that names a function of another module
+# declared without `export` is `E0067` (a declaration that is not exported), reported once for
+# the declaration; its uses are error nodes without further diagnostics.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0067"
+message = "function `join` of module `helpers` is not exported"
+file = "src/digits.bs"
+line = 3
+column = 53

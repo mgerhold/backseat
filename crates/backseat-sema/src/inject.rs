@@ -67,7 +67,7 @@ const UNEXPECTED_TOKEN: &str = "E0021";
 /// The label on the `inject` call of a problem of its tokens.
 const TOKENS_INJECTED_HERE: &str = "these tokens are injected here";
 /// The label on the `inject` call of a duplicate.
-const INJECTED_HERE: &str = "injected here";
+pub(crate) const INJECTED_HERE: &str = "injected here";
 
 /// Serves a call of `inject` with the token sequence `handle` at the span
 /// `call`, for the host that serves the run of `block` (`None` for an
@@ -131,9 +131,18 @@ pub(crate) fn inject(
         } else {
             Fragment::Declarations
         },
+        // The injected fragment sees the operator set of its insertion site
+        // (decision 0034, §6).
+        &crate::expansion::environment(db, target),
     )
     .map_err(|error| internal(error.to_string()))?;
-    let problems = check(&parse, closer, call, class.is_some());
+    let problems: Vec<InjectionProblem> = check(&parse, closer, call, class.is_some())
+        .into_iter()
+        .map(|problem| InjectionProblem {
+            diagnostic: crate::expansion::with_import_suggestions(db, problem.diagnostic, target),
+            ..problem
+        })
+        .collect();
     if !problems.is_empty() {
         return Err(rejected(Rejection::Injection(problems)));
     }

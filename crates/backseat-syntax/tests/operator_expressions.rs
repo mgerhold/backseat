@@ -112,6 +112,7 @@ fn grouping(expression: &Expr) -> String {
             grouping(&prefix.operand().unwrap())
         ),
         Expr::Paren(paren) => format!("[{}]", grouping(&paren.inner().unwrap())),
+        Expr::Group(group) => format!("⟦{}⟧", grouping(&group.inner().unwrap())),
         Expr::Call(call) => {
             let arguments: Vec<_> = call
                 .argument_list()

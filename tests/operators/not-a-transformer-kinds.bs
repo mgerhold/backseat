@@ -1,0 +1,20 @@
+precedence Joining;
+
+infix operator <> (Joining, left) = putchar;
+infix operator <+> (Joining, left) = inject;
+infix operator <-> (Joining, left) = made;
+infix operator <*> (Joining, left) = Point;
+
+unsafe extern function putchar(c: I32) ~> I32;
+
+comptime {
+    inject(`{ function made(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence { lhs } }`);
+}
+
+class Point {
+    x: I32;
+}
+
+function main() ~> I32 {
+    (1 <> 2) <+> (3 <-> 4) <*> 5
+}

@@ -129,7 +129,7 @@ fn members_of(sources: &mut SourceMap, text: &str) -> (FileId, Parse) {
         .iter()
         .map(|token| (token.kind(), lexed.token_text(*token)))
         .collect();
-    let parse = parse_members(file, TextSize::new(0), tokens).unwrap();
+    let parse = parse_members(file, TextSize::new(0), tokens, &OperatorEnvironment::new()).unwrap();
     assert_eq!(parse.syntax().to_string(), text, "not lossless");
     (file, parse)
 }

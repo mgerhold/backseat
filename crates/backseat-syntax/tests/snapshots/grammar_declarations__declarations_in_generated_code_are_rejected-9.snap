@@ -1,0 +1,7 @@
+---
+source: crates/backseat-syntax/tests/grammar_declarations.rs
+expression: "render(&sources, &parse)"
+---
+[E0083] operator imports are not allowed in generated code @ 1:1 "import"
+  label: in generated code
+  note: a module's grammar is fixed before compile-time code runs

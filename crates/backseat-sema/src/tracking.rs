@@ -237,6 +237,9 @@ pub(crate) enum Computed {
     Site(EvaluationSite, Option<TypeHandle>),
     /// The checked BIR of a function.
     Bir(FunctionId, Option<TypeHandle>),
+    /// The expansion of an outermost operator use with the expansions of
+    /// the uses in its output (decision 0034, §8).
+    Expansion(backseat_ast::ExprId),
 }
 
 /// The counters of the tracker in test builds (see the
@@ -728,6 +731,67 @@ impl<K: Clone + Eq + Hash, V> Memo<K, V> {
         tracker.merge(&entry.record);
         self.entries.borrow_mut().insert(key, Rc::clone(&entry));
         entry
+    }
+
+    /// The result of `key` like [`get`](Self::get), for a computation that
+    /// can fail: a failed one is not memoized, and what it recorded is
+    /// passed on to the enclosing frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `compute`.
+    pub(crate) fn try_get<E>(
+        &self,
+        tracker: &Tracker,
+        key: K,
+        computed: Computed,
+        compute: impl FnOnce() -> Result<V, E>,
+    ) -> Result<Rc<Entry<V>>, E> {
+        let known = self.entries.borrow().get(&key).cloned();
+        if let Some(entry) = known {
+            if tracker.is_valid(&entry.record) {
+                tracker.merge(&entry.record);
+                return Ok(entry);
+            }
+            tracker.discarded(computed);
+        }
+        let (value, captured) = tracker.capture(compute);
+        let value = match value {
+            Ok(value) => value,
+            Err(error) => {
+                tracker.pass_on(captured);
+                return Err(error);
+            }
+        };
+        tracker.pass_up(captured.diagnostics);
+        tracker.computed(computed);
+        let entry = Rc::new(Entry {
+            value,
+            record: captured.record,
+        });
+        tracker.merge(&entry.record);
+        self.entries.borrow_mut().insert(key, Rc::clone(&entry));
+        Ok(entry)
+    }
+
+    /// The number of memoized results, valid or not.
+    pub(crate) fn len(&self) -> usize {
+        self.entries.borrow().len()
+    }
+
+    /// The memoized result of `key` if it is valid, with its record merged
+    /// into the enclosing frame, without computing anything.
+    pub(crate) fn read(&self, tracker: &Tracker, key: &K) -> Option<Rc<Entry<V>>> {
+        let entry = self.peek(tracker, key)?;
+        tracker.merge(&entry.record);
+        Some(entry)
+    }
+
+    /// The latest memoized result of `key`, valid or not, without
+    /// computing or recording anything: for results of the construction
+    /// that are read after it ended, when no event can change them again.
+    pub(crate) fn latest(&self, key: &K) -> Option<Rc<Entry<V>>> {
+        self.entries.borrow().get(key).cloned()
     }
 
     /// The memoized result of `key` if it is valid, without computing or

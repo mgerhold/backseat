@@ -1,0 +1,11 @@
+precedence Joining;
+
+infix operator <> (Joining, left) = join;
+
+function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    missing
+}
+
+function main() ~> I32 {
+    1 <> 2 <> 3
+}

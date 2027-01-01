@@ -342,9 +342,8 @@ fn check_statement(
                 }
             }
         }
-        // The parser has reported the error; an operator is not supported
-        // yet (`E0023`, reported by type checking).
-        Expr::Error | Expr::Operator { .. } => None,
+        // The parser has reported the error.
+        Expr::Error => None,
         Expr::IntLiteral(_)
         | Expr::Name(_)
         | Expr::Call { .. }
@@ -354,7 +353,8 @@ fn check_statement(
         | Expr::TokenSequence(_)
         | Expr::Path { .. }
         | Expr::Class(_)
-        | Expr::Group { .. } => {
+        | Expr::Group { .. }
+        | Expr::Operator { .. } => {
             diagnostics.push(
                 with_primary(
                     Diagnostic::error("an initialization can only register hooks")

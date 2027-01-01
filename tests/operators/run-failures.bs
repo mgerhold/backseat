@@ -1,0 +1,51 @@
+precedence Joining;
+
+infix operator <=> (Joining, left) = reads;
+infix operator <&> (Joining, left) = injects;
+infix operator <^> (Joining, left) = calls_extern;
+infix operator <%> (Joining, left) = recurses;
+
+unsafe extern function putchar(c: I32) ~> I32;
+
+function reads(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    read_env(`{ PORT }`);
+    lhs
+}
+
+function injects(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    inject(`{ function f() ~> I32 { 1 } }`);
+    lhs
+}
+
+function calls_extern(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    unsafe { putchar(65) };
+    lhs
+}
+
+function down(n: TokenSequence) ~> TokenSequence {
+    down(n)
+}
+
+function recurses(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    down(lhs)
+}
+
+function a() ~> I32 {
+    1 <=> 2
+}
+
+function b() ~> I32 {
+    3 <&> 4
+}
+
+function c() ~> I32 {
+    5 <^> 6
+}
+
+function d() ~> I32 {
+    7 <%> 8
+}
+
+function main() ~> I32 {
+    0
+}

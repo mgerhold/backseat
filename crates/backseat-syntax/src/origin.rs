@@ -322,6 +322,17 @@ impl SpanMap {
             .and_then(|(_, origin)| origin.splice)
     }
 
+    /// The origin of the token that contains the start of `range`, for
+    /// tokens with origins, or `None` for contiguous text (whose tokens are
+    /// written where the CST's ranges say).
+    #[must_use]
+    pub fn origin(&self, range: TextRange) -> Option<TokenOrigin> {
+        self.origins
+            .as_ref()
+            .and_then(|origins| origins.at(range.start()))
+            .map(|&(_, origin)| origin)
+    }
+
     /// The file of the parsed text.
     #[must_use]
     pub const fn file(&self) -> FileId {

@@ -6,7 +6,7 @@
 //! store.
 
 use backseat_base::Span;
-use backseat_syntax::{Fixity, SyntaxKind};
+use backseat_syntax::{Fixity, SyntaxKind, TokenOrigin};
 
 use crate::id::{
     AttributeId, BindingId, BlockId, ClassId, ExprId, ExternFunctionId, FunctionId, MemberId,
@@ -135,6 +135,8 @@ pub struct Import {
     /// The symbol of an operator import, `<>` in `import digits::operator
     /// <>;` (decision 0033, §10), whose segments are the module's path.
     operator: Option<String>,
+    /// The span of the symbol of an operator import.
+    operator_span: Option<Span>,
 }
 
 impl Import {
@@ -146,6 +148,7 @@ impl Import {
             after_declaration: false,
             erroneous: false,
             operator: None,
+            operator_span: None,
         }
     }
 
@@ -158,6 +161,7 @@ impl Import {
             after_declaration: false,
             erroneous: true,
             operator: None,
+            operator_span: None,
         }
     }
 
@@ -208,6 +212,23 @@ impl Import {
     pub fn operator(&self) -> Option<&str> {
         self.operator.as_deref()
     }
+
+    /// The import with the span of its operator symbol (decision 0034,
+    /// §12: hover and go-to-definition on the symbol of an operator
+    /// import).
+    #[must_use]
+    pub fn with_operator_span(self, span: Option<Span>) -> Self {
+        Self {
+            operator_span: span,
+            ..self
+        }
+    }
+
+    /// The span of the symbol of an operator import, if it has one.
+    #[must_use]
+    pub const fn operator_span(&self) -> Option<Span> {
+        self.operator_span
+    }
 }
 
 /// An operator declaration, `export infix operator <> (Joining, left) =
@@ -230,6 +251,9 @@ pub struct OperatorDecl {
     associativity: Option<Ident>,
     /// The transformer: a name or a path, empty if missing.
     transformer: Vec<Ident>,
+    /// The span of the symbol (decision 0034, §11: "operator declared
+    /// here"), if it has one.
+    symbol_span: Option<Span>,
 }
 
 impl OperatorDecl {
@@ -252,7 +276,25 @@ impl OperatorDecl {
             group,
             associativity,
             transformer,
+            symbol_span: None,
         }
+    }
+
+    /// The declaration with the span of its symbol.
+    #[must_use]
+    pub fn with_symbol_span(self, span: Option<Span>) -> Self {
+        Self {
+            symbol_span: span,
+            ..self
+        }
+    }
+
+    /// The span of the symbol, if it has one: the label "operator declared
+    /// here" and the target of go-to-definition on an operator use
+    /// (decision 0034, §11, §12).
+    #[must_use]
+    pub const fn symbol_span(&self) -> Option<Span> {
+        self.symbol_span
     }
 
     /// Whether the declaration is written with `export`.
@@ -1500,6 +1542,75 @@ pub enum Referent {
     /// A type or an intrinsic of the built-in scope, by its name, e.g. `I32`
     /// or `inject`.
     Builtin(String),
+}
+
+/// One token of an operand of an operator use, as the transformer receives
+/// it (decision 0034, §3).
+///
+/// It has its kind, its text, its origin and, for a bound name of injected
+/// code, its referent (decision 0035, §13).
+///
+/// Lowering records the tokens of each operand of an
+/// [`Expr::Operator`] from its first to its last
+/// token, inner trivia included ([`Ast::operand_tokens`](crate::Ast::operand_tokens)).
+/// A token written in a file has the origin `written(span, use)`, where
+/// `use` is the span of the whole use, so that the span of a node built
+/// from several tokens of the operands runs from the first to the last
+/// (decision 0021, §8); a token of generated code keeps the origin it has
+/// there.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct OperandToken {
+    /// The kind of the token.
+    kind: SyntaxKind,
+    /// The text of the token.
+    text: String,
+    /// Where the token comes from.
+    origin: TokenOrigin,
+    /// The referent of a bound name; `None` for every other token.
+    referent: Option<Referent>,
+}
+
+impl OperandToken {
+    /// A token with the kind `kind`, the text `text`, the origin `origin`
+    /// and, for a bound name, the referent `referent`.
+    #[must_use]
+    pub fn new(
+        kind: SyntaxKind,
+        text: impl Into<String>,
+        origin: TokenOrigin,
+        referent: Option<Referent>,
+    ) -> Self {
+        Self {
+            kind,
+            text: text.into(),
+            origin,
+            referent,
+        }
+    }
+
+    /// The kind of the token.
+    #[must_use]
+    pub const fn kind(&self) -> SyntaxKind {
+        self.kind
+    }
+
+    /// The text of the token.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Where the token comes from.
+    #[must_use]
+    pub const fn origin(&self) -> TokenOrigin {
+        self.origin
+    }
+
+    /// The referent of a bound name.
+    #[must_use]
+    pub const fn referent(&self) -> Option<&Referent> {
+        self.referent.as_ref()
+    }
 }
 
 /// One unparsed token of a [`TokenSequence`]: its kind, its text and its

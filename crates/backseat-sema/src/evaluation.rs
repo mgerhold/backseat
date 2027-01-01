@@ -641,6 +641,9 @@ enum Activity {
     /// The miss of a memo entry (decision 0022-factories-and-identity,
     /// §8): a nested evaluation that counts as one level of nesting.
     Memo(MemoId),
+    /// The run of the transformer of an operator use (decision 0034, §5):
+    /// an evaluation that counts as one level of nesting.
+    Expand(ExprId),
 }
 
 /// The next level of the longest chain of nested evaluations below an
@@ -672,7 +675,7 @@ impl Activity {
     const fn is_level(self) -> bool {
         matches!(
             self,
-            Self::Evaluate(..) | Self::Run(_) | Self::Check(_) | Self::Memo(_)
+            Self::Evaluate(..) | Self::Run(_) | Self::Check(_) | Self::Memo(_) | Self::Expand(_)
         )
     }
 }
@@ -1238,9 +1241,11 @@ impl EvaluationState {
             .filter_map(|active| match active.activity {
                 Activity::Evaluate(site, _) => Some(Work::Site(site)),
                 Activity::Memo(id) => Some(Work::Memo(id, None)),
-                Activity::Build(..) | Activity::Run(_) | Activity::Check(_) | Activity::Fix(_) => {
-                    None
-                }
+                Activity::Build(..)
+                | Activity::Run(_)
+                | Activity::Check(_)
+                | Activity::Fix(_)
+                | Activity::Expand(_) => None,
             })
             .collect()
     }
@@ -1272,7 +1277,10 @@ impl EvaluationState {
             .find_map(|active| match active.activity {
                 Activity::Run(origin) | Activity::Check(origin) => Some(Unit::Run(origin)),
                 Activity::Fix(field) => Some(Unit::Field(field)),
-                Activity::Build(..) | Activity::Evaluate(..) | Activity::Memo(_) => None,
+                Activity::Build(..)
+                | Activity::Evaluate(..)
+                | Activity::Memo(_)
+                | Activity::Expand(_) => None,
             })
     }
 
@@ -1291,7 +1299,8 @@ impl EvaluationState {
                 | Activity::Evaluate(..)
                 | Activity::Check(_)
                 | Activity::Fix(_)
-                | Activity::Memo(_) => None,
+                | Activity::Memo(_)
+                | Activity::Expand(_) => None,
             })
     }
 
@@ -1318,6 +1327,13 @@ impl EvaluationState {
     #[cfg(test)]
     pub(crate) fn pop_run(&self, id: u64) {
         self.pop(id);
+    }
+
+    /// Whether the BIR of the function `function` (outside created types)
+    /// is being built on the active stack: a transformer run that needs it
+    /// depends on its own result (decision 0034, §7).
+    pub(crate) fn is_building(&self, function: FunctionId) -> bool {
+        self.position(Activity::Build(function, None)).is_some()
     }
 
     /// The position of `activity` on the active stack, if it is in progress.
@@ -1351,7 +1367,8 @@ impl EvaluationState {
                 | Activity::Run(_)
                 | Activity::Check(_)
                 | Activity::Fix(_)
-                | Activity::Memo(_) => None,
+                | Activity::Memo(_)
+                | Activity::Expand(_) => None,
             })
             .collect();
         let step = match closing {
@@ -1868,6 +1885,11 @@ pub(crate) fn check_block(
             .evaluation_state()
             .push(Activity::Check(Origin::Block(block)));
         let result = ensure_owner(db, Owner::Block(block));
+        if result.is_ok() {
+            // The uses of the body expand with the block as the unit of
+            // their requests (decision 0034, §7).
+            crate::expansion::expand_block(db, block);
+        }
         let state = db.evaluation_state();
         state.pop(id);
         if result.is_err() {
@@ -3070,6 +3092,163 @@ fn run_unit(
     (result, uncached)
 }
 
+/// How the run of a transformer ended (see [`run_transformer`]).
+pub(crate) enum TransformerRun {
+    /// The transformer returned the sequence.
+    Output(TokenSequenceHandle),
+    /// The run failed with these diagnostics, labeled as in a block's run
+    /// without a site; empty if the cause is reported where it is (a
+    /// callee with errors, a cycle).
+    Failed(Vec<Diagnostic>),
+    /// The run was canceled or a build it started stopped: nothing is
+    /// recorded.
+    Stopped,
+    /// A violated compiler invariant, with its description.
+    Internal(String),
+}
+
+/// Runs the transformer unit `unit` of the operator use `use_` (decision
+/// 0034, §5): an evaluation with the step budget `steps`, the call-depth
+/// limit of the execution policy and no capabilities, that counts as one
+/// level of nesting inside the evaluations on the active stack; `site` is
+/// the use's operator token, the label of a nesting failure. Returns how
+/// the run ended and the number of steps it executed.
+pub(crate) fn run_transformer(
+    db: &Database,
+    use_: ExprId,
+    unit: Rc<Function>,
+    steps: u64,
+    site: Option<Span>,
+) -> (TransformerRun, u64) {
+    let policy = db.execution_policy();
+    let limit = policy.max_evaluation_nesting;
+    let state = db.evaluation_state();
+    let below = u32::try_from(state.depth()).unwrap_or(u32::MAX);
+    let id = state.push(Activity::Expand(use_));
+    if below >= limit {
+        let (names, depth, _) = stack_chain(db, id);
+        state.pop(id);
+        let note = format!("nesting: {} ({})", chain_note(&names, false), levels(depth));
+        return (
+            TransformerRun::Failed(vec![nesting_diagnostic_at(db, site, note)]),
+            0,
+        );
+    }
+    let mut host = SemaHost::new(db, Some(limit.saturating_sub(below)));
+    host.transformer = true;
+    host.creation = crate::created::Run::new(Some(crate::created::Owner::Expansion(use_)));
+    let mut budget = policy.clone();
+    budget.max_steps = steps;
+    let (result, spent) = stacker::maybe_grow(STACK_RED_ZONE, STACK_SEGMENT, || {
+        backseat_interpreter::evaluate_counted(&host, unit, &budget)
+    });
+    host.finish_creations();
+    if let Err(Stopped::Failed(error)) = &result {
+        host.note_program_error(error);
+    }
+    let stop = host.stop.take();
+    let too_deep = host.too_deep.get();
+    let chain = if too_deep.is_some() {
+        stack_chain(db, id)
+    } else {
+        (Vec::new(), 0, 0)
+    };
+    state.pop(id);
+    if stop.is_some() {
+        state.abandon(id);
+        return (TransformerRun::Stopped, spent);
+    }
+    if let Some(deep) = too_deep {
+        let (names, below_levels, _) = chain;
+        let note = too_deep_note_after(db, names, below_levels, Some(deep));
+        finish(db, id);
+        return (
+            TransformerRun::Failed(vec![nesting_diagnostic_at(db, site, note)]),
+            spent,
+        );
+    }
+    finish(db, id);
+    let run = match result {
+        Ok(Value::TokenSequence(handle)) => TransformerRun::Output(handle),
+        Ok(value) => TransformerRun::Internal(format!(
+            "the transformer returned `{}`, not a token sequence",
+            Constant::from(value)
+        )),
+        Err(Stopped::Failed(error)) => transformer_failure(db, &host, &error, policy.max_steps),
+        Err(Stopped::Canceled { .. }) => TransformerRun::Stopped,
+        Err(Stopped::Abandoned { stack }) => {
+            TransformerRun::Internal(abandoned_without_reason(stack).to_string())
+        }
+    };
+    (run, spent)
+}
+
+/// The failure of a transformer run with `error` (decision 0034, §11), as
+/// the diagnostics of a block's run without a site: a budget, a program
+/// error, a denied capability, `inject` or an extern call. A step budget
+/// is reported with the whole budget `budget` that the runs of the use
+/// share.
+fn transformer_failure(
+    db: &Database,
+    host: &SemaHost<'_>,
+    error: &EvaluationError,
+    budget: u64,
+) -> TransformerRun {
+    let diagnostic = match &error.kind {
+        EvaluationErrorKind::StepBudgetExhausted { .. } => {
+            let shared = EvaluationError {
+                kind: EvaluationErrorKind::StepBudgetExhausted { budget },
+                stack: error.stack.clone(),
+            };
+            budget_diagnostic_at(
+                db,
+                None,
+                &shared,
+                STEP_BUDGET_EXHAUSTED,
+                "this may be endless recursion or a very long computation",
+            )
+        }
+        EvaluationErrorKind::CallDepthExceeded { .. } => budget_diagnostic_at(
+            db,
+            None,
+            error,
+            CALL_DEPTH_EXCEEDED,
+            "this may be endless recursion",
+        ),
+        EvaluationErrorKind::Host(Refusal::HasErrors | Refusal::Cycle { .. }) => {
+            return TransformerRun::Failed(Vec::new());
+        }
+        EvaluationErrorKind::Host(Refusal::Denied(capability)) => {
+            intrinsics::denied_diagnostic(db, None, error, capability)
+        }
+        EvaluationErrorKind::Host(Refusal::Extern(function)) => {
+            extern_call_diagnostic(db, None, error, *function)
+        }
+        EvaluationErrorKind::ArithmeticOverflow { .. } => {
+            intrinsics::overflow_diagnostic(db, None, error)
+        }
+        EvaluationErrorKind::Host(Refusal::Rejected)
+        | EvaluationErrorKind::Mismatch { .. }
+        | EvaluationErrorKind::PathCallArgumentCount { .. }
+        | EvaluationErrorKind::PathCallArgumentType { .. } => match host.rejection.take() {
+            Some(rejection) => {
+                return TransformerRun::Failed(intrinsics::rejected_diagnostics(
+                    db, None, error, rejection,
+                ));
+            }
+            None => {
+                return TransformerRun::Internal(
+                    rejected_without_reason(error.clone()).to_string(),
+                );
+            }
+        },
+        EvaluationErrorKind::Host(Refusal::Internal(_)) | EvaluationErrorKind::Internal(_) => {
+            return TransformerRun::Internal(error.to_string());
+        }
+    };
+    TransformerRun::Failed(vec![diagnostic])
+}
+
 /// The failure of the evaluation `id` of `site` (unit `unit`), requested by
 /// `via`, with the interpreter's `error`, and the reason `rejection` that the
 /// host recorded if it rejected an intrinsic request; reports budget errors
@@ -3829,7 +4008,10 @@ fn stack_chain(db: &Database, upto: ActivityId) -> (Vec<String>, u32, usize) {
                 crate::construct::run_module(ast, origin)
             }
             Activity::Fix(field) => ast.module_of(field),
-            Activity::Build(..) | Activity::Evaluate(..) | Activity::Memo(_) => None,
+            Activity::Build(..)
+            | Activity::Evaluate(..)
+            | Activity::Memo(_)
+            | Activity::Expand(_) => None,
         };
         if let Some(unit_module) = unit_module {
             if module.is_some_and(|known| known != unit_module) {
@@ -3849,6 +4031,10 @@ fn stack_chain(db: &Database, upto: ActivityId) -> (Vec<String>, u32, usize) {
             Activity::Memo(id) => {
                 evaluations += 1;
                 Some(crate::memo::factory_name(db, id))
+            }
+            Activity::Expand(use_) => {
+                evaluations += 1;
+                Some(crate::expansion::unit_name(db, use_))
             }
             Activity::Build(..) | Activity::Fix(_) => None,
         };
@@ -3954,6 +4140,10 @@ struct SemaHost<'db> {
     /// The lookups of static functions served to the run, for the labels of
     /// a per-call failure (decision 0029-parameter-dependent-paths, §9).
     lookups: crate::dependent::Lookups,
+    /// Whether the host serves a transformer run, which is granted no
+    /// capability, whatever the execution policy grants (decision 0034,
+    /// §5).
+    transformer: bool,
 }
 
 impl<'db> SemaHost<'db> {
@@ -3981,6 +4171,7 @@ impl<'db> SemaHost<'db> {
             run: None,
             creation: crate::created::Run::new(None),
             lookups: crate::dependent::Lookups::default(),
+            transformer: false,
         }
     }
 
@@ -4111,7 +4302,8 @@ impl Host for SemaHost<'_> {
     /// Serves `read_env` through the capability gate (see
     /// [`intrinsics::read_env`]) and records why it rejects a request.
     fn read_env(&self, name: TokenSequenceHandle) -> Result<i32, HostError> {
-        intrinsics::read_env(self.db, name).map_err(|failure| self.refuse(failure))
+        intrinsics::read_env(self.db, name, self.transformer)
+            .map_err(|failure| self.refuse(failure))
     }
 
     /// Serves `inject` for the run of the block or hook that the host

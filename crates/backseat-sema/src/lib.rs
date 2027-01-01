@@ -294,8 +294,8 @@
 //!   is neither a type (`E0007`) nor a value (`E0008`). Operator imports
 //!   (`import digits::operator <>;`) and operator declarations add no names;
 //!   the operator sets check them before the expressions are parsed. An
-//!   operator application that reaches type checking is still `E0023`
-//!   (``operators are not supported yet``) until operators are lowered.
+//!   operator use is expanded by its transformer (see
+//!   [Transformers and expansion](#transformers-and-expansion)).
 //! - **Qualified paths** (§7): in code and type positions, `a::b::Name`
 //!   names a declaration of another module, `shapes::Point::seen` a static
 //!   function of its class; the path is resolved segment by segment, child
@@ -999,9 +999,12 @@
 //!   host builds a new sequence from the literal's tokens: a non-negative
 //!   `I32` becomes one decimal integer literal token, a type its name as an
 //!   identifier, and a token sequence its tokens, which keep their origins.
-//!   A negative `I32` is refused (`E0057` at evaluation, which fails the
-//!   evaluation; a block rolls back), with the help ``splicing a negative
-//!   value is not supported yet``. A marked path of the literal is one bound
+//!   A negative `I32` becomes the prefix `-` and its digits inside one
+//!   invisible operand group, `((-2147483647) - 1)` for the smallest value
+//!   (decision 0035-hygiene-bound-names, §12), so `$(n) * 2` with `n = -3`
+//!   means `(-3) * 2`; the `-` means what it means at the insertion site,
+//!   and without an active prefix `-` the inserted code is `E0024` (an
+//!   operator that is not active). A marked path of the literal is one bound
 //!   token (see [Hygiene](#hygiene)). The created sequence gets a handle of
 //!   its own, which never collides with that of a literal; the table of
 //!   created sequences lives as long as the input revision, so a block's
@@ -1066,6 +1069,44 @@
 //!   injected from a literal of another module that is not found gets the
 //!   help ``bind it where the literal is written: `#helper` `` whenever a
 //!   marker at the literal's top level could bind it.
+//!
+//! # Transformers and expansion
+//!
+//! An operator use (decision 0034-transformers-and-expansion) is expanded
+//! by the transformer that its declaration references:
+//!
+//! - **The reference** (§1, §2): the declaration's name or path resolves in
+//!   the declaring module to a function with the signature
+//!   `(TokenSequence, TokenSequence) ~> TokenSequence` (infix) or
+//!   `(TokenSequence) ~> TokenSequence` (prefix); anything else is `E0084`
+//!   (not a transformer), a name that is not found `E0005`, a path
+//!   `E0066`–`E0068`. It is checked once per declaration after
+//!   construction; the uses of a failed reference, or of a transformer with
+//!   errors, are error nodes without diagnostics of their own.
+//! - **Expansion** (§3–§5): when the root expression that holds a use is
+//!   checked, each outermost use is expanded with the uses in its output,
+//!   outside-in and level by level. A run receives the tokens of each
+//!   operand in an invisible group; its output is parsed as one expression
+//!   with the operator set of the insertion site (the module of the written
+//!   use) and linked from the use as a detached subtree with
+//!   [`Provenance::Expanded`](backseat_ast::Provenance::Expanded).
+//!   `dump ast` stays unexpanded; the BIR is built from the expansions.
+//! - **Runs** (§5–§7): a run is granted nothing (`E0045`, with the note
+//!   ``transformers are granted nothing``), cannot inject (`E0049`) and
+//!   cannot call extern functions (`E0050`); it counts as one level of
+//!   nesting of evaluations (`E0044`). All runs of an outermost use share
+//!   one step budget (`E0042`, with the note ``all expansions of this use
+//!   share one budget of N steps``), to which each token of a run's output
+//!   (not whitespace or comments) is charged as 100 steps, so an output that
+//!   doubles at each level ends with `E0042` too; each has its own
+//!   call-depth limit
+//!   (`E0043`); more than 256 levels are `E0025`. During construction, a run
+//!   is a request into the module of the transformer: a cycle is `E0041`,
+//!   and so is an expansion whose transformer needs it. A canceled run
+//!   memoizes nothing.
+//! - **Caching** (§8): the expansion of an outermost use is a derived
+//!   result with a dependency record, reused while valid.
+//! - **Labels** (§11): see the table in [Diagnostics](#diagnostics).
 //!
 //! # Type values
 //!
@@ -1572,7 +1613,6 @@
 //! | `E0061` | A created type contains itself (decision 0022-factories-and-identity, §5) | ``class `class@2:5` contains itself`` (note: ``cycle: class@2:5.next → class@2:5``; help: ``a field holds its value directly, so the class would have infinite size; remove the field``) | the type position of the first field of the cycle: "contains `class@2:5`" |
 //! | `E0058` | A class type in a header of a static function of a created type (decision 0022-factories-and-identity, §3) | `class values are not supported yet` (help as for a declared function: for a parameter or the return type) | the type position: "a class type" |
 //! | `E0057` | An evaluation or a block's run spliced an anonymous type (decision 0019-milestone-3b-plan, §15) | ``the anonymous type `class@3:5` cannot be spliced: it has no name`` | the splice: "cannot be spliced" |
-//! | `E0057` | An evaluation or a block's run spliced a negative `I32` (decision 0021-reflection, §6; see [Splices](#splices)) | ``a negative value cannot be spliced: `-3` `` (help: `splicing a negative value is not supported yet`) | the splice from `$(` to its `)`: "cannot be spliced" | the evaluation, or the block's `comptime`: "evaluated at compile time here"; the call stack |
 //! | `E0060` | A memoized call re-enters the running miss of its own key (decision 0022-factories-and-identity, §8), reported once per cycle | ``the call of `Memoize(Again)` with `(I32)` depends on its own result`` (note for a cycle through several entries: ``cycle: Memoize(B)(I32) → Memoize(A)(I32) → Memoize(B)(I32)``) | the cycle's call first in source order: "called again with the same key" | the other calls of the cycle, ``calls `Memoize(A)` with `(I32)` ``; the call-stack labels; ``first called with `(I32)` here`` |
 //! | `E0050` | An evaluation or a block's run called an extern function (see [Extern functions](#extern-functions)) | `` `putchar` can't be called at compile time `` (note: `extern functions run only in the native program; the compile-time interpreter cannot call C functions`; help: `call it only from code that runs at runtime`) | the extern call: "called at compile time here" | the call stack of the frames that contain the call; the evaluation, or the block's `comptime`: "evaluated at compile time here" |
 //! | `E0082` | An evaluation or a block's run in which an arithmetic intrinsic overflowed (see [Arithmetic overflow](#arithmetic-overflow)) | ``arithmetic overflow: `2147483647 + 1` does not fit in `I32` ``; ``arithmetic overflow: the negation of `-2147483648` does not fit in `I32` `` | the intrinsic call: "overflows here" | the call stack of the frames that contain the call; the evaluation, or the block's `comptime`: "evaluated at compile time here" |
@@ -1642,6 +1682,20 @@
 //! | `E0007` | A marked path on a function or an intrinsic | as for a written path | the name on the left of `::` | |
 //! | `E0066`, `E0067`, `E0068` | A marked path into another module | as for a written path | as for a written path | as for a written path |
 //! | `E0023` | `#Self` in an anonymous class expression | ``binding `Self` of an anonymous class is not supported yet`` | the marked path: "not supported yet" | |
+//!
+//! Transformers and expansion report (see
+//! [Transformers and expansion](#transformers-and-expansion)):
+//!
+//! | Code | Problem | Message | Primary label | Secondary labels, notes, help |
+//! | --- | --- | --- | --- | --- |
+//! | `E0084` | A transformer reference that names no function with the transformer signature: another signature, an extern function, an intrinsic, an injected function, a class | ``function `main` cannot be the transformer of `<>`: its signature is `() ~> I32`, not `(TokenSequence, TokenSequence) ~> TokenSequence` ``; ``the extern function `putchar` cannot be the transformer of `<>` ``; ``the intrinsic `read_env` …``; ``the function `f` was injected and cannot be …``; ``the transformer of `<>` must be a function, but `Point` is a class``; for a path that goes on after a declaration that is no class, ``the transformer reference `main::inner` names no function: `main` is a function, which has no members`` (label "names no function") | the reference: ``expected `(TokenSequence, TokenSequence) ~> TokenSequence` `` | "declared here" on the function's name; for an injected function "injected here" and the note ``it was injected by `comptime@3:1`; a transformer must be written in source`` |
+//! | `E0005`, `E0066`, `E0067`, `E0068` | A transformer reference that does not resolve | as for a written name or path | the reference | as for a written name or path |
+//! | any | A run that fails (a capability, `inject`, an extern call, a limit, a panic) | the failure's message | the use's operator token: ``while expanding this use of `<>` `` | the failure's labels; "operator declared here" |
+//! | `E0042` | The runs of an outermost use, with the tokens of their outputs, exhausted their shared budget | ``compile-time evaluation exceeded its budget of N steps`` | the operator token of the use whose run exhausted it | note ``all expansions of this use share one budget of N steps``; for an output that exceeds the rest, the help ``each token of a transformer's output costs 100 steps; an output that grows with each level of expansion exhausts the budget`` |
+//! | `E0025` | More than 256 levels of expansion | `operator expansions are nested more than 256 levels deep` | the use of the 257th level: "expanding this use exceeds the limit" | note with the chain of operators; help |
+//! | `E0041` | A request of a run that closes a cycle of modules, or an expansion whose transformer needs it | `compile-time evaluation depends on its own result` | the operator token | note with the cycle |
+//! | any | A diagnostic in expanded code (a syntax error of the output, a type error) | the diagnostic's message | the tokens in the transformer's literal | "expanded from this use of `<>`" per level, innermost first; "operator declared here" per declaration; in `core`'s output, the labels move to the use, and a syntax error is `E0034` |
+//! | `E0034` | An operator use whose declaration is missing (a compiler bug) | ``internal compiler error: the operator `<>` of this use has no declaration`` | the operator token: "no declaration of this operator" | |
 //!
 //! Messages quote literals and expressions with their source text, as
 //! written; if a span does not lie within the source text (an AST that was
@@ -2095,6 +2149,7 @@ mod dependent;
 mod entry_point;
 mod environment;
 mod evaluation;
+mod expansion;
 mod hooks;
 mod hygiene;
 mod ide;

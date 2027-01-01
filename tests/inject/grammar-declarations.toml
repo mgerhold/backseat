@@ -1,27 +1,42 @@
-# Operator and precedence declarations and the prelude directive in injected code are not
-# supported (`E0023`, a syntax error of the injected tokens, so each block rolls back with
-# nothing inserted); task 7 of Milestone 4 replaces the code by `E0083` (decision 0034, §9).
+# Operator and precedence declarations (also exported ones), the prelude directive and operator
+# imports in injected code are `E0083` (a grammar declaration in generated code; decision 0034,
+# §9), a syntax error of the injected tokens, so each block rolls back with nothing inserted. A
+# name import in injected code stays `E0023` (not supported yet).
 
 [compile]
 outcome = "failure"
 
 [[diagnostics]]
 severity = "error"
-code = "E0023"
+code = "E0083"
 message = "operator declarations are not allowed in generated code"
 line = 2
 column = 15
 
 [[diagnostics]]
 severity = "error"
-code = "E0023"
+code = "E0083"
 message = "precedence declarations are not allowed in generated code"
 line = 6
+column = 22
+
+[[diagnostics]]
+severity = "error"
+code = "E0083"
+message = "the prelude directive is not allowed in generated code"
+line = 10
+column = 15
+
+[[diagnostics]]
+severity = "error"
+code = "E0083"
+message = "operator imports are not allowed in generated code"
+line = 14
 column = 15
 
 [[diagnostics]]
 severity = "error"
 code = "E0023"
-message = "the prelude directive is not allowed in generated code"
-line = 10
+message = "imports in injected code are not supported yet"
+line = 18
 column = 15

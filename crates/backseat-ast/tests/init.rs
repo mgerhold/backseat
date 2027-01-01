@@ -272,6 +272,7 @@ fn an_injected_initialization_is_not_lowered() {
             .tokens()
             .iter()
             .map(|token| (token.kind(), lexed.token_text(*token))),
+        &backseat_syntax::OperatorEnvironment::new(),
     )
     .unwrap();
     // The parser reports it (`E0023`).

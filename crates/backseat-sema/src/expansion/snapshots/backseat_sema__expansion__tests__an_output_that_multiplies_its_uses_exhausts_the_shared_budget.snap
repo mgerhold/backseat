@@ -1,0 +1,29 @@
+---
+source: crates/backseat-sema/src/expansion/tests.rs
+expression: rendered
+---
+[E0042] Error: compile-time evaluation exceeded its budget of 100000 steps
+    ╭─[ test.bs:6:38 ]
+    │
+  3 │ infix operator <> (Joining, left) = twice;
+    │                ─┬  
+    │                 ╰── operator declared here
+    │ 
+  6 │     `{ pick($(lhs) <> $(rhs), $(lhs) <> $(rhs)) }`
+    │                    ─┬                ─┬  
+    │                     ╰──────────────────── expanded from this use of `<>`
+    │                     │                 │  
+    │                     ╰──────────────────── expanded from this use of `<>`
+    │                                       │  
+    │                                       ╰── while expanding this use of `<>`
+    │                                       │  
+    │                                       ╰── expanded from this use of `<>`
+    │ 
+ 14 │     1 <> 2
+    │       ─┬  
+    │        ╰── expanded from this use of `<>`
+    │ 
+    │ Help: each token of a transformer's output costs 100 steps; an output that grows with each level of expansion exhausts the budget
+    │ 
+    │ Note: all expansions of this use share one budget of 100000 steps
+────╯

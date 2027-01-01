@@ -1,0 +1,11 @@
+precedence Joining;
+
+infix operator <> (Joining, left) = twice;
+
+function twice(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ ($(lhs) <> $(rhs)) <> ($(lhs) <> $(rhs)) }`
+}
+
+function main() ~> I32 {
+    1 <> 2
+}

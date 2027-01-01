@@ -558,11 +558,12 @@ fn compile_time_arguments_count_and_are_checked() {
 }
 
 #[test]
-fn operator_nodes_are_not_supported_yet() {
-    // Decision 0031, §20 (#488): until operator uses are analyzed, an
-    // operator node that reaches sema is `E0023` (not supported yet),
-    // labeled on the operator; no source program reaches it with the empty
-    // environment, so the AST is built with an environment of its own.
+fn an_operator_use_without_a_declaration_is_an_internal_error() {
+    // The parser applies only the operators of a module's operator set, so
+    // every use names a declaration (decision 0034, §1); an operator node
+    // without one is a compiler bug (`E0034`, an internal compiler error),
+    // labeled on the operator. No source program reaches it, so the AST is
+    // built with an environment of its own.
     let mut environment = backseat_syntax::OperatorEnvironment::new();
     let additive = environment.add_group("Additive");
     let negation = environment.add_group("Negation");
@@ -587,10 +588,15 @@ fn operator_nodes_are_not_supported_yet() {
         let [diagnostic] = diagnostics.as_slice() else {
             panic!("expected one diagnostic for {text}, got {diagnostics:#?}");
         };
-        assert_eq!(diagnostic.message(), "operators are not supported yet");
-        assert_eq!(diagnostic.code().map(DiagnosticCode::as_str), Some("E0023"));
+        assert_eq!(
+            diagnostic.message(),
+            format!(
+                "internal compiler error: the operator `{operator}` of this use has no declaration"
+            )
+        );
+        assert_eq!(diagnostic.code().map(DiagnosticCode::as_str), Some("E0034"));
         let label = diagnostic.primary_label().unwrap();
-        assert_eq!(label.message(), Some("not supported yet"));
+        assert_eq!(label.message(), Some("no declaration of this operator"));
         assert_eq!(
             usize::from(label.span().range().start()),
             text.find(operator).unwrap(),

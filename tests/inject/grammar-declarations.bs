@@ -3,11 +3,19 @@ comptime {
 }
 
 comptime {
-    inject(`{ precedence Low above High; }`);
+    inject(`{ export precedence Low above High; }`);
 }
 
 comptime {
     inject(`{ prelude = false; }`);
+}
+
+comptime {
+    inject(`{ import core::operator +; }`);
+}
+
+comptime {
+    inject(`{ import core::ops; function inserted() ~> I32 { 1 } }`);
 }
 
 function main() ~> I32 {

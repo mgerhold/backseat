@@ -115,14 +115,6 @@ pub(crate) enum Rejection {
         /// fields after it are not introduced yet.
         pending: Option<String>,
     },
-    /// The value of the splice at `splice` is a negative `I32`, which
-    /// cannot be spliced (`E0057`; decision 0021-reflection, §6).
-    NegativeSplice {
-        /// The value.
-        value: i32,
-        /// The span of the splice, from `$(` to `)`.
-        splice: Span,
-    },
     /// The value of the splice at `splice` is the anonymous type
     /// `type_name`, which has no name to splice (`E0057`; decision
     /// 0019-milestone-3b-plan, §15).
@@ -172,14 +164,19 @@ pub(crate) struct InjectionProblem {
 pub(crate) type IntrinsicFailure = (Refusal, Option<Rejection>);
 
 /// Serves a request of `read_env` with the token sequence `name` (see the
-/// [module documentation](self)).
+/// [module documentation](self)); a transformer run (`grant_nothing`) is
+/// denied every capability (decision 0034, §5).
 ///
 /// # Errors
 ///
 /// Returns the refusal of a malformed, denied or failed request; a
 /// [`Refusal::Rejected`] comes with its reason. A handle that refers to no
 /// literal is an internal error.
-pub(crate) fn read_env(db: &Database, name: TokenSequenceHandle) -> Result<i32, IntrinsicFailure> {
+pub(crate) fn read_env(
+    db: &Database,
+    name: TokenSequenceHandle,
+    grant_nothing: bool,
+) -> Result<i32, IntrinsicFailure> {
     let rejected = |rejection| (Refusal::Rejected, Some(rejection));
     let name = variable_name(db, name)?.ok_or_else(|| {
         rejected(Rejection::ArgumentForm {
@@ -187,7 +184,7 @@ pub(crate) fn read_env(db: &Database, name: TokenSequenceHandle) -> Result<i32, 
         })
     })?;
     let capability = Capability::ReadEnv(name.clone());
-    if !db.execution_policy().capabilities.contains(&capability) {
+    if grant_nothing || !db.execution_policy().capabilities.contains(&capability) {
         return Err((Refusal::Denied(capability), None));
     }
     let Some(value) = db.environment().read(&name) else {
@@ -306,7 +303,7 @@ fn per_call_diagnostic(
 /// which failed the evaluation or block run at `site` with `error`:
 /// `E0046` or `E0047` for `read_env` (decision 0015-capability-gate, §10),
 /// `E0049` or the problems of the injected tokens for `inject` (decision
-/// 0016-token-sequences-and-inject, §10), `E0057` for a negative value
+/// 0016-token-sequences-and-inject, §10), `E0057` for an anonymous type
 /// spliced (decision 0021-reflection, §6), labeled on the splice and
 /// followed by the call-stack labels and the site.
 ///
@@ -378,15 +375,6 @@ pub(crate) fn rejected_diagnostics(
                 .map(|problem| injection_diagnostic(db, site, error, problem))
                 .collect();
         }
-        Rejection::NegativeSplice { value, splice } => with_stack_labels(
-            db,
-            site,
-            error,
-            Diagnostic::error(format!("a negative value cannot be spliced: `{value}`"))
-                .with_code(CANNOT_BE_SPLICED)
-                .with_primary_label_message(splice, "cannot be spliced"),
-        )
-        .with_help("splicing a negative value is not supported yet"),
         Rejection::AnonymousSplice { type_name, splice } => with_stack_labels(
             db,
             site,

@@ -300,6 +300,7 @@ fn describe(expression: &Expr) -> String {
             format!("class {{ {members} members }}")
         }
         Expr::Paren(paren) => format!("({})", describe(&paren.inner().unwrap())),
+        Expr::Group(group) => format!("⟦{}⟧", describe(&group.inner().unwrap())),
         Expr::Infix(infix) => format!(
             "({} {} {})",
             describe(&infix.lhs().unwrap()),

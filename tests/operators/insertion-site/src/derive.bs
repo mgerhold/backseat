@@ -1,0 +1,7 @@
+export function make() ~> TokenSequence {
+    `{ function seven() ~> I32 { 1 <> 7 } }`
+}
+
+export function make_eight() ~> TokenSequence {
+    `{ function eight() ~> I32 { 1 <> 8 } }`
+}

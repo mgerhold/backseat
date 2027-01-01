@@ -35,19 +35,65 @@ fn strip(text: &str) -> (String, Vec<TextSize>) {
     (stripped, cursors)
 }
 
+/// Parses the modules `modules` of a program in `mode` with the operator sets that the builder
+/// of `backseat-library` gives them, with `core` mounted as the file `core`, as the loader does
+/// (decision 0033, §11); fails on syntax errors.
+fn parse_staged(
+    modules: &[(ModulePath, backseat_base::FileId, &str)],
+    mode: backseat_library::Mode,
+    core: backseat_base::FileId,
+) -> Vec<backseat_syntax::Parse> {
+    let structures: Vec<_> = modules
+        .iter()
+        .map(|(_, file, text)| backseat_syntax::parse_structure(*file, text).unwrap())
+        .collect();
+    let core_structure =
+        backseat_syntax::parse_structure(core, backseat_library::core_text()).unwrap();
+    let mut sources: Vec<_> = modules
+        .iter()
+        .zip(&structures)
+        .map(|((path, file, text), structure)| {
+            backseat_library::ModuleSource::new(path.clone(), *file, text, structure.source_file())
+        })
+        .collect();
+    sources.push(backseat_library::ModuleSource::new(
+        ModulePath::new([backseat_library::CORE_MODULE]),
+        core,
+        backseat_library::core_text(),
+        core_structure.source_file(),
+    ));
+    let program = backseat_library::Program::new(sources, mode).with_core(modules.len());
+    let (environments, builder) = backseat_library::build(&program).into_parts();
+    assert_eq!(builder, []);
+    structures
+        .iter()
+        .zip(&environments)
+        .map(|(structure, environment)| {
+            let parse = backseat_syntax::parse_expression_stage(structure, environment);
+            assert_eq!(parse.diagnostics().as_slice(), []);
+            parse
+        })
+        .collect()
+}
+
 impl Program {
     /// A single file with cursor markers.
     fn single(text: &str) -> Self {
         let (text, offsets) = strip(text);
         let mut sources = SourceMap::new();
         let file = sources.add("hover.bs", text.as_str()).unwrap();
-        let parse = backseat_syntax::parse(file, &text).unwrap();
-        assert_eq!(parse.diagnostics().as_slice(), [], "{text}");
         let core = backseat_library::add_core(&mut sources).unwrap();
+        let [parse] = &parse_staged(
+            &[(ModulePath::empty(), file, &text)],
+            backseat_library::Mode::SingleFile,
+            core,
+        )[..] else {
+            panic!("expected one parse");
+        };
         let db = Database::from_project(
             Project::single_file(
                 text.as_str(),
-                backseat_ast::lower(&parse).unwrap(),
+                backseat_ast::lower(parse).unwrap(),
                 parse.diagnostics().clone(),
             )
             .with_core_file(core),
@@ -64,18 +110,26 @@ impl Program {
     /// with cursor markers.
     fn project(modules: &[(&str, &str)]) -> Self {
         let mut sources = SourceMap::new();
-        let mut parses = Vec::new();
+        let mut files = Vec::new();
         let mut cursors = Vec::new();
         for &(path, text) in modules {
             let (text, offsets) = strip(text);
             let path = ModulePath::new(path.split("::"));
             let name = format!("src/{}.bs", path.segments().join("/"));
             let file = sources.add(name, text.as_str()).unwrap();
-            let parse = backseat_syntax::parse(file, &text).unwrap();
-            assert_eq!(parse.diagnostics().as_slice(), [], "{text}");
             cursors.extend(offsets.into_iter().map(|offset| (file, offset)));
-            parses.push((path, text, parse));
+            files.push((path, file, text));
         }
+        let core = backseat_library::add_core(&mut sources).unwrap();
+        let staged: Vec<_> = files
+            .iter()
+            .map(|(path, file, text)| (path.clone(), *file, text.as_str()))
+            .collect();
+        let parses: Vec<_> = files
+            .iter()
+            .zip(parse_staged(&staged, backseat_library::Mode::Project, core))
+            .map(|((path, _, text), parse)| (path.clone(), text.clone(), parse))
+            .collect();
         let ast = backseat_ast::lower_project(
             parses.iter().map(|(path, _, parse)| (path.clone(), parse)),
         )
@@ -89,7 +143,6 @@ impl Program {
                 parse.diagnostics().clone(),
             ));
         }
-        let core = backseat_library::add_core(&mut sources).unwrap();
         Self {
             sources,
             db: Database::from_project(project.with_core_file(core)),
@@ -210,6 +263,9 @@ fn node_kind(node: NameNode) -> &'static str {
         NameNode::ImportSegment(..) => "import segment",
         NameNode::MarkedSegment(..) => "marked segment",
         NameNode::AttributeSegment(..) => "attribute segment",
+        NameNode::OperatorUse(_) => "operator use",
+        NameNode::OperatorImport(_) => "operator import",
+        NameNode::OperatorDeclaration(_) => "operator declaration",
     }
 }
 
@@ -226,6 +282,7 @@ fn kind(symbol: &Symbol) -> &'static str {
         Symbol::BuiltinType(_) => "built-in type",
         Symbol::Group(_) => "precedence group",
         Symbol::Intrinsic(_) => "intrinsic",
+        Symbol::Operator { .. } => "operator",
     }
 }
 
@@ -516,6 +573,36 @@ fn the_names_of_a_module_qualified_marked_path_answer_for_the_module_and_the_dec
             "export function emit() ~> TokenSequence {\n    `{ #⌖shapes::⌖Point }`\n}\n",
         ),
         ("shapes", "export class Point {\n    x: I32;\n}\n"),
+    ]);
+    insta::assert_snapshot!(program.at_cursors());
+}
+
+#[test]
+fn operator_uses_imports_and_declarations_answer_with_the_declaration() {
+    // Decision 0034, §12: the operator token of a use, the symbol of an operator import and the
+    // symbol of a declaration denote the declaration, as written, with its documentation; an
+    // import of a symbol with both fixities shows both and leads to the infix one. The names in
+    // the operands keep their answers through the expansion; the transformer's literal and an
+    // operator token inside a literal have none.
+    let program = Program::project(&[
+        (
+            "digits",
+            "export precedence Joining;\n\n\
+             /// Joins two numbers.\n\
+             export infix operator ⌖<> (Joining, left) = join;\n\
+             export prefix operator <> (Joining) = first;\n\n\
+             export function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {\n    \
+             `{ #⌖combine($(lhs), $(rhs)) }`\n}\n\n\
+             export function first(operand: TokenSequence) ~> TokenSequence {\n    operand\n}\n\n\
+             export function combine(lhs: I32, rhs: I32) ~> I32 {\n    ⌖rhs\n}\n",
+        ),
+        (
+            "main",
+            "import digits::operator ⌖<>;\n\n\
+             function helper() ~> I32 {\n    2\n}\n\n\
+             function main() ~> I32 {\n    1 ⌖<> ⌖helper() <⌖> ⌖<>3\n}\n\n\
+             function quoted() ~> TokenSequence {\n    `{ 1 ⌖<> 2 }`\n}\n",
+        ),
     ]);
     insta::assert_snapshot!(program.at_cursors());
 }

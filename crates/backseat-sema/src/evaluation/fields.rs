@@ -365,7 +365,8 @@ fn close_cycle(db: &Database, index: usize) {
             | Activity::Evaluate(..)
             | Activity::Run(_)
             | Activity::Check(_)
-            | Activity::Memo(_) => None,
+            | Activity::Memo(_)
+            | Activity::Expand(_) => None,
         })
         .collect();
     let type_position = |field: FieldId| db.program_now().field(field).map(backseat_ast::Field::ty);

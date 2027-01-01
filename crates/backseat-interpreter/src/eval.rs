@@ -45,29 +45,49 @@ pub fn evaluate(
     entry: Rc<Function>,
     policy: &ExecutionPolicy,
 ) -> Result<Value, Stopped> {
+    evaluate_counted(host, entry, policy).0
+}
+
+/// Evaluates `entry` like [`evaluate`] and also returns the number of steps
+/// that the evaluation executed, also when it failed.
+///
+/// The budget of runs that share one step budget (decision 0034, §6) is
+/// what remains of it after each run.
+pub fn evaluate_counted(
+    host: &dyn Host,
+    entry: Rc<Function>,
+    policy: &ExecutionPolicy,
+) -> (Result<Value, Stopped>, u64) {
     let entry_info = FrameInfo {
         function: None,
         call_span: None,
     };
     if policy.max_call_depth == 0 {
-        return Err(EvaluationError {
+        let error = EvaluationError {
             kind: EvaluationErrorKind::CallDepthExceeded { limit: 0 },
             stack: vec![entry_info],
-        }
-        .into());
+        };
+        return (Err(error.into()), 0);
     }
-    let current = Frame::new(entry, None, None, Vec::new()).map_err(|error| EvaluationError {
-        kind: EvaluationErrorKind::Internal(error),
-        stack: vec![entry_info],
-    })?;
-    Evaluator {
+    let current = match Frame::new(entry, None, None, Vec::new()) {
+        Ok(current) => current,
+        Err(error) => {
+            let error = EvaluationError {
+                kind: EvaluationErrorKind::Internal(error),
+                stack: vec![entry_info],
+            };
+            return (Err(error.into()), 0);
+        }
+    };
+    let mut evaluator = Evaluator {
         host,
         policy,
         steps: 0,
         current,
         callers: Vec::new(),
-    }
-    .run()
+    };
+    let result = evaluator.run();
+    (result, evaluator.steps)
 }
 
 /// The execution state of one evaluation.
@@ -160,14 +180,19 @@ impl From<Halt> for Failure {
 
 impl Evaluator<'_> {
     /// Executes steps until the entry frame returns or a step fails.
-    fn run(mut self) -> Result<Value, Stopped> {
+    fn run(&mut self) -> Result<Value, Stopped> {
         loop {
-            match self.check_policy().and_then(|()| self.step()) {
+            let stepped = self.check_policy().and_then(|()| self.step());
+            if stepped.is_ok() {
+                // The entry's return is a step too: a counted evaluation
+                // reports every step that it executed.
+                self.steps = self.steps.saturating_add(1);
+            }
+            match stepped {
                 Ok(None) => {}
                 Ok(Some(value)) => return Ok(value),
                 Err(failure) => return Err(self.error(failure)),
             }
-            self.steps = self.steps.saturating_add(1);
         }
     }
 

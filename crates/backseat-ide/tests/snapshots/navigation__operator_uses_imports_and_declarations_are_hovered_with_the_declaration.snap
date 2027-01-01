@@ -1,0 +1,41 @@
+---
+source: crates/backseat-ide/tests/navigation.rs
+expression: session.at_cursors()
+---
+## src/digits.bs:4:23
+hover on `<>`:
+```backseat
+export infix operator <> (Joining, left) = join
+```
+in module `digits`, [src/digits.bs:4:23](file:///ROOT/src/digits.bs#L4,23)
+
+Joins two numbers.
+definition: file:///ROOT/src/digits.bs:4:23 `<>`
+
+## src/main.bs:1:25
+hover on `<>`:
+```backseat
+export infix operator <> (Joining, left) = join
+```
+in module `digits`, [src/digits.bs:4:23](file:///ROOT/src/digits.bs#L4,23)
+
+Joins two numbers.
+definition: file:///ROOT/src/digits.bs:4:23 `<>`
+
+## src/main.bs:8:5
+hover on `helper`:
+```backseat
+function helper() ~> I32
+```
+in module `main`, [src/main.bs:3:10](file:///ROOT/src/main.bs#L3,10)
+definition: file:///ROOT/src/main.bs:3:10 `helper`
+
+## src/main.bs:8:14
+hover on `<>`:
+```backseat
+export infix operator <> (Joining, left) = join
+```
+in module `digits`, [src/digits.bs:4:23](file:///ROOT/src/digits.bs#L4,23)
+
+Joins two numbers.
+definition: file:///ROOT/src/digits.bs:4:23 `<>`

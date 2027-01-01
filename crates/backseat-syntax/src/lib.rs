@@ -236,9 +236,12 @@
 //! block is `E0021`, a `postfix` declaration or a word as an operator symbol
 //! is `E0023` (not supported yet), a symbol that is not one allowed run is
 //! `E0076` (an invalid operator symbol), and attributes on these
-//! declarations are `E0023`. In injected tokens, every grammar declaration
-//! is `E0023` until generated code reports `E0083` (a grammar declaration
-//! in generated code). `true` and `false` are `E0021` where a name is
+//! declarations are `E0023`. In injected tokens and in the output of a
+//! transformer, an operator or precedence declaration (also an exported
+//! one), the prelude directive and an operator import are `E0083` (a
+//! grammar declaration in generated code, decision 0034, §9), labeled "in
+//! generated code" on the first word, with the note ``a module's grammar
+//! is fixed before compile-time code runs``. `true` and `false` are `E0021` where a name is
 //! expected and `E0023` in an expression. An argument
 //! group of a type position stays tokens for the expression stage, which
 //! parses the whole type position as one expression (`type_arguments`). An
@@ -1005,8 +1008,9 @@
 //!
 //! [`parse_tokens`] parses a run of tokens from inside a file, such as the
 //! contents of a token-sequence literal that compile-time code passes to
-//! `inject`, as a source file: the structural parser, the empty operator
-//! environment and the expression stage, with the same grammar, recovery
+//! `inject`, as a source file: the structural parser, the given operator
+//! environment (the operator set at the insertion site, decision 0034,
+//! §6) and the expression stage, with the same grammar, recovery
 //! and diagnostics as for a file. The tokens are not lexed again; each
 //! keeps its kind and text, and their position in the file is the
 //! [offset](Parse::offset) of the result. The CST's ranges start at `0` like
@@ -1017,7 +1021,7 @@
 //!
 //! ```
 //! use backseat_base::{SourceMap, TextSize};
-//! use backseat_syntax::{SyntaxKind, parse_tokens};
+//! use backseat_syntax::{OperatorEnvironment, SyntaxKind, parse_tokens};
 //!
 //! let mut sources = SourceMap::new();
 //! let text = "x `{ function f() I32 { 1 } }`";
@@ -1032,7 +1036,7 @@
 //!     .take_while(|token| token.kind() != SyntaxKind::TokensClose)
 //!     .map(|&token| (token.kind(), lexed.token_text(token)))
 //!     .collect();
-//! let parse = parse_tokens(file, TextSize::new(4), tokens)?;
+//! let parse = parse_tokens(file, TextSize::new(4), tokens, &OperatorEnvironment::new())?;
 //! assert_eq!(parse.offset(), TextSize::new(4));
 //! let diagnostic = &parse.diagnostics().as_slice()[0];
 //! assert_eq!(diagnostic.message(), "expected `~>`, found `I32`");
@@ -1101,6 +1105,27 @@
 //! assert_eq!(diagnostic.help(), ["add `project shapes_demo;`"]);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! # Operand groups and the expression fragment
+//!
+//! The output of a transformer (decision 0034, §3–§5) is parsed as one
+//! expression ([`Fragment::Expression`]) with the operator set of the
+//! insertion site. Each operand that the transformer received is wrapped
+//! in an **invisible group**: a [`SyntaxKind::GroupOpen`] with the
+//! operator's symbol as its text, the operand's tokens and a
+//! [`SyntaxKind::GroupClose`]. The parser treats a group like parentheses:
+//! it is one primary ([`SyntaxKind::OperandGroup`]) that calls and paths may
+//! follow; it counts as one level of nesting (`E0025`), and its contents
+//! start a fresh count. Contents that are not one expression are `E0034`
+//! (an internal compiler error). A group where a name, a path or a type
+//! must stand is `E0021` with the note ``these tokens come from an operand
+//! of `<>` ``; in a type position, a group stands for the name or path it
+//! holds. An empty output and tokens after the expression are `E0021`
+//! (``…, found the end of the expansion``); an operator that the insertion
+//! site does not have is `E0024` with its import help. A negative value
+//! spliced into a literal is a group with empty text around `-` and its
+//! digits (decision 0035, §12), named "a spliced negative value" in
+//! messages.
 //!
 //! # Tokens with origins
 //!
@@ -1250,8 +1275,10 @@
 //! | `E0020` | Identifier not in Unicode Normalization Form C | "identifier … is not in Unicode Normalization Form C" |
 //! | `E0021` | Unexpected token | "expected …, found …" (structural parser and expression stage, including stray top-level tokens, a malformed parameter list or `comptime let`, a top-level `comptime` without `{`, a body after an extern header, a missing body, `unsafe` without `{` or `extern`, an empty statement, a class without a name, a token that cannot start a member, a malformed field or field initializer, `x::I32` in a parameter, an unclosed argument group of a type position, a `::` without a name, `class` without `{`, an empty splice, a malformed import path, `export` without a declaration or after `unsafe`, a missing project name or `;` in `project.bs`, `init` without `{`, `init` among the members of a class, a malformed attribute and an attribute list before no declaration; a longer run where `=`, `:` or the glob `*` is matched by its text, with the help "add a space: …"), "unexpected `` }` ``", "unexpected `::`", "unexpected `$(`", "unexpected `#`" (the marker outside a token-sequence literal), "unexpected whitespace after `#`", "unexpected comment after `#`", "expected a name after `#`, found …" (a marked path in a token-sequence literal), "expected a name, found the bound name …" (a bound name of generated code where a name is declared), "classes are only declared at the top level", "imports must come before the declarations of a file", "an initialization must come directly after the imports", "attributes must come before `export`", "operator declarations are only allowed at the top level of a file", "the prelude directive must be the first item of the file", "the prelude directive can appear only once", "expected `true` or `false`, found …" |
 //! | `E0022` | Unclosed delimiter | "unclosed `{`" (also of a class), "unclosed token sequence", "unclosed `$(`" |
-//! | `E0023` | Syntax not supported yet | "unsafe functions are not supported yet", "ABI names are not supported yet", "access modifiers are not supported yet", "extern declarations in classes are not supported yet", "nested classes are not supported yet", "compile-time blocks in anonymous classes are not supported yet", "bindings are not supported in unsafe blocks yet", "nested blocks are not supported yet", "runtime `let` bindings are not supported yet", "bindings are not supported in compile-time blocks yet", "compile-time blocks in function bodies are not supported yet", "integer literal suffixes are not supported", "glob imports are not supported yet", "import aliases are not supported yet", "import groups are not supported yet", "re-exports are not supported yet", "imports in injected code are not supported yet", "exporting compile-time blocks is not supported yet", "class members cannot be exported", "injected declarations cannot be exported", "initializations cannot be exported", "injecting initializations is not supported yet", "binding an operator is not supported yet" (`#` before an operator run in a token-sequence literal), "attributes on functions are not supported yet" (also on extern declarations, fields and static functions), "attribute arguments are not supported yet", "tuples are not supported yet" (on the first `,` of `(a, b)`), "operators in type positions are not supported yet", "parenthesized types are not supported yet", "postfix operators are not supported yet", "word operators are not supported yet", "Boolean values are not supported yet", "attributes on operator declarations are not supported yet", "operator declarations are not allowed in generated code" |
+//! | `E0023` | Syntax not supported yet | "unsafe functions are not supported yet", "ABI names are not supported yet", "access modifiers are not supported yet", "extern declarations in classes are not supported yet", "nested classes are not supported yet", "compile-time blocks in anonymous classes are not supported yet", "bindings are not supported in unsafe blocks yet", "nested blocks are not supported yet", "runtime `let` bindings are not supported yet", "bindings are not supported in compile-time blocks yet", "compile-time blocks in function bodies are not supported yet", "integer literal suffixes are not supported", "glob imports are not supported yet", "import aliases are not supported yet", "import groups are not supported yet", "re-exports are not supported yet", "imports in injected code are not supported yet", "exporting compile-time blocks is not supported yet", "class members cannot be exported", "injected declarations cannot be exported", "initializations cannot be exported", "injecting initializations is not supported yet", "binding an operator is not supported yet" (`#` before an operator run in a token-sequence literal), "attributes on functions are not supported yet" (also on extern declarations, fields and static functions), "attribute arguments are not supported yet", "tuples are not supported yet" (on the first `,` of `(a, b)`), "operators in type positions are not supported yet", "parenthesized types are not supported yet", "postfix operators are not supported yet", "word operators are not supported yet", "Boolean values are not supported yet", "attributes on operator declarations are not supported yet" |
 //! | `E0024` | Operator not in the operator environment | "unknown operator …" (naming the whole run, e.g. `` `<>` ``), "`*` is not a prefix operator", "`~` is not an infix operator", with the help "add a space between the operators: …" if the run splits, and the help "import it: `import digits::operator <>;`" or the note "exported by …" if modules of the program export the operator |
+//! | `E0083` | A grammar declaration in generated code | "operator declarations are not allowed in generated code", "precedence declarations are not allowed in generated code", "the prelude directive is not allowed in generated code", "operator imports are not allowed in generated code" (note: "a module's grammar is fixed before compile-time code runs") |
+//! | `E0034` | Internal compiler error | "internal compiler error: the tokens of an operand do not form one expression" (the contents of an invisible operand group) |
 //! | `E0076` | Invalid operator symbol | "invalid operator symbol `::`", with a note on the reason |
 //! | `E0025` | Expression nested too deeply | "expression is nested too deeply" (calls, `comptime`, operators and parentheses each add a level) |
 //! | `E0079` | Operators that need parentheses | "the operators `<+` and `+>` cannot be combined without parentheses" |

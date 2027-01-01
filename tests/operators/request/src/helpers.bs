@@ -1,0 +1,7 @@
+comptime {
+    inject(`{ function combine(lhs: I32, rhs: I32) ~> I32 { rhs } }`);
+}
+
+export function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ #combine($(lhs), $(rhs)) }`
+}

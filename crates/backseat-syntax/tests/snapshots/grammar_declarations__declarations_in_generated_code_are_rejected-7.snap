@@ -2,5 +2,6 @@
 source: crates/backseat-syntax/tests/grammar_declarations.rs
 expression: "render(&sources, &parse)"
 ---
-[E0023] the prelude directive is not allowed in generated code @ 2:1 "prelude"
-  label: not supported yet
+[E0083] the prelude directive is not allowed in generated code @ 2:1 "prelude"
+  label: in generated code
+  note: a module's grammar is fixed before compile-time code runs

@@ -19,8 +19,8 @@ use backseat_base::Span;
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::TerminatorKind;
 use backseat_sema::{
-    BlockResult, Capability, Environment, EvaluationErrorKind, EvaluationFailure, EvaluationSite,
-    ExecutionPolicy, SequenceToken, TokenSequenceHandle, Value,
+    BlockResult, Capability, Environment, EvaluationFailure, EvaluationSite, ExecutionPolicy,
+    SequenceToken, TokenSequenceHandle, Value,
 };
 use backseat_syntax::SyntaxKind;
 use common::Analyzed;
@@ -707,32 +707,22 @@ function main() ~> I32 {
 ";
 
 #[test]
-fn splicing_a_negative_value_is_e0057_at_evaluation_and_the_block_rolls_back() {
+fn a_negative_value_without_an_active_minus_is_e0024_and_the_block_rolls_back() {
+    // A negative value is spliced as the prefix `-` and its digits in an invisible group
+    // (decision 0035-hygiene-bound-names, §12); the `-` means what it means at the insertion
+    // site, where no operator `-` is active: `E0024` (an operator that is not active) at the
+    // splice, a syntax error of the injected tokens.
     let analyzed = with(NEGATIVE, granting(&["N"]), provider(&[("N", "-3")]));
     let diagnostic = analyzed.single();
-    assert_eq!(diagnostic.code().unwrap().as_str(), "E0057");
-    assert_eq!(
-        diagnostic.message(),
-        "a negative value cannot be spliced: `-3`"
-    );
+    assert_eq!(diagnostic.code().unwrap().as_str(), "E0024");
+    assert_eq!(diagnostic.message(), "unknown operator `-`");
     assert_eq!(
         primary(&analyzed, diagnostic),
         (
             (2, 30),
             "$(read_env(`{ N }`))".to_owned(),
-            "cannot be spliced".to_owned()
+            "not an active operator here".to_owned()
         )
-    );
-    assert_eq!(
-        analyzed.labels(diagnostic).1,
-        [
-            ((7, 12), "in `make`, called here".to_owned()),
-            ((5, 1), "evaluated at compile time here".to_owned()),
-        ]
-    );
-    assert_eq!(
-        diagnostic.help(),
-        ["splicing a negative value is not supported yet"]
     );
     insta::assert_snapshot!(analyzed.rendered());
     // The block rolled back its first injection.
@@ -748,9 +738,11 @@ fn splicing_a_negative_value_is_e0057_at_evaluation_and_the_block_rolls_back() {
 }
 
 #[test]
-fn a_negative_value_fails_an_evaluation() {
-    let analyzed = with(
-        "function make() ~> TokenSequence {
+fn a_negative_value_is_a_grouped_prefix_minus() {
+    // Decision 0035-hygiene-bound-names, §12: `-7` is the tokens `-` and `7` in one invisible
+    // group, and the smallest value is `((-2147483647) - 1)`; every token has the splice as its
+    // origin.
+    let text = "function make() ~> TokenSequence {
     `{ $(read_env(`{ N }`)) }`
 }
 
@@ -758,45 +750,51 @@ function main() ~> I32 {
     comptime let tokens = make();
     0
 }
-",
-        granting(&["N"]),
-        provider(&[("N", "-7")]),
-    );
-    let [statement] = statements(&analyzed, "main")[..] else {
-        panic!("expected one statement");
+";
+    let spliced = |value: &str| {
+        let analyzed = with(text, granting(&["N"]), provider(&[("N", value)]));
+        let [statement] = statements(&analyzed, "main")[..] else {
+            panic!("expected one statement");
+        };
+        let tokens = tokens(&analyzed, handle(binding_value(&analyzed, statement)));
+        for token in &tokens {
+            if !token.kind().is_trivia() {
+                let span = token.origin().span().unwrap();
+                assert_eq!(analyzed.text(span), "$(read_env(`{ N }`))");
+            }
+        }
+        significant(&tokens)
+            .into_iter()
+            .map(|(kind, text)| (kind, text.to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let owned = |tokens: &[(SyntaxKind, &str)]| {
+        tokens
+            .iter()
+            .map(|&(kind, text)| (kind, text.to_owned()))
+            .collect::<Vec<_>>()
     };
     assert_eq!(
-        analyzed
-            .db
-            .comptime_value(EvaluationSite::Binding(statement))
-            .unwrap()
-            .unwrap(),
-        Err(EvaluationFailure::Failed)
-    );
-    let diagnostic = analyzed.single();
-    assert_eq!(
-        diagnostic.message(),
-        "a negative value cannot be spliced: `-7`"
+        spliced("-7"),
+        owned(&[
+            (SyntaxKind::GroupOpen, ""),
+            (SyntaxKind::Punct, "-"),
+            (SyntaxKind::IntLiteral, "7"),
+            (SyntaxKind::GroupClose, ""),
+        ])
     );
     assert_eq!(
-        analyzed.labels(diagnostic).1,
-        [
-            ((6, 27), "in `make`, called here".to_owned()),
-            ((6, 5), "evaluated at compile time here".to_owned()),
-        ]
-    );
-    // Interpreting the helper fails with the host's refusal.
-    let error = analyzed
-        .db
-        .interpret(analyzed.function("make"))
-        .unwrap()
-        .unwrap_err();
-    let backseat_sema::InterpretError::Failed(error) = error else {
-        panic!("expected a failed run, found {error:?}");
-    };
-    assert_eq!(
-        error.kind,
-        EvaluationErrorKind::Host(backseat_sema::Refusal::Rejected)
+        spliced("-2147483648"),
+        owned(&[
+            (SyntaxKind::GroupOpen, ""),
+            (SyntaxKind::GroupOpen, ""),
+            (SyntaxKind::Punct, "-"),
+            (SyntaxKind::IntLiteral, "2147483647"),
+            (SyntaxKind::GroupClose, ""),
+            (SyntaxKind::Punct, "-"),
+            (SyntaxKind::IntLiteral, "1"),
+            (SyntaxKind::GroupClose, ""),
+        ])
     );
 }
 

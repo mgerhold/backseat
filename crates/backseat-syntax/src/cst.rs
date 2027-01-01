@@ -313,6 +313,16 @@ typed_node!(
 );
 
 typed_node!(
+    /// An invisible operand group ([`SyntaxKind::OperandGroup`], decision
+    /// 0034, §3).
+    ///
+    /// It holds a [`SyntaxKind::GroupOpen`], the inner expression and a
+    /// [`SyntaxKind::GroupClose`]; it occurs only in generated code and
+    /// stands for its inner expression.
+    OperandGroup
+);
+
+typed_node!(
     /// An infix operator application ([`SyntaxKind::InfixExpr`], decision
     /// 0032, §12): the left operand, the operator and the right operand,
     /// e.g. `a + b`.
@@ -561,6 +571,8 @@ pub enum Expr {
     Class(ClassExpr),
     /// A parenthesized expression.
     Paren(ParenExpr),
+    /// An invisible operand group of generated code (decision 0034, §3).
+    Group(OperandGroup),
     /// An infix operator application.
     Infix(InfixExpr),
     /// A prefix operator application.
@@ -583,6 +595,7 @@ impl AstNode for Expr {
                 | SyntaxKind::Path
                 | SyntaxKind::ClassExpr
                 | SyntaxKind::ParenExpr
+                | SyntaxKind::OperandGroup
                 | SyntaxKind::InfixExpr
                 | SyntaxKind::PrefixExpr
         )
@@ -610,6 +623,8 @@ impl AstNode for Expr {
             Some(Self::Class(ClassExpr { syntax }))
         } else if kind == SyntaxKind::ParenExpr {
             Some(Self::Paren(ParenExpr { syntax }))
+        } else if kind == SyntaxKind::OperandGroup {
+            Some(Self::Group(OperandGroup { syntax }))
         } else if kind == SyntaxKind::InfixExpr {
             Some(Self::Infix(InfixExpr { syntax }))
         } else if kind == SyntaxKind::PrefixExpr {
@@ -631,6 +646,7 @@ impl AstNode for Expr {
             Self::Path(path) => &path.syntax,
             Self::Class(class) => &class.syntax,
             Self::Paren(paren) => &paren.syntax,
+            Self::Group(group) => &group.syntax,
             Self::Infix(infix) => &infix.syntax,
             Self::Prefix(prefix) => &prefix.syntax,
         }
@@ -1647,6 +1663,25 @@ impl ParenExpr {
     #[must_use]
     pub fn r_paren(&self) -> Option<SyntaxToken> {
         child_token(&self.syntax, SyntaxKind::RParen)
+    }
+}
+
+impl OperandGroup {
+    /// The inner expression.
+    #[must_use]
+    pub fn inner(&self) -> Option<Expr> {
+        child_node(&self.syntax)
+    }
+
+    /// The inner expression with every operand group around it removed:
+    /// the expression the group stands for.
+    #[must_use]
+    pub fn contents(&self) -> Option<Expr> {
+        let mut inner = self.inner()?;
+        while let Expr::Group(group) = inner {
+            inner = group.inner()?;
+        }
+        Some(inner)
     }
 }
 
