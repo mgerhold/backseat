@@ -107,6 +107,8 @@ const STEP_BUDGET_EXHAUSTED: &str = "E0042";
 const NOT_A_TRANSFORMER: &str = "E0084";
 /// Code of the diagnostic for an undeclared name.
 const UNRESOLVED_NAME: &str = "E0005";
+/// The code of an operator that is not active (decision 0033, §11).
+const INACTIVE_OPERATOR: &str = "E0024";
 
 /// The expansions of the input revision and the tables they need.
 #[derive(Default, Debug)]
@@ -116,6 +118,9 @@ pub(crate) struct Expansions {
     memo: Memo<ExprId, Rc<[Diagnostic]>>,
     /// The outermost uses whose expansion is being computed.
     in_progress: RefCell<HashSet<ExprId>>,
+    /// The uses of `in_progress` whose expansion was needed again while it
+    /// was computed: an expansion that needs itself (decision 0034, §7).
+    reentered: RefCell<HashSet<ExprId>>,
     /// The operator environment of each module, built on first use.
     environments: OnceLock<HashMap<ModuleId, OperatorEnvironment>>,
     /// The transformer reference of each operator declaration, resolved on
@@ -723,6 +728,22 @@ fn inner_uses(ast: &Ast, root: ExprId) -> Vec<ExprId> {
     uses
 }
 
+/// Expands the outermost uses of the body of the compile-time block
+/// `block` while its check is the unit on the active stack, so that the
+/// runs' requests are the block's (decision 0034, §7).
+pub(crate) fn expand_block(db: &Database, block: backseat_ast::ComptimeBlockId) {
+    let ast = db.program_now();
+    let Some(body) = ast
+        .comptime_block(block)
+        .and_then(|block| ast.block(block.body()))
+    else {
+        return;
+    };
+    for root in crate::typeck::body_roots(db, body) {
+        ensure_expanded(db, root);
+    }
+}
+
 /// Expands every outermost use of the root expression `root` that is not
 /// expanded yet, or whose expansion an event discarded, while the program
 /// is constructed (see the [module documentation](self#expansion)).
@@ -754,6 +775,7 @@ fn linked(db: &Database, use_: ExprId) -> Option<ExprId> {
 fn expanded(db: &Database, use_: ExprId) -> Option<Rc<[Diagnostic]>> {
     let expansions = db.expansions();
     if expansions.in_progress.borrow().contains(&use_) {
+        expansions.reentered.borrow_mut().insert(use_);
         return None;
     }
     expansions.in_progress.borrow_mut().insert(use_);
@@ -929,6 +951,17 @@ fn expand(
         tree.diagnostics.push(too_deep(db, chain, use_, &found));
         return Ok(Expanded::Limit);
     }
+    // During construction, a run is a request into the module that
+    // declares the transformer (decision 0034, §7); a cycle is reported by
+    // the scheduler (`E0041`) and leaves the use an error node.
+    if let Some(target) = db.program_now().module_of(transformer) {
+        let span = found.symbol.provenance().span();
+        match crate::scheduler::request(db, target, span) {
+            Ok(crate::scheduler::Requested::Served) => {}
+            Ok(crate::scheduler::Requested::Failed) => return Ok(Expanded::Done),
+            Err(canceled) => return Err(canceled),
+        }
+    }
     // A transformer with errors is not run (decision 0010, §7–§8).
     if db.has_own_errors(transformer) {
         return Ok(Expanded::Done);
@@ -940,6 +973,12 @@ fn expand(
         return Ok(Expanded::Done);
     }
     let Some(output) = run(db, &found, operator, transformer, chain, tree)? else {
+        // Building the transformer needed this very expansion: its body,
+        // or a function it calls, uses the operator (decision 0034, §7).
+        if db.expansions().reentered.borrow_mut().remove(&use_) {
+            tree.diagnostics
+                .push(needs_itself(db, &found, transformer, span));
+        }
         return Ok(if tree.steps == 0 {
             Expanded::Limit
         } else {
@@ -954,6 +993,73 @@ fn expand(
         .with_program_store(|ast| inner_uses(ast, root))
         .unwrap_or_default();
     Ok(Expanded::Inner(inner))
+}
+
+/// `diagnostic`, a diagnostic of generated code inserted into the module
+/// `module`, with the suggested edits of the import help of `E0024` (an
+/// inactive operator, decision 0033, §11): generated code has no file text
+/// of its own, so the import goes into the file of the insertion site
+/// (decision 0034, §4), one edit per module that the help or its note
+/// names.
+pub(crate) fn with_import_suggestions(
+    db: &Database,
+    diagnostic: Diagnostic,
+    module: Option<ModuleId>,
+) -> Diagnostic {
+    if diagnostic
+        .code()
+        .map(backseat_diagnostics::DiagnosticCode::as_str)
+        != Some(INACTIVE_OPERATOR)
+    {
+        return diagnostic;
+    }
+    let Some(symbol) = diagnostic.message().split('`').nth(1).map(str::to_owned) else {
+        return diagnostic;
+    };
+    // The help names one module, the note several (decision 0033, §11).
+    let mut modules: Vec<String> = diagnostic
+        .help()
+        .iter()
+        .filter_map(|help| help.strip_prefix("import it: `import "))
+        .filter_map(|rest| rest.split_once("::operator "))
+        .map(|(module, _)| module.to_owned())
+        .collect();
+    for note in diagnostic.notes() {
+        if let Some(list) = note.strip_prefix("exported by ") {
+            modules.extend(list.split('`').skip(1).step_by(2).map(str::to_owned));
+        }
+    }
+    let Some(path) = module.and_then(|module| db.ast().module_path(module)) else {
+        return diagnostic;
+    };
+    let Some(target) = db
+        .project()
+        .modules()
+        .iter()
+        .find(|candidate| candidate.path() == path)
+    else {
+        return diagnostic;
+    };
+    let mut diagnostic = diagnostic;
+    for exporter in modules {
+        let operator = format!("operator {symbol}");
+        let segments: Vec<&str> = exporter
+            .split("::")
+            .chain(std::iter::once(operator.as_str()))
+            .collect();
+        if let Some((offset, inserted)) =
+            backseat_syntax::import_insertion(target.file(), target.text(), &segments)
+        {
+            diagnostic = diagnostic.with_suggestion(backseat_diagnostics::Suggestion::new(
+                format!("import the operator `{symbol}` from `{exporter}`"),
+                backseat_diagnostics::Edit::new(
+                    Span::new(target.file(), backseat_base::TextRange::empty(offset)),
+                    inserted,
+                ),
+            ));
+        }
+    }
+    diagnostic
 }
 
 /// The internal compiler error (`E0034`) of the use `found` whose operator
@@ -1104,7 +1210,7 @@ fn insert(
             } else {
                 with_labels(
                     db,
-                    diagnostic.clone(),
+                    with_import_suggestions(db, diagnostic.clone(), found.module),
                     found.id,
                     Some((found, operator)),
                     chain,

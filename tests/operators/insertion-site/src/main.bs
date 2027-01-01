@@ -1,0 +1,9 @@
+import digits::operator <>;
+
+comptime {
+    inject(derive::make());
+}
+
+function main() ~> I32 {
+    seven()
+}

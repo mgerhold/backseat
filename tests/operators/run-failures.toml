@@ -1,0 +1,36 @@
+# Failed transformer runs (decision 0034, §5, §6, §11), each labeled "while expanding this use"
+# on the use and "operator declared here": `read_env` is `E0045` (a capability not granted) with
+# the note "transformers are granted nothing", `inject` is `E0049` (`inject` outside a block's
+# or hook's run), an extern call is `E0050` (an extern function called at compile time), and
+# endless recursion is `E0043` (the call depth exceeded). Each use is an error node without a
+# further diagnostic.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0045"
+message = "reading the environment variable `PORT` at compile time is not permitted"
+line = 34
+column = 7
+
+[[diagnostics]]
+severity = "error"
+code = "E0049"
+message = "`inject` can only be called while a compile-time block or a hook runs"
+line = 38
+column = 7
+
+[[diagnostics]]
+severity = "error"
+code = "E0050"
+message = "`putchar` can't be called at compile time"
+line = 42
+column = 7
+
+[[diagnostics]]
+severity = "error"
+code = "E0043"
+message = "compile-time evaluation exceeded the call depth limit of 1024"
+line = 46
+column = 7

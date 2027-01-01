@@ -1,0 +1,3 @@
+comptime {
+    inject(derive::make_eight());
+}

@@ -238,6 +238,7 @@ pub fn parse_with_environment(
         &parse_structure(file, text)?,
         environment,
         false,
+        true,
     ))
 }
 
@@ -251,7 +252,7 @@ pub fn parse_with_environment(
 /// text of `structure`.
 #[must_use]
 pub fn parse_expression_stage(structure: &Parse, environment: &OperatorEnvironment) -> Parse {
-    parse_expressions(structure, environment, false)
+    parse_expressions(structure, environment, false, true)
 }
 
 /// Lexes `text`, the text of the file `file`, and runs only the structural
@@ -325,6 +326,7 @@ pub fn parse_tokens<'text>(
         &structure(file, start, &lexed, Level::Top, false, Tokens::Injected),
         environment,
         false,
+        false,
     ))
 }
 
@@ -365,6 +367,7 @@ pub fn parse_members<'text>(
             Tokens::Injected,
         ),
         environment,
+        false,
         false,
     ))
 }
@@ -425,7 +428,7 @@ pub fn parse_with_origins<'text>(
         ),
         Fragment::Expression => expansion_structure(file, &lexed),
     };
-    let parse = parse_expressions(&structured, environment, false);
+    let parse = parse_expressions(&structured, environment, false, false);
     let tokens = lexed
         .tokens()
         .iter()
@@ -709,6 +712,7 @@ pub fn parse_with_splices(
     Ok(parse_expressions(
         &structure(file, TextSize::new(0), &lexed, level, true, Tokens::Written),
         &OperatorEnvironment::new(),
+        true,
         true,
     ))
 }

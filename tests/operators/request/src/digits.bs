@@ -1,0 +1,3 @@
+export precedence Joining;
+
+export infix operator <> (Joining, left) = helpers::join;

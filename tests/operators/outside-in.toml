@@ -1,0 +1,8 @@
+# Outside-in (decision 0034, §4): `1 + 2 * 3` runs `first` with the operands `⟦1⟧` and
+# `⟦2 * 3⟧` unexpanded; `first` keeps its left operand, so the use of `*`, whose `broken`
+# transformer would give a mismatched `unit`, is never expanded and `main` returns 1.
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

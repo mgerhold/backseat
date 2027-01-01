@@ -1,0 +1,13 @@
+import main::base;
+
+export precedence Joining;
+
+export infix operator <> (Joining, left) = join;
+
+export function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    rhs
+}
+
+comptime {
+    inject(`{ function from_main() ~> I32 { $(base()) } }`);
+}

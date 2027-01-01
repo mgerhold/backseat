@@ -1,0 +1,9 @@
+# A transformer run during construction is a request into the module that declares the
+# transformer function (decision 0034, §7): `main`'s block expands `1 <> 7` with `helpers::join`,
+# the transformer of `digits`' operator, so `helpers` is constructed first and its block has
+# injected `combine`, which `join`'s bound name `#combine` needs; `seven` returns 7.
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 7

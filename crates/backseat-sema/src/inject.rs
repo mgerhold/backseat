@@ -136,7 +136,13 @@ pub(crate) fn inject(
         &crate::expansion::environment(db, target),
     )
     .map_err(|error| internal(error.to_string()))?;
-    let problems = check(&parse, closer, call, class.is_some());
+    let problems: Vec<InjectionProblem> = check(&parse, closer, call, class.is_some())
+        .into_iter()
+        .map(|problem| InjectionProblem {
+            diagnostic: crate::expansion::with_import_suggestions(db, problem.diagnostic, target),
+            ..problem
+        })
+        .collect();
     if !problems.is_empty() {
         return Err(rejected(Rejection::Injection(problems)));
     }

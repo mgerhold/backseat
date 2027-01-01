@@ -1,0 +1,14 @@
+# The insertion site (decision 0034, §4): tokens written in `derive` and injected into another
+# module are parsed with the operator set of that module. `main` imports `<>`, so its `seven`
+# expands `1 <> 7` to 7; `bad` does not, so its injection is `E0024` (an operator that is not
+# active) with the import help for `bad`, and its block rolls back.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0024"
+message = "unknown operator `<>`"
+file = "src/derive.bs"
+line = 6
+column = 36

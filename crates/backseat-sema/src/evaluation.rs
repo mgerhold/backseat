@@ -1885,6 +1885,11 @@ pub(crate) fn check_block(
             .evaluation_state()
             .push(Activity::Check(Origin::Block(block)));
         let result = ensure_owner(db, Owner::Block(block));
+        if result.is_ok() {
+            // The uses of the body expand with the block as the unit of
+            // their requests (decision 0034, §7).
+            crate::expansion::expand_block(db, block);
+        }
         let state = db.evaluation_state();
         state.pop(id);
         if result.is_err() {

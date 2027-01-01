@@ -42,8 +42,9 @@ pub(crate) fn parse_expressions(
     structure: &Parse,
     environment: &OperatorEnvironment,
     splices: bool,
+    whole_file: bool,
 ) -> Parse {
-    parse_expressions_at(structure, environment, 0, splices).0
+    parse_expressions_at(structure, environment, 0, splices, whole_file).0
 }
 
 /// Like [`parse_expressions`] for a CST whose expressions lie `base_levels`
@@ -55,14 +56,18 @@ fn parse_expressions_at(
     environment: &OperatorEnvironment,
     base_levels: usize,
     splices: bool,
+    whole_file: bool,
 ) -> (Parse, usize) {
     let mut builder = GreenNodeBuilder::new();
     let mut diagnostics: Vec<Diagnostic> = structure.diagnostics().iter().cloned().collect();
     let mut height = 0;
     // The text of a whole file, for the suggested edits of the import help
-    // of an inactive operator (decision 0033, §11).
-    let source = (environment.has_exporters() && structure.offset() == TextSize::new(0))
-        .then(|| structure.syntax().to_string());
+    // of an inactive operator (decision 0033, §11); generated code has no
+    // file text of its own, so its edits are the caller's (decision 0034,
+    // §4).
+    let source =
+        (whole_file && environment.has_exporters() && structure.offset() == TextSize::new(0))
+            .then(|| structure.syntax().to_string());
     let mut preorder = structure.syntax().preorder_with_tokens();
     while let Some(event) = preorder.next() {
         match event {
@@ -1181,7 +1186,7 @@ impl GroupParser<'_> {
             Tokens::Written,
         );
         let (parse, height) =
-            parse_expressions_at(&members, self.environment, levels, self.splices);
+            parse_expressions_at(&members, self.environment, levels, self.splices, false);
         let root = parse.syntax();
         for event in root.preorder_with_tokens() {
             match event {
