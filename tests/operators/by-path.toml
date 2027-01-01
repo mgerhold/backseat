@@ -1,0 +1,10 @@
+# A transformer by path (decision 0034, §1, Examples): `helpers::join`, an exported function of
+# another module, and `Joins::join`, a static function of a class. `helpers::join` binds
+# `#combine` where its literal is written (decision 0035, §3), so the expansion calls
+# `helpers::combine` also where `main` declares a `combine` of its own:
+# `(4 <> 5) <+> (6 <> 7)` keeps its right operand and returns `helpers::combine(6, 7)`, 6.
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 6

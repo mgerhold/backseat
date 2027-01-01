@@ -1,0 +1,12 @@
+# Endless expansion (decision 0034, §6, Examples): `join`'s output contains its own operator, so
+# each level adds one; the 257th level is `E0025` (an expression nested too deeply) on the
+# outermost use, with the chain note `expansion: <> → <> → <> → … → <> (257 levels)`.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0025"
+message = "operator expansions are nested more than 256 levels deep"
+line = 10
+column = 7

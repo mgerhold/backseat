@@ -497,22 +497,7 @@ impl GroupParser<'_> {
         let first = self.peek();
         self.add_trivia();
         let Some(height) = self.expression() else {
-            match first {
-                None => {
-                    let end = TextRange::empty(
-                        self.tokens
-                            .last()
-                            .map_or_else(|| TextSize::new(0), |token| token.text_range().end()),
-                    );
-                    self.error(
-                        Diagnostic::error("expected an expression, found the end of the expansion")
-                            .with_code(codes::UNEXPECTED_TOKEN),
-                        end,
-                        "expected an expression".to_owned(),
-                    );
-                }
-                Some(token) => self.report_expression_start(Some(&token), Position::Operand),
-            }
+            self.report_expression_start(first.as_ref(), Position::Operand);
             self.skip_rest();
             return 0;
         };
@@ -2575,6 +2560,26 @@ impl GroupParser<'_> {
                     diagnostic = diagnostic.with_help(help);
                 }
                 self.error(diagnostic, closer.text_range(), expectation.to_owned());
+            }
+            // A transformer's output has no closer: the end of the
+            // expansion is labeled on its last token (decision 0034, §16).
+            None if self.contents == Contents::Expansion => {
+                let last = self
+                    .tokens
+                    .iter()
+                    .rev()
+                    .find(|token| !token.kind().is_trivia())
+                    .map_or_else(
+                        || TextRange::empty(TextSize::new(0)),
+                        SyntaxToken::text_range,
+                    );
+                let mut diagnostic =
+                    Diagnostic::error(format!("{expectation}, found the end of the expansion"))
+                        .with_code(codes::UNEXPECTED_TOKEN);
+                if let Some(help) = help {
+                    diagnostic = diagnostic.with_help(help);
+                }
+                self.error(diagnostic, last, expectation.to_owned());
             }
             None => self.reported = true,
         }

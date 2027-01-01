@@ -1,0 +1,12 @@
+# Not a transformer (decision 0034, §2, Examples): `main` as the transformer of `<>` is `E0084`
+# (not a transformer) on the reference, with "declared here" on `main`; every use of `<>` is an
+# error node without a further diagnostic.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0084"
+message = "function `main` cannot be the transformer of `<>`: its signature is `() ~> I32`, not `(TokenSequence, TokenSequence) ~> TokenSequence`"
+line = 3
+column = 37

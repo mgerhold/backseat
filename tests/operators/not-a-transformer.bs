@@ -1,0 +1,7 @@
+precedence Joining;
+
+infix operator <> (Joining, left) = main;
+
+function main() ~> I32 {
+    1 <> 2 <> 3
+}

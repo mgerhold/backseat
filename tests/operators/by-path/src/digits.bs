@@ -1,0 +1,10 @@
+export precedence Joining;
+
+export infix operator <> (Joining, left) = helpers::join;
+export infix operator <+> (Joining, left) = Joins::join;
+
+class Joins {
+    function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+        rhs
+    }
+}

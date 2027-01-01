@@ -72,7 +72,7 @@
 //! written, and a syntax error in `core`'s output is `E0034`.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -825,6 +825,24 @@ pub(crate) fn expansion_root(db: &Database, use_: ExprId) -> Option<ExprId> {
     ast.expansion(use_)
 }
 
+/// The expression whose value `expr` is: through operator uses, the root
+/// of the innermost expansion (decision 0034, §11), so a mismatch of an
+/// expanded value is labeled where the value's tokens are; `expr` itself
+/// for any other expression or an unexpanded use.
+pub(crate) fn value_expr(db: &Database, expr: ExprId) -> ExprId {
+    let mut current = expr;
+    for _ in 0..=MAX_EXPANSION_DEPTH + 1 {
+        match db.program_now().expr(current) {
+            Some(Expr::Operator { .. }) => match expansion_root(db, current) {
+                Some(root) => current = root,
+                None => break,
+            },
+            _ => break,
+        }
+    }
+    current
+}
+
 /// Computes the expansion of the outermost use `use_` with the uses in its
 /// output (decision 0034, §4–§8).
 ///
@@ -840,27 +858,58 @@ fn expand_outermost(
         steps: db.execution_policy().max_steps,
         diagnostics: Vec::new(),
     };
-    let mut chain = Vec::new();
-    stacker::maybe_grow(64 * 1024, 1024 * 1024, || {
-        expand(db, use_, &mut chain, &mut tree)
-    })?;
+    // Level by level (decision 0034, §6): all uses of one level run before
+    // those of the next, so an output that multiplies its uses exhausts the
+    // shared budget (`E0042`) long before the depth limit (`E0025`). Each
+    // entry is a use with its outer uses, outermost first.
+    let mut pending: VecDeque<(ExprId, Rc<[ExprId]>)> = VecDeque::new();
+    pending.push_back((use_, Rc::from(Vec::new())));
+    while let Some((use_, chain)) = pending.pop_front() {
+        match expand(db, use_, &chain, &mut tree)? {
+            Expanded::Inner(inner) => {
+                let mut outer = chain.to_vec();
+                outer.push(use_);
+                let outer: Rc<[ExprId]> = outer.into();
+                pending.extend(inner.into_iter().map(|inner| (inner, Rc::clone(&outer))));
+            }
+            Expanded::Done => {}
+            // A limit ends the whole tree: every remaining use would
+            // exceed it again.
+            Expanded::Limit => break,
+        }
+    }
     Ok(tree.diagnostics.into())
 }
 
+/// What expanding one use gave.
+enum Expanded {
+    /// The use expanded; the uses in its output are to be expanded next.
+    Inner(Vec<ExprId>),
+    /// The use expanded without uses in its output, or it failed.
+    Done,
+    /// The use exceeded the depth limit or exhausted the shared budget.
+    Limit,
+}
+
 /// Expands the use `use_`, whose outer uses are `chain` (outermost first),
-/// then the uses in its output.
+/// and returns the uses in its output.
+///
+/// # Errors
+///
+/// Returns [`crate::evaluation::Canceled`] if the run was canceled or
+/// stopped.
 fn expand(
     db: &Database,
     use_: ExprId,
-    chain: &mut Vec<ExprId>,
+    chain: &[ExprId],
     tree: &mut Tree,
-) -> Result<(), crate::evaluation::Canceled> {
+) -> Result<Expanded, crate::evaluation::Canceled> {
     let Some(found) = db
         .construction()
         .with_program_store(|ast| use_of(ast, use_))
         .flatten()
     else {
-        return Ok(());
+        return Ok(Expanded::Done);
     };
     // The parser applies only operators of the module's operator set, so
     // each use names a declaration; a use without one is a compiler bug.
@@ -869,43 +918,42 @@ fn expand(
         .and_then(|module| resolve_operator(db, module, found.symbol.text(), found.fixity))
     else {
         tree.diagnostics.push(without_declaration(&found));
-        return Ok(());
+        return Ok(Expanded::Done);
     };
     // A reference that fails its check is reported once, after
     // construction; the use is an error node.
     let Some(transformer) = transformer_of(db, operator) else {
-        return Ok(());
+        return Ok(Expanded::Done);
     };
     if chain.len() >= MAX_EXPANSION_DEPTH {
         tree.diagnostics.push(too_deep(db, chain, use_, &found));
-        return Ok(());
+        return Ok(Expanded::Limit);
     }
     // A transformer with errors is not run (decision 0010, §7–§8).
     if db.has_own_errors(transformer) {
-        return Ok(());
+        return Ok(Expanded::Done);
     }
     let span = found.symbol.provenance().span();
     if db.evaluation_state().is_building(transformer) {
         tree.diagnostics
             .push(needs_itself(db, &found, transformer, span));
-        return Ok(());
+        return Ok(Expanded::Done);
     }
     let Some(output) = run(db, &found, operator, transformer, chain, tree)? else {
-        return Ok(());
+        return Ok(if tree.steps == 0 {
+            Expanded::Limit
+        } else {
+            Expanded::Done
+        });
     };
     let Some(root) = insert(db, &found, (operator, transformer), &output, chain, tree) else {
-        return Ok(());
+        return Ok(Expanded::Done);
     };
     let inner = db
         .construction()
         .with_program_store(|ast| inner_uses(ast, root))
         .unwrap_or_default();
-    chain.push(use_);
-    for inner in inner {
-        expand(db, inner, chain, tree)?;
-    }
-    chain.pop();
-    Ok(())
+    Ok(Expanded::Inner(inner))
 }
 
 /// The internal compiler error (`E0034`) of the use `found` whose operator

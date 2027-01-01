@@ -1,0 +1,8 @@
+# An imported operator (decision 0034, §4): each use of `<>` runs `digits::join`, whose output
+# `combine(⟦lhs⟧, ⟦rhs⟧)` is parsed and resolved at the insertion site, `main`, whose `combine`
+# the call names; `1 <> two() <> 3` is `combine(combine(1, two()), 3)`, which returns 3.
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 3

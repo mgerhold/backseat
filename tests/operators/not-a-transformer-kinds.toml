@@ -1,0 +1,33 @@
+# `E0084` (not a transformer; decision 0034, §2) for an extern function, an intrinsic, an
+# injected function (with the note naming the block and "injected here") and a class; the uses
+# are error nodes without further diagnostics.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0084"
+message = "the extern function `putchar` cannot be the transformer of `<>`"
+line = 3
+column = 37
+
+[[diagnostics]]
+severity = "error"
+code = "E0084"
+message = "the intrinsic `inject` cannot be the transformer of `<+>`"
+line = 4
+column = 38
+
+[[diagnostics]]
+severity = "error"
+code = "E0084"
+message = "the function `made` was injected and cannot be the transformer of `<->`"
+line = 5
+column = 38
+
+[[diagnostics]]
+severity = "error"
+code = "E0084"
+message = "the transformer of `<*>` must be a function, but `Point` is a class"
+line = 6
+column = 38

@@ -551,7 +551,7 @@ fn mismatched_types(
             "mismatched types: expected {expected_text}, found {found_text}"
         ))
         .with_code(MISMATCHED_TYPES),
-        node_span(db, tail.into()),
+        node_span(db, crate::expansion::value_expr(db, tail).into()),
         &format!("expected {expected_text}, found {found_text}"),
     );
     if let Some(span) = return_type_span {
@@ -1181,7 +1181,7 @@ fn mismatched_arguments(
                 describe(db, &found)
             ))
             .with_code(MISMATCHED_TYPES),
-            node_span(db, arg.into()),
+            node_span(db, crate::expansion::value_expr(db, arg).into()),
             &format!("expected {expected_text}"),
         );
         let diagnostic = with_unit_value_help(db, diagnostic, arg, &expected);

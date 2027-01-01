@@ -202,3 +202,51 @@ fn a_negative_value_without_an_active_minus_is_e0024() {
     );
     insta::assert_snapshot!(rendered);
 }
+
+#[test]
+fn an_output_that_multiplies_its_uses_exhausts_the_shared_budget() {
+    // Decision 0034, §6: all runs of one outermost use share one step budget, and uses expand
+    // level by level, so an output with two uses of its own operator, which doubles the runs at
+    // each level, ends with `E0042` (the step budget exceeded) long before the depth limit,
+    // reported once with the shared-budget note.
+    let text = "precedence Joining;
+
+infix operator <> (Joining, left) = twice;
+
+function twice(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ pick($(lhs) <> $(rhs), $(lhs) <> $(rhs)) }`
+}
+
+function pick(lhs: I32, rhs: I32) ~> I32 {
+    lhs
+}
+
+function main() ~> I32 {
+    1 <> 2
+}
+";
+    let mut analyzed = Analyzed::new(text, "");
+    analyzed.db.set_execution_policy(ExecutionPolicy {
+        max_steps: 1000,
+        ..ExecutionPolicy::default()
+    });
+    let rendered = analyzed.rendered();
+    let diagnostics = analyzed.db.diagnostics().unwrap();
+    let [diagnostic] = diagnostics else {
+        panic!("expected one diagnostic:\n{rendered}");
+    };
+    assert_eq!(
+        diagnostic
+            .code()
+            .map(backseat_diagnostics::DiagnosticCode::as_str),
+        Some("E0042")
+    );
+    assert!(
+        diagnostic
+            .notes()
+            .iter()
+            .any(|note| note == "all expansions of this use share one budget of 1000 steps"),
+        "{rendered}"
+    );
+    insta::assert_snapshot!(rendered);
+}

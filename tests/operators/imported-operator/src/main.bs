@@ -1,0 +1,13 @@
+import digits::operator <>;
+
+function combine(lhs: I32, rhs: I32) ~> I32 {
+    rhs
+}
+
+function two() ~> I32 {
+    2
+}
+
+function main() ~> I32 {
+    1 <> two() <> 3
+}

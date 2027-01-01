@@ -1,0 +1,17 @@
+export precedence Joining;
+
+export infix operator <+> (Joining, left) = broken;
+export infix operator <-> (Joining, left) = wrong;
+export infix operator + (Joining, left) = add;
+
+function broken(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ $(lhs) + }`
+}
+
+function wrong(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ unit }`
+}
+
+function add(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    lhs
+}
