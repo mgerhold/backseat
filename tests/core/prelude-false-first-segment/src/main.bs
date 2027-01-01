@@ -1,0 +1,7 @@
+prelude = false;
+
+import core::I32;
+
+function main() ~> I32 {
+    inject::x()
+}

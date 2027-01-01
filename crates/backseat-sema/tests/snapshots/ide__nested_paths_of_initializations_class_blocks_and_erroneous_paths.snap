@@ -22,8 +22,10 @@ location: src/a/hooks.bs:1:17 `tag`
 
 at src/main.bs:6:16: name `inject`
 symbol: intrinsic
-signature: function inject(tokens: TokenSequence) ~> Unit
+signature: export function inject(tokens: TokenSequence) ~> Unit
 name: inject
+module: `core`
+location: <core>/core.bs:30:17 `inject`
 
 at src/main.bs:10:14: name `one`
 symbol: function

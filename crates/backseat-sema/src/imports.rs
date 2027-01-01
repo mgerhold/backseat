@@ -96,8 +96,16 @@ pub(crate) fn is_exported(ast: &Ast, decl: DeclId) -> bool {
     }
 }
 
-/// What the name of the declaration `decl` denotes.
-pub(crate) const fn definition(decl: DeclId) -> Option<Definition> {
+/// What the name of the declaration `decl` of `ast` denotes: for an
+/// intrinsic declaration of `core`, the built-in type or intrinsic (decision
+/// 0033-core-library-and-prelude, §3).
+pub(crate) fn definition(ast: &Ast, decl: DeclId) -> Option<Definition> {
+    if let Some(definition) = ast
+        .module_of(decl)
+        .and_then(|module| crate::library::intrinsic_definition(ast, module, decl))
+    {
+        return Some(definition);
+    }
     match decl {
         DeclId::Function(id) => Some(Definition::Function(id)),
         DeclId::ExternFunction(id) => Some(Definition::ExternFunction(id)),
@@ -196,7 +204,7 @@ impl Imports {
                 };
                 if let Some(name) = &name {
                     let target = match outcome {
-                        Outcome::Resolved(decl) => definition(decl),
+                        Outcome::Resolved(decl) => definition(input, decl),
                         Outcome::Group(group) => Some(Definition::Group(group)),
                         Outcome::SingleFile
                         | Outcome::Erroneous
@@ -276,10 +284,16 @@ fn resolve(
     if import.is_erroneous() {
         return Outcome::Erroneous;
     }
-    if tree.is_single_file() {
+    let segments = import.segments();
+    // In a single file, only imports from `core` are allowed (decision
+    // 0033-core-library-and-prelude, §2).
+    if tree.is_single_file()
+        && !segments
+            .first()
+            .is_some_and(|first| tree.has_child(&ModulePath::empty(), first.text()))
+    {
         return Outcome::SingleFile;
     }
-    let segments = import.segments();
     if segments
         .first()
         .is_some_and(|first| RELATIVE.contains(&first.text()))
@@ -597,15 +611,17 @@ pub(crate) fn declared_after_import(name: &Ident, first: &Ident) -> Diagnostic {
 /// The modules other than `except` with a written exported declaration
 /// named `name`, in module-path order: the modules that the import help of
 /// `E0005` and `E0006` names (decision
-/// 0025-modules-imports-and-the-scheduler, §7, owner R9.7). None in a single
-/// file.
+/// 0025-modules-imports-and-the-scheduler, §7, owner R9.7), `core`
+/// included; in a single file only `core` (decision
+/// 0033-core-library-and-prelude, §9).
 pub(crate) fn exporters(db: &Database, name: &str, except: Option<ModuleId>) -> Vec<ModulePath> {
     let input = db.ast();
-    if db.tree().is_single_file() {
-        return Vec::new();
-    }
+    // `core`'s exported declarations count, and in a single file only they
+    // (decision 0033-core-library-and-prelude, §9).
+    let single_file = db.tree().is_single_file();
     input
         .modules()
+        .filter(|&module| !single_file || crate::library::is_core(input, module))
         .filter(|&module| Some(module) != except)
         .filter(|&module| {
             written_decl(input, module, name).is_some_and(|decl| is_exported(input, decl))

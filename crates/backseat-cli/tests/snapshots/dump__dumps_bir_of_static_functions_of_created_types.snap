@@ -2,22 +2,6 @@
 source: crates/backseat-cli/tests/dump.rs
 expression: dump
 ---
-function fn0 Box(%1: Type) ~> Type {
-    local %0: Type // return place
-    local %1: Type // parameter T
-    local %2: Type
-    bb0:
-        %2 = class begin class0() on_return bb1
-    bb1:
-        %2 = class member 0 class0(copy %2, copy %1) on_return bb2
-    bb2:
-        %2 = class member 1 class0(copy %2, const I32: Type) on_return bb3
-    bb3:
-        %0 = class end class0(copy %2) on_return bb4
-    bb4:
-        return
-}
-
 function fn1 first() ~> I32 {
     local %0: I32 // return place
     bb0:

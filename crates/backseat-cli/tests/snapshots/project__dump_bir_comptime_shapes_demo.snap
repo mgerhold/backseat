@@ -2,42 +2,6 @@
 source: crates/backseat-cli/tests/project.rs
 expression: bir
 ---
-function fn0 census::count() ~> I32 {
-    local %0: I32 // return place
-    bb0:
-        %0 = call const fn4() on_return bb1
-    bb1:
-        return
-}
-
-function fn1 derive::add_tag(%1: Type) ~> Unit {
-    local %0: Unit // return place
-    local %1: Type // parameter T
-    local %2: Unit
-    bb0:
-        %2 = intrinsic inject(const tokens0) on_return bb1
-    bb1:
-        %0 = const unit
-        return
-}
-
-function fn2 derive::add_fields(%1: Type) ~> Unit {
-    local %0: Unit // return place
-    local %1: Type // parameter T
-    local %2: Unit
-    local %3: TokenSequence
-    local %4: I32
-    bb0:
-        %4 = intrinsic field_count(copy %1) on_return bb1
-    bb1:
-        %3 = splice literal0(copy %4) on_return bb2
-    bb2:
-        %2 = intrinsic inject(copy %3) on_return bb3
-    bb3:
-        %0 = const unit
-        return
-}
-
 function fn3 main::main() ~> I32 {
     local %0: I32 // return place
     bb0:
@@ -68,5 +32,35 @@ function shapes::Point::hook@7:5() ~> Unit {
     bb0:
         %0 = call const fn2(const shapes::Point: Type) on_return bb1
     bb1:
+        return
+}
+
+// functions called at compile time
+
+function fn1 derive::add_tag(%1: Type) ~> Unit {
+    local %0: Unit // return place
+    local %1: Type // parameter T
+    local %2: Unit
+    bb0:
+        %2 = intrinsic inject(const tokens0) on_return bb1
+    bb1:
+        %0 = const unit
+        return
+}
+
+function fn2 derive::add_fields(%1: Type) ~> Unit {
+    local %0: Unit // return place
+    local %1: Type // parameter T
+    local %2: Unit
+    local %3: TokenSequence
+    local %4: I32
+    bb0:
+        %4 = intrinsic field_count(copy %1) on_return bb1
+    bb1:
+        %3 = splice literal0(copy %4) on_return bb2
+    bb2:
+        %2 = intrinsic inject(copy %3) on_return bb3
+    bb3:
+        %0 = const unit
         return
 }

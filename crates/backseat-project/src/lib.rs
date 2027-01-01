@@ -27,13 +27,17 @@
 //!   that contains no `.bs` file is not part of the tree, and its name is not checked.
 //! - **Module names**: every directory name and file stem on the way to a module must be an
 //!   identifier in NFC that starts with a lowercase letter or `_` and is not a keyword; `self`,
-//!   `this` and `super` are reserved. Otherwise the entry is reported with `E0064`, a diagnostic
+//!   `this` and `super` are reserved, and so are the top-level names `core` (the core library)
+//!   and `intrinsic` (intrinsic attributes; decision 0033-core-library-and-prelude, §2, §3).
+//!   Otherwise the entry is reported with `E0064`, a diagnostic
 //!   without location, and left out with everything below it; the other modules are loaded.
 //! - **Loading** ([`load()`], [`load_in_memory`]): `project.bs` and every module are read, added
 //!   to one source map (`project.bs` first, then the modules in module-path order, each named by
 //!   its path as reached from the argument: `src/main.bs` for the current directory,
 //!   `./src/main.bs` for `.`, `demo/src/main.bs` for `demo`), parsed, and lowered into one
-//!   program store. The result ([`LoadedProject`]) is the project input of the database
+//!   program store. The embedded file of the core library follows as `<core>/core.bs`
+//!   (`backseat_library::add_core`); the database mounts it as the module `core` (decision
+//!   0033-core-library-and-prelude, §2, §13). The result ([`LoadedProject`]) is the project input of the database
 //!   (`backseat_sema::Project`, which the caller passes to `Database::from_project`) and the
 //!   files ([`ProjectFiles`]): the source map, the parses, the project's name and the load
 //!   diagnostics. A malformed `project.bs` does not fail the load; without a valid declaration
@@ -45,7 +49,10 @@
 //!   cycle among precedence groups); then the expressions of each module are parsed with the
 //!   operator environment of that module (`backseat_syntax::parse_expression_stage`). The
 //!   builder's diagnostics are joined into the syntax diagnostics of the module they are
-//!   about. A single file goes through the same stages on its own ([`parse_single_file`]).
+//!   about. The embedded `core` library takes part in the builder as the mounted module `core`,
+//!   so its exported operators form the prelude and an operator import from `core` resolves
+//!   against it, also in a single file (no `E0065`, an import in a single file). A single file
+//!   goes through the same stages on its own ([`parse_single_file`]).
 //! - **Loading for the language server** ([`load_with`], [`discover_with`]; decision 0028 §2,
 //!   §4): the caller passes an [`Overlay`], the texts of open documents by absolute path, which
 //!   take the place of the files on disk; an overlay file below `src/` that does not exist on
@@ -73,7 +80,7 @@
 //!
 //! | Code | Message | Note | Help |
 //! | --- | --- | --- | --- |
-//! | `E0064` | ``the file name `my-shapes.bs` is not a valid module name``, ``the directory name `My Shapes` is not a valid module name`` | `` `my-shapes` is not an identifier ``, `` `import` is a keyword ``, `` `self` is reserved for relative paths ``, `` `Shapes` starts with an uppercase letter ``, `the name is not in Unicode Normalization Form C`, `the name is not valid UTF-8` | ``rename it to `my_shapes.bs` ``, where replacing `-` with `_` and lowercasing the first letter gives a valid name |
+//! | `E0064` | ``the file name `my-shapes.bs` is not a valid module name``, ``the directory name `My Shapes` is not a valid module name`` | `` `my-shapes` is not an identifier ``, `` `import` is a keyword ``, `` `self` is reserved for relative paths ``, `` reserved for the core library `` (`core`), `` reserved for intrinsic attributes `` (`intrinsic`), `` `Shapes` starts with an uppercase letter ``, `the name is not in Unicode Normalization Form C`, `the name is not valid UTF-8` | ``rename it to `my_shapes.bs` ``, where replacing `-` with `_` and lowercasing the first letter gives a valid name |
 //!
 //! ```
 //! use backseat_base::ModulePath;
@@ -89,7 +96,7 @@
 //! let files = loaded.files();
 //! assert_eq!(files.name(), Some("demo"));
 //! let names: Vec<&str> = files.sources().iter().map(|(_, file)| file.name()).collect();
-//! assert_eq!(names, ["demo/project.bs", "demo/src/main.bs"]);
+//! assert_eq!(names, ["demo/project.bs", "demo/src/main.bs", "<core>/core.bs"]);
 //! let database = backseat_sema::Database::from_project(loaded.into_parts().0);
 //! assert!(!database.has_errors()?);
 //! # Ok::<(), Box<dyn std::error::Error>>(())

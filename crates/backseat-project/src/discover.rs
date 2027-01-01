@@ -305,14 +305,15 @@ impl Walk {
             let Some(name) = prefix.last() else {
                 continue;
             };
-            if let Some(diagnostic) = names::diagnostic(Entry::Directory, name) {
+            if let Some(diagnostic) = names::diagnostic(Entry::Directory, name, end == 1) {
                 self.diagnostics.push(diagnostic);
                 self.invalid.insert(prefix.to_vec());
                 return;
             }
             self.valid.insert(prefix.to_vec());
         }
-        if let Some(diagnostic) = names::diagnostic(Entry::File, file_name) {
+        if let Some(diagnostic) = names::diagnostic(Entry::File, file_name, directories.is_empty())
+        {
             self.diagnostics.push(diagnostic);
             return;
         }

@@ -1,0 +1,11 @@
+prelude = false;
+
+import core::I32;
+
+function twice(x: I32) ~> I32 {
+    x
+}
+
+function main() ~> I32 {
+    comptime twice(`{ 1 }`)
+}

@@ -317,6 +317,35 @@ fn the_names_of_marked_paths_are_hovered_and_lead_to_their_definitions() {
 }
 
 #[test]
+fn marked_names_of_core_declarations_lead_into_the_core_document() {
+    // Decision 0035-hygiene-bound-names, §9, with decision 0033: a marked name that binds a
+    // declaration of `core` answers with that declaration, like its plain use outside literals.
+    let mut session = Session::single(
+        "bound.bs",
+        "function emit() ~> TokenSequence {\n    \
+         `{ #⌖I32 #⌖inject #⌖core::⌖Unit }`\n}\n\n\
+         function main() ~> ⌖I32 {\n    0\n}\n",
+    );
+    insta::assert_snapshot!(session.at_cursors());
+}
+
+#[test]
+fn only_doc_comments_directly_above_a_declaration_appear_in_hover() {
+    // Decision 0033: only `///` lines appear, not `//` or `////` lines, and only those directly
+    // above the declaration; a declaration that does not start its line has none.
+    let mut session = Session::single(
+        "docs.bs",
+        "/// The answer.\n/// Twice.\nfunction answer() ~> I32 { 42 }\n\n\
+         // A plain comment.\nfunction plain() ~> I32 { 1 }\n\n\
+         //// A separator.\nfunction separated() ~> I32 { 2 }\n\n\
+         /// Not attached.\n\nfunction detached() ~> I32 { 3 }\n\n\
+         function main() ~> I32 {\n    \
+         ⌖answer();\n    ⌖plain();\n    ⌖separated();\n    ⌖detached()\n}\n",
+    );
+    insta::assert_snapshot!(session.at_cursors());
+}
+
+#[test]
 fn a_module_without_a_file_has_no_location() {
     let mut session = Session::project(&[
         ("a/b.bs", "export function f() ~> I32 { 1 }\n"),

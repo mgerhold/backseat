@@ -19,8 +19,9 @@ use backseat_interpreter::{
 };
 use backseat_ir::{FuncId, Function, Intrinsic, Program};
 
-use crate::bir::{self, BirBuildError, CheckedBir, CheckedFunctionBir, ProgramTable};
-use crate::builtins::{self, Builtin};
+use crate::bir::{
+    self, BirBuildError, CalledFunctions, CheckedBir, CheckedFunctionBir, ProgramTable,
+};
 use crate::class;
 use crate::construct::FieldRecord;
 use crate::construct::{self, BlockOutcome, Construction};
@@ -80,14 +81,15 @@ pub enum Definition {
     /// 0017-first-output-slice, §3, §6). It shares the namespace with the
     /// other functions; a call of it requires an unsafe context.
     ExternFunction(ExternFunctionId),
-    /// A type from the provisional built-in scope (see the
-    /// [crate documentation](crate#built-in-scope)). Used as an expression,
-    /// it is a value of type [`Type::Type`].
+    /// A built-in type, which an intrinsic declaration of the core library
+    /// `core` declares (see the
+    /// [crate documentation](crate#the-core-library-and-the-prelude)). Used
+    /// as an expression, it is a value of type [`Type::Type`].
     BuiltinType(Type),
     /// A class declared in the file (decision 0020-classes-and-type-values,
     /// §1): the class itself, which a name of it or `Self` inside it
     /// denotes (§5). It shares the namespace with the functions and extern
-    /// functions and takes precedence over the built-in scope. Used as an
+    /// functions and takes precedence over the prelude. Used as an
     /// expression, it is a value of type [`Type::Type`].
     Class(ClassId),
     /// A compile-time-only binding introduced by a `comptime let` of the
@@ -97,8 +99,8 @@ pub enum Definition {
     /// 0017-first-output-slice, §2). It is a runtime value: using it in a
     /// compile-time context is an error.
     Param(ParamId),
-    /// A compiler intrinsic from the provisional built-in scope (decision
-    /// 0015-capability-gate, §5). It is no value: its name may only be the
+    /// A compiler intrinsic, which an intrinsic declaration of the core
+    /// library `core` declares (decision 0015-capability-gate, §5). It is no value: its name may only be the
     /// callee of a call.
     Intrinsic(Intrinsic),
     /// `Self` inside the anonymous class expression `ClassId` (decision
@@ -117,7 +119,7 @@ impl Definition {
     /// is a value of type [`Type::Type`] (decision
     /// 0020-classes-and-type-values, §6).
     ///
-    /// The types of the built-in scope and the declared classes are types.
+    /// The types of the prelude and the declared classes are types.
     #[must_use]
     pub const fn is_type(&self) -> bool {
         match self {
@@ -231,6 +233,12 @@ struct Derived {
     /// The BIR function IDs of the static functions of created types
     /// (decision 0022-factories-and-identity, §6).
     created_functions: CreatedFunctions,
+    /// The BIR function IDs of the functions that compile-time evaluations
+    /// called (decision 0033-core-library-and-prelude, §14), for the
+    /// section of `dump bir --comptime`. Like the creation log, the set
+    /// belongs to the input revision: it only grows, and no rollback
+    /// removes a call that happened.
+    called: RefCell<std::collections::BTreeSet<FuncId>>,
     /// The memo tables of memoized factories and the use log (decision
     /// 0022-factories-and-identity, §8). Like the creation log, they belong
     /// to the input revision and are not part of the journal.
@@ -297,6 +305,7 @@ impl Derived {
             created: CreatedSequences::default(),
             creations: Creations::default(),
             created_functions: CreatedFunctions::default(),
+            called: RefCell::default(),
             memos: crate::memo::Memos::default(),
             check_points: crate::dependent::CheckPoints::default(),
             looked_in: crate::dependent::LookedInClasses::default(),
@@ -717,7 +726,8 @@ impl Database {
     /// 0025-modules-imports-and-the-scheduler, §11), with the default
     /// [`ExecutionPolicy`].
     #[must_use]
-    pub fn from_project(project: Project) -> Self {
+    pub fn from_project(mut project: Project) -> Self {
+        project.mount_core();
         let tree = ModuleTree::of(&project);
         let syntax_diagnostics = syntax_diagnostics_of(&project);
         Self {
@@ -756,7 +766,8 @@ impl Database {
     ///
     /// The revision is incremented and all derived results are discarded,
     /// as with [`set_input`](Self::set_input).
-    pub fn set_project(&mut self, project: Project) {
+    pub fn set_project(&mut self, mut project: Project) {
+        project.mount_core();
         self.tree = ModuleTree::of(&project);
         self.syntax_diagnostics = syntax_diagnostics_of(&project);
         self.project = project;
@@ -958,13 +969,14 @@ impl Database {
     /// Looks up `name` in the namespace of the module `module` (decision
     /// 0025-modules-imports-and-the-scheduler, §7): first among its imports
     /// and its declared functions, extern functions and classes, then in
-    /// the provisional built-in scope (decision 0005-milestone-1-grammar,
-    /// §5; decision 0017-first-output-slice, §6).
+    /// the prelude (decision 0005-milestone-1-grammar,
+    /// §5; decision 0017-first-output-slice, §6; decision
+    /// 0033-core-library-and-prelude, §9).
     ///
     /// The inner result is `None` if the name is not declared, and also if
     /// an import of the module adds the name but does not resolve (an
     /// import with an error, or any import of a single file): such a name
-    /// has the error type, and the built-in scope is not consulted for it.
+    /// has the error type, and the prelude is not consulted for it.
     /// The parameters and the compile-time-only bindings of a body are not
     /// part of the namespace; a name in a body is resolved with
     /// [`resolve_name`](Self::resolve_name), which considers them first.
@@ -1396,9 +1408,22 @@ impl Database {
         let diagnostics = inject::with_injection_labels(self, diagnostics);
         // The names of created types and units are printed as they stand at
         // the end of the analysis (see `crate::instance`).
+        // A diagnostic of `core`'s sources is an internal compiler error
+        // (decision 0033-core-library-and-prelude, §2).
+        let core_file = self.project.core_file();
         let mut diagnostics: Vec<Diagnostic> = diagnostics
             .into_iter()
             .map(|diagnostic| crate::instance::render_diagnostic(self, diagnostic))
+            .map(|diagnostic| {
+                let in_core = diagnostic
+                    .primary_label()
+                    .is_some_and(|label| Some(label.span().file()) == core_file);
+                if in_core {
+                    crate::library::as_internal_error(diagnostic)
+                } else {
+                    diagnostic
+                }
+            })
             .collect();
         self.sort_diagnostics(&mut diagnostics);
         Ok(self
@@ -1731,11 +1756,15 @@ impl Database {
     /// The result is [`CheckedBir::HasErrors`] if the file has any error,
     /// syntax or semantic ([`has_errors`](Self::has_errors)); the errors are
     /// reported by [`diagnostics`](Self::diagnostics). Otherwise it is
-    /// [`CheckedBir::Built`] with the program, which has one function per
-    /// function and extern function of the file, in declaration order and
-    /// with the same names
-    /// (see the [crate documentation](crate#bir-construction) for the
-    /// mapping), and always passes [`Program::validate`]. If BIR
+    /// [`CheckedBir::Built`] with the runtime program (decision
+    /// 0033-core-library-and-prelude, §14): `main` and the functions and
+    /// extern functions that it reaches through calls and function
+    /// constants, each under its ID in the whole program (so the IDs can
+    /// have gaps) and with its name (see the
+    /// [crate documentation](crate#bir-construction) for the mapping); the
+    /// functions that only compile-time code calls are
+    /// [`functions_called_at_compile_time`](Self::functions_called_at_compile_time).
+    /// The program always passes [`Program::validate`]. If BIR
     /// construction finds a violated invariant, such as a problem that
     /// semantic analysis should have reported or BIR that does not pass the
     /// validator, the result is [`CheckedBir::InternalError`]: a compiler
@@ -1766,6 +1795,37 @@ impl Database {
             Some(Err(error)) => CheckedBir::InternalError(error.clone()),
             None => CheckedBir::HasErrors,
         })
+    }
+
+    /// The functions that compile-time evaluations called and that the
+    /// runtime program of [`bir`](Self::bir) does not hold, in the order of
+    /// their IDs, each with its ID and checked BIR (decision
+    /// 0033-core-library-and-prelude, §14): helpers of blocks, hook
+    /// handlers and factories. `dump bir --comptime` shows them in the
+    /// section `// functions called at compile time`. A program with errors
+    /// has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if an evaluation is canceled, like
+    /// [`bir`](Self::bir); the inner error is that of
+    /// [`bir`](Self::bir).
+    pub fn functions_called_at_compile_time(
+        &self,
+    ) -> Result<Result<CalledFunctions, BirBuildError>, Canceled> {
+        if self.has_errors()? {
+            return Ok(Ok(Vec::new()));
+        }
+        self.evaluation_units()?;
+        let called = self.derived.called.borrow().clone();
+        bir::compile_time_functions(self, &called)
+    }
+
+    /// Records that a compile-time evaluation called the function with the
+    /// BIR function ID `id` (see
+    /// [`functions_called_at_compile_time`](Self::functions_called_at_compile_time)).
+    pub(crate) fn record_compile_time_call(&self, id: FuncId) {
+        self.derived.called.borrow_mut().insert(id);
     }
 
     /// Runs the action "construct the program" to its end, unless it has
@@ -2135,6 +2195,37 @@ impl Database {
         self.markers().marker(Printed::Type(handle))
     }
 
+    /// The name of the built-in type `name` of `core` for a diagnostic
+    /// (decision 0033-core-library-and-prelude, §9): its plain name if no
+    /// module of the program shadows it, else the marker that a diagnostic
+    /// about a module that shadows it prints as `core::I32` (see
+    /// [`Printed::Builtin`]).
+    pub(crate) fn builtin_marker(&self, name: &'static str) -> String {
+        let ast = self.program_now();
+        if ast.modules().all(|module| self.prints_plain(module, name)) {
+            name.to_owned()
+        } else {
+            self.markers().marker(Printed::Builtin(name))
+        }
+    }
+
+    /// Whether a diagnostic about the module `module` names the built-in
+    /// type `name` of `core` by its plain name (decision
+    /// 0033-core-library-and-prelude, §9): in `core` itself, and where the
+    /// module reaches it through the prelude, neither declaring nor
+    /// importing the name.
+    pub(crate) fn prints_plain(&self, module: ModuleId, name: &str) -> bool {
+        if crate::library::core_module(self.program_now()) == Some(module) {
+            return true;
+        }
+        self.imports().name(module, name).is_none()
+            && self.scope().declaration(module, name).is_none()
+            && matches!(
+                self.prelude_now(module, name),
+                Some(Definition::BuiltinType(_))
+            )
+    }
+
     /// The name of the declaration `decl` for a diagnostic: in a project the
     /// marker of its name, which a diagnostic about another module prints as
     /// its path (see [`crate::instance`]); in a single file its plain name.
@@ -2178,12 +2269,39 @@ impl Database {
             return target;
         }
         self.read_name(module, name);
-        self.scope().declaration(module, name).or_else(|| {
-            builtins::lookup(name).map(|builtin| match builtin {
-                Builtin::Type(ty) => Definition::BuiltinType(ty),
-                Builtin::Intrinsic(intrinsic) => Definition::Intrinsic(intrinsic),
-            })
-        })
+        self.scope()
+            .declaration(module, name)
+            .or_else(|| self.prelude_now(module, name))
+    }
+
+    /// What `name` denotes in the prelude of the module `module`: an
+    /// exported declaration of `core` with that name (decision
+    /// 0033-core-library-and-prelude, §4, §9), with the lowest priority of
+    /// a module's names. `core` itself has no prelude, and neither has a
+    /// module whose file begins with `prelude = false;` (§8): it loses all
+    /// prelude names, `I32` included.
+    pub(crate) fn prelude_now(&self, module: ModuleId, name: &str) -> Option<Definition> {
+        let ast = self.program_now();
+        let core = crate::library::core_module(ast).filter(|&core| core != module)?;
+        if ast
+            .prelude(module)
+            .is_some_and(backseat_ast::PreludeDirective::opts_out)
+        {
+            return None;
+        }
+        let decl = self.scope().declaration_decl(core, name)?;
+        if !crate::imports::is_exported(ast, decl) {
+            return None;
+        }
+        self.scope().declaration(core, name)
+    }
+
+    /// What the name `name` denotes among the declarations of `core`,
+    /// exported or not: the referent of a bound name of a built-in type or
+    /// intrinsic (decision 0035-hygiene-bound-names, §6).
+    pub(crate) fn core_declaration_now(&self, name: &str) -> Option<Definition> {
+        let core = crate::library::core_module(self.program_now())?;
+        self.scope().declaration(core, name)
     }
 
     /// Whether an import of the module `module` adds `name` without
@@ -2202,17 +2320,7 @@ impl Database {
     /// declarations.
     pub(crate) fn declaration_now(&self, module: ModuleId, name: &str) -> Option<DeclId> {
         self.read_name(module, name);
-        match self.scope().declaration(module, name)? {
-            Definition::Function(id) => Some(DeclId::Function(id)),
-            Definition::ExternFunction(id) => Some(DeclId::ExternFunction(id)),
-            Definition::Class(id) => Some(DeclId::Class(id)),
-            Definition::BuiltinType(_)
-            | Definition::AnonymousSelf(_)
-            | Definition::Binding(_)
-            | Definition::Param(_)
-            | Definition::Intrinsic(_)
-            | Definition::Group(_) => None,
-        }
+        self.scope().declaration_decl(module, name)
     }
 
     /// What the name `main` denotes among the declarations of the module of
@@ -2271,6 +2379,14 @@ impl Database {
     /// The imports of the input, resolved (memoized per input revision).
     pub(crate) fn imports(&self) -> &Imports {
         self.derived.imports.get_or_init(|| Imports::build(self))
+    }
+
+    /// The module of the embedded `core` library, which every compilation
+    /// mounts beside the program's modules (decision
+    /// 0033-core-library-and-prelude); the dumps of the AST leave it out.
+    #[must_use]
+    pub fn core_module(&self) -> Option<ModuleId> {
+        crate::library::core_module(self.ast())
     }
 
     /// The entry module: the module of a single source file, or the module
@@ -2872,8 +2988,13 @@ impl Database {
                 diagnostics.extend(naming::check_decl(self, decl));
             }
             diagnostics.extend(naming::check_groups(self));
-            // The attributes that have no meaning yet (decision 0036, §18).
-            diagnostics.extend(crate::attributes::interim_diagnostics(self));
+            // Intrinsic attributes outside `core` (`E0080`, decision
+            // 0033-core-library-and-prelude, §3).
+            diagnostics.extend(crate::attributes::intrinsic_diagnostics(self));
+            // The intrinsic declarations of `core` and the functions without
+            // a body (decision 0033-core-library-and-prelude, §3).
+            diagnostics.extend(crate::library::core_diagnostics(self));
+            diagnostics.extend(crate::library::without_body(self));
             // The diagnostics about a `main` function are part of its check;
             // the others belong to no declaration.
             if !matches!(self.entry_definition_now(), Some(Definition::Function(_))) {
@@ -3212,10 +3333,10 @@ pub(crate) fn type_name(db: &Database, ty: &Type) -> Option<String> {
     let ast = db.program_now();
     match ty {
         Type::Anonymous(handle) => Some(db.type_marker(*handle)),
-        Type::I32 => Some("I32".to_owned()),
-        Type::Unit => Some("Unit".to_owned()),
-        Type::TokenSequence => Some("TokenSequence".to_owned()),
-        Type::Type => Some("Type".to_owned()),
+        Type::I32 => Some(db.builtin_marker("I32")),
+        Type::Unit => Some(db.builtin_marker("Unit")),
+        Type::TokenSequence => Some(db.builtin_marker("TokenSequence")),
+        Type::Type => Some(db.builtin_marker("Type")),
         Type::Class(class) => {
             ast.decl_name(DeclId::Class(*class))?;
             db.decl_marker(DeclId::Class(*class))

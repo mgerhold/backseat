@@ -15,8 +15,11 @@
 //!   code, which has no text of its own.
 //! - **Locations** (§9): a written declaration is located at its name; an injected one at its
 //!   name's tokens in the literal, at the splice that produced the name, or at the `inject`
-//!   call when the name has no source text; a module at the start of its file. Built-in names
-//!   have no location.
+//!   call when the name has no source text; a module at the start of its file. A built-in name
+//!   is located at its declaration in the embedded `core` library (decision
+//!   0033-core-library-and-prelude, §13).
+//! - **Documentation** ([`Database::symbol_documentation`]): the `///` comments directly above a
+//!   written declaration.
 
 use backseat_ast::{
     AttributeId, BindingId, ClassId, DeclId, Expr, ExprId, ExternFunctionId, FieldId, FunctionId,
@@ -99,9 +102,9 @@ pub enum Symbol {
     Binding(BindingId),
     /// A module, by its path.
     Module(ModulePath),
-    /// A type of the built-in scope: `I32`, `Unit`, `TokenSequence` or `Type`.
+    /// A type of the prelude: `I32`, `Unit`, `TokenSequence` or `Type`.
     BuiltinType(Type),
-    /// An intrinsic of the built-in scope, e.g. `inject`.
+    /// An intrinsic of the prelude, e.g. `inject`.
     Intrinsic(Intrinsic),
     /// A precedence group (decision 0032, §6).
     Group(PrecedenceId),
@@ -247,14 +250,19 @@ impl Database {
     }
 
     /// The path of the module that declares `symbol`: for injected code, the module it was
-    /// inserted into. `None` for a module, a built-in name and in a single file, which has no
-    /// modules.
+    /// inserted into; `core` for a built-in name, also in a single file. `None` for a module and
+    /// for the declarations of a single file, which has no modules.
     ///
     /// # Errors
     ///
     /// Returns [`Canceled`] if constructing the [program](Self::program) is canceled.
     pub fn symbol_module(&self, symbol: &Symbol) -> Result<Option<ModulePath>, Canceled> {
         self.construct()?;
+        // A built-in name is declared in `core`, a module also in a single file (decision
+        // 0033-core-library-and-prelude, §13).
+        if let Some(Symbol::Class(_) | Symbol::Function(_)) = self.core_symbol(symbol) {
+            return Ok(Some(crate::library::core_path()));
+        }
         if self.tree().is_single_file() {
             return Ok(None);
         }
@@ -300,7 +308,9 @@ impl Database {
                 ident(ast.binding(*binding).and_then(|binding| binding.name()))
             }
             Symbol::Module(path) => Some(path.to_string()),
-            Symbol::BuiltinType(ty) => type_name(self, ty),
+            Symbol::BuiltinType(ty) => {
+                type_name(self, ty).map(|name| crate::instance::render(self, &name))
+            }
             Symbol::Intrinsic(intrinsic) => Some(intrinsic.name().to_owned()),
             Symbol::Group(group) => ast
                 .precedence(*group)
@@ -369,6 +379,9 @@ impl Database {
         self.construct()?;
         let ast = self.program_now();
         let name = |ident: Option<&Ident>| ident.map_or("?", Ident::text).to_owned();
+        if let Some(declared) = self.core_symbol(symbol) {
+            return self.symbol_signature(&declared);
+        }
         Ok(match symbol {
             Symbol::Function(id) => {
                 let Some(function) = ast.function(*id) else {
@@ -379,10 +392,15 @@ impl Database {
                 } else {
                     ""
                 };
-                Some(format!(
-                    "{export}function {}{}",
-                    name(function.name()),
+                // An intrinsic declaration may have no signature (`function Memoize;`).
+                let header = if function.has_signature() {
                     self.header(function.params(), function.return_type())?
+                } else {
+                    String::new()
+                };
+                Some(format!(
+                    "{export}function {}{header}",
+                    name(function.name()),
                 ))
             }
             Symbol::ExternFunction(id) => {
@@ -446,13 +464,51 @@ impl Database {
                 ))
             }
             Symbol::Module(path) => Some(format!("module {path}")),
-            Symbol::BuiltinType(ty) => type_name(self, ty),
-            Symbol::Intrinsic(intrinsic) => Some(intrinsic_signature(*intrinsic).to_owned()),
+            // Without the declaration in `core`, which every analysis mounts.
+            Symbol::BuiltinType(ty) => {
+                type_name(self, ty).map(|name| crate::instance::render(self, &name))
+            }
+            Symbol::Intrinsic(intrinsic) => Some(format!("function {}", intrinsic.name())),
             Symbol::Group(group) => ast.precedence(*group).map(|group| {
                 let export = if group.is_exported() { "export " } else { "" };
                 format!("{export}precedence {}", group.name().text())
             }),
         })
+    }
+
+    /// The documentation of `symbol` (decision 0033-core-library-and-prelude, §13): the `///`
+    /// comments directly above its written declaration, above its attributes, one per line
+    /// without a blank line between them, joined as Markdown lines without their `///` and one
+    /// space after it. A comment of four or more slashes is an ordinary comment. A built-in
+    /// name has the documentation of its declaration in `core`. `None` for a symbol without
+    /// such comments, injected code and a declaration that does not start its line.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if constructing the [program](Self::program) is canceled.
+    pub fn symbol_documentation(&self, symbol: &Symbol) -> Result<Option<String>, Canceled> {
+        self.construct()?;
+        let symbol = self.core_symbol(symbol).unwrap_or_else(|| symbol.clone());
+        let Some(node) = symbol.node() else {
+            return Ok(None);
+        };
+        let Some(span) = self
+            .program_now()
+            .provenance(node)
+            .filter(|provenance| provenance.injection().is_none())
+            .and_then(Provenance::span)
+        else {
+            return Ok(None);
+        };
+        let Some(module) = self
+            .project()
+            .modules()
+            .iter()
+            .find(|module| module.file() == span.file())
+        else {
+            return Ok(None);
+        };
+        Ok(documentation(module.text(), span.range().start()))
     }
 
     /// The provenance of an injected `symbol` (decision
@@ -522,8 +578,9 @@ impl Database {
     /// Where go-to-definition leads for `symbol` (decision 0028-ide-semantic-services, §9): the
     /// name of a written declaration, member, parameter or binding; for an injected one its
     /// name's tokens in the literal, the splice that produced the name, or else the `inject`
-    /// call; the start of a module's file. `None` for a module without a file, a built-in name
-    /// and a declaration without a name.
+    /// call; the start of a module's file; the name of a built-in name's declaration in `core`
+    /// (decision 0033-core-library-and-prelude, §13). `None` for a module without a file and a
+    /// declaration without a name.
     ///
     /// # Errors
     ///
@@ -582,8 +639,35 @@ impl Database {
             .map(|name| crate::instance::render(self, &name))
     }
 
-    /// The name of the declared `symbol`, if it has one.
+    /// The declaration in `core` of the built-in type or intrinsic `symbol` (decision
+    /// 0033-core-library-and-prelude, §1, §13), as a class or a function; `None` for other
+    /// symbols.
+    fn core_symbol(&self, symbol: &Symbol) -> Option<Symbol> {
+        let definition = match symbol {
+            Symbol::BuiltinType(ty) => Definition::BuiltinType(ty.clone()),
+            Symbol::Intrinsic(intrinsic) => Definition::Intrinsic(*intrinsic),
+            Symbol::Function(_)
+            | Symbol::ExternFunction(_)
+            | Symbol::Class(_)
+            | Symbol::Field(_)
+            | Symbol::Param(_)
+            | Symbol::Binding(_)
+            | Symbol::Module(_)
+            | Symbol::Group(_) => return None,
+        };
+        match crate::library::declaration_of(self.program_now(), &definition)? {
+            DeclId::Class(class) => Some(Symbol::Class(class)),
+            DeclId::Function(function) => Some(Symbol::Function(function)),
+            DeclId::ExternFunction(_) | DeclId::ComptimeBlock(_) => None,
+        }
+    }
+
+    /// The name of the declared `symbol`, if it has one; of a built-in name, that of its
+    /// declaration in `core`.
     fn symbol_ident(&self, symbol: &Symbol) -> Option<&Ident> {
+        if let Some(declared) = self.core_symbol(symbol) {
+            return self.symbol_ident(&declared);
+        }
         let ast = self.program_now();
         match symbol {
             Symbol::Function(function) => ast.function(*function)?.name(),
@@ -778,9 +862,6 @@ impl Database {
     /// declaration at its end.
     fn import_symbol(&self, import: ImportId, index: usize) -> Option<Symbol> {
         let tree = self.tree();
-        if tree.is_single_file() {
-            return None;
-        }
         let input = self.ast();
         let segments = input.import(import)?.segments();
         let mut at = ModulePath::empty();
@@ -788,7 +869,7 @@ impl Database {
             match imports::segment(tree, input, &at, segment.text()) {
                 Step::Module(path) => at = path,
                 Step::Decl(decl) if position == index => {
-                    return imports::definition(decl).map(Symbol::of);
+                    return imports::definition(input, decl).map(Symbol::of);
                 }
                 Step::Decl(_) | Step::Missing => return None,
             }
@@ -829,26 +910,6 @@ const fn declared(node: NodeId) -> Option<Symbol> {
         | NodeId::Block(_)
         | NodeId::Expr(_)
         | NodeId::Stmt(_) => None,
-    }
-}
-
-/// The signature of an intrinsic in hover texts. `Memoize` and `on_class_complete` take a
-/// function, for which there is no type syntax, so their parameters have no type.
-const fn intrinsic_signature(intrinsic: Intrinsic) -> &'static str {
-    match intrinsic {
-        Intrinsic::ReadEnv => "function read_env(name: TokenSequence) ~> I32",
-        Intrinsic::Inject => "function inject(tokens: TokenSequence) ~> Unit",
-        Intrinsic::FieldCount => "function field_count(type: Type) ~> I32",
-        Intrinsic::FieldType => "function FieldType(type: Type, index: I32) ~> Type",
-        Intrinsic::FieldName => "function field_name(type: Type, index: I32) ~> TokenSequence",
-        Intrinsic::SameType => "function same_type(first: Type, second: Type) ~> I32",
-        Intrinsic::Memoize => "function Memoize(factory) ~> Type",
-        Intrinsic::OnClassComplete => "function on_class_complete(handler) ~> Unit",
-        // Not visible to programs (decision 0033-core-library-and-prelude, §4).
-        Intrinsic::AddI32 => "function add_i32(lhs: I32, rhs: I32) ~> I32",
-        Intrinsic::SubI32 => "function sub_i32(lhs: I32, rhs: I32) ~> I32",
-        Intrinsic::MulI32 => "function mul_i32(lhs: I32, rhs: I32) ~> I32",
-        Intrinsic::NegI32 => "function neg_i32(operand: I32) ~> I32",
     }
 }
 
@@ -1071,4 +1132,33 @@ impl<'db> Names<'db> {
             }
         }
     }
+}
+
+/// The `///` documentation comments directly above the line of `text` that starts at or before
+/// `start` (see [`Database::symbol_documentation`]), or `None` if there are none or something
+/// other than whitespace stands before `start` on its line.
+fn documentation(text: &str, start: TextSize) -> Option<String> {
+    let before = text.get(..usize::try_from(u32::from(start)).ok()?)?;
+    let line_start = before
+        .rfind('\n')
+        .map_or(0, |index| index.saturating_add(1));
+    if !before.get(line_start..)?.trim().is_empty() {
+        return None;
+    }
+    let above = before.get(..line_start)?;
+    let mut lines: Vec<&str> = Vec::new();
+    for line in above.lines().rev() {
+        let trimmed = line.trim();
+        match trimmed.strip_prefix("///") {
+            Some(rest) if !rest.starts_with('/') => {
+                lines.push(rest.strip_prefix(' ').unwrap_or(rest).trim_end());
+            }
+            _ => break,
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    lines.reverse();
+    Some(lines.join("\n"))
 }

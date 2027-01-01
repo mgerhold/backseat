@@ -338,7 +338,16 @@ fn factories_example_builds_and_exits_with_1() {
     // arguments share one type, so `shared` returns the constant 1, which `main` returns.
     let (compilation, status, _) = build_and_run_example("factories.bs");
     assert_eq!(status, Some(1));
-    let bir = bir(&compilation);
+    // `main` reaches only `shared` at runtime, so the checked BIR of `fresh` is asked for directly
+    // (decision 0033-core-library-and-prelude, §14).
+    let database = compilation.database();
+    let Ok(Some(backseat_sema::Definition::Function(fresh))) = database.lookup("fresh") else {
+        panic!("`fresh` is no function");
+    };
+    let Ok(backseat_sema::CheckedFunctionBir::Built(fresh)) = database.function_bir(fresh) else {
+        panic!("`fresh` has no BIR");
+    };
+    let bir = format!("{}\n{}", bir(&compilation), fresh.dump());
     for (function, constant) in [("fresh", 0), ("shared", 1)] {
         let (_, body) = bir.split_once(&format!(" {function}() ~> I32 {{")).unwrap();
         let (body, _) = body.split_once("\n}\n").unwrap();

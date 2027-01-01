@@ -1,0 +1,12 @@
+# The printing rule of decision 0033 §9: after `prelude = false;`, a `core` declaration prints
+# with its path, whether the file imports it (`I32`) or not (`TokenSequence`).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0012"
+message = "mismatched types: expected `core::I32`, found `core::TokenSequence`"
+line = 10
+column = 20

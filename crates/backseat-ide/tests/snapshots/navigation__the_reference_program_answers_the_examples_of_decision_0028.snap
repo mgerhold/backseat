@@ -21,18 +21,24 @@ definition: file:///ROOT/src/derive.bs:1:25 `T`
 ## src/derive.bs:1:28
 hover on `Type`:
 ```backseat
-Type
+export class Type
 ```
-type, built in
-definition: null
+type, in module `core`, [<core>/core.bs:20:14](backseat-core:/core.bs#L20,14)
+
+The type of types: a class, a built-in type or a created type used as a value. Compile-time
+only.
+definition: backseat-core:/core.bs:20:14 `Type`
 
 ## src/derive.bs:2:5
 hover on `inject`:
 ```backseat
-function inject(tokens: TokenSequence) ~> Unit
+export function inject(tokens: TokenSequence) ~> Unit
 ```
-built in
-definition: null
+in module `core`, [<core>/core.bs:30:17](backseat-core:/core.bs#L30,17)
+
+Injects the declarations of `tokens` at the position of the running compile-time block or
+hook. Compile-time only.
+definition: backseat-core:/core.bs:30:17 `inject`
 
 ## src/derive.bs:2:15
 hover: null
@@ -74,10 +80,13 @@ definition: file:///ROOT/src/shapes.bs:10:14 `Point`
 ## src/main.bs:3:20
 hover on `I32`:
 ```backseat
-I32
+export class I32
 ```
-type, built in
-definition: null
+type, in module `core`, [<core>/core.bs:7:14](backseat-core:/core.bs#L7,14)
+
+A 32-bit signed integer in two's complement. There are no negative literals: the smallest
+value is written `-2147483647 - 1`.
+definition: backseat-core:/core.bs:7:14 `I32`
 
 ## src/main.bs:4:5
 hover on `Point`:
@@ -107,10 +116,14 @@ definition: null
 ## src/shapes.bs:6:5
 hover on `on_class_complete`:
 ```backseat
-function on_class_complete(handler) ~> Unit
+export function on_class_complete
 ```
-built in
-definition: null
+in module `core`, [<core>/core.bs:58:17](backseat-core:/core.bs#L58,17)
+
+Registers the function written as its argument as a hook of the module: it runs with each
+class of the module that becomes complete after the registration. Only in `init` and in the
+module-level compile-time blocks.
+definition: backseat-core:/core.bs:58:17 `on_class_complete`
 
 ## src/shapes.bs:6:23
 hover on `add_tag`:

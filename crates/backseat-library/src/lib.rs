@@ -1,12 +1,38 @@
-//! The library side of the Backseat toolchain (decision 0033, §11, §12):
-//! the **operator-set builder**, which turns the stage-1 parses of a
-//! program's modules into the operator set of each module. The embedded
-//! sources of `core` join this crate when it is mounted (task 4, #492).
+//! The library side of the Backseat toolchain (decision 0033, §1, §11,
+//! §12): the **embedded sources of `core`**, the core library mounted as
+//! the module `core` of every program, and the **operator-set builder**,
+//! which turns the stage-1 parses of a program's modules into the operator
+//! set of each module.
 //!
 //! The crate depends only on `backseat-base`, `backseat-diagnostics` and
-//! `backseat-syntax`, which its dependency test checks with `cargo tree`.
-//! It reads no file and executes no code: its callers (the project loader
-//! of `backseat-project`) pass the modules.
+//! `backseat-syntax`, which its dependency test checks with `cargo tree`,
+//! and never on LLVM, `backseat-sema` or `backseat-interpreter`, so the
+//! formatter may use it. It reads no file and executes no code: `core`'s
+//! text is embedded, and the callers (the project loader of
+//! `backseat-project`) pass the modules.
+//!
+//! # The core library
+//!
+//! The compiler embeds `core`'s sources from the repository's directory
+//! `library/core/` with `include_str!` and an explicit list of files,
+//! [`FILES`]; in Milestone 4 `core` is the single file
+//! `library/core/core.bs` ([`CORE_FILE`]). A test walks `library/core/` and
+//! checks the list, and a second test runs the formatter's check on every
+//! file (decision 0033, §1). `core`'s file has the reserved source name
+//! [`CORE_SOURCE_NAME`], `<core>/core.bs`, and is added to a compilation's
+//! source map after the program's own files ([`add_core`]), so their file
+//! IDs do not change (§2, §13).
+//!
+//! ```
+//! use backseat_base::SourceMap;
+//!
+//! let mut sources = SourceMap::new();
+//! let file = backseat_library::add_core(&mut sources)?;
+//! assert_eq!(sources.get(file).map(|file| file.name()), Some("<core>/core.bs"));
+//! let parse = backseat_library::parse_core(file)?;
+//! assert!(parse.diagnostics().is_empty());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 //!
 //! # The builder
 //!
@@ -79,6 +105,12 @@
 //! Every diagnostic is reported once, in module-path order.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+
+mod embedded;
+
+pub use embedded::{
+    CORE_FILE, CORE_MODULE, CORE_SOURCE_NAME, EmbeddedFile, FILES, add_core, core_text, parse_core,
+};
 
 use backseat_base::{FileId, ModulePath, Span, TextRange};
 use backseat_diagnostics::{Diagnostic, Edit, Suggestion};

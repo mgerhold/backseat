@@ -1,0 +1,14 @@
+# A prelude name is a built-in name of the first-segment rule (decision 0033 §9, decision 0025
+# §7): with a module `inject`, the path `inject::x` is `E0068` (an ambiguous first segment), with
+# the help to import the declarations from the module.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0068"
+message = "the name `inject` is ambiguous"
+file = "src/main.bs"
+line = 2
+column = 5

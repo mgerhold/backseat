@@ -16,6 +16,14 @@ pub(crate) const INVALID_MODULE_NAME: &str = "E0064";
 /// The names reserved for relative paths (decision 0025 §4, owner R8.5).
 const RESERVED: [&str; 3] = ["self", "this", "super"];
 
+/// The top-level module names reserved by the compiler, each with the note of its `E0064`
+/// (decision 0033-core-library-and-prelude, §2, §3): the embedded `core` library and the
+/// namespace of intrinsic attributes.
+const RESERVED_TOP_LEVEL: [(&str, &str); 2] = [
+    ("core", "reserved for the core library"),
+    ("intrinsic", "reserved for intrinsic attributes"),
+];
+
 /// What a checked name belongs to: a file (its stem is the module's name) or a directory.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Entry {
@@ -62,8 +70,9 @@ pub(crate) fn check(name: &str) -> Option<Problem> {
 
 /// The `E0064` diagnostic of the file or directory `entry` whose name `name` is not a valid
 /// module name, or `None` if it is valid. For a file, `name` is the whole file name, with the
-/// extension `.bs`.
-pub(crate) fn diagnostic(entry: Entry, name: &OsStr) -> Option<Diagnostic> {
+/// extension `.bs`. Directly below `src/` (`top_level`), the names `core` and `intrinsic` are
+/// reserved too.
+pub(crate) fn diagnostic(entry: Entry, name: &OsStr, top_level: bool) -> Option<Diagnostic> {
     let shown = name.to_string_lossy();
     let Some(text) = name.to_str() else {
         return Some(invalid(
@@ -76,6 +85,13 @@ pub(crate) fn diagnostic(entry: Entry, name: &OsStr) -> Option<Diagnostic> {
         Entry::File => text.strip_suffix(".bs").unwrap_or(text),
         Entry::Directory => text,
     };
+    if top_level
+        && let Some((_, note)) = RESERVED_TOP_LEVEL
+            .iter()
+            .find(|(reserved, _)| *reserved == stem)
+    {
+        return Some(invalid(entry, text, (*note).to_owned()));
+    }
     let problem = check(stem)?;
     let note = match problem {
         Problem::NotIdentifier => format!("`{stem}` is not an identifier"),
@@ -158,9 +174,20 @@ mod tests {
 
     use super::*;
 
-    /// The message, notes and help of the diagnostic for `name`, or `None` for a valid name.
+    /// The message, notes and help of the diagnostic for `name` below a directory of `src/`, or
+    /// `None` for a valid name.
     fn report(entry: Entry, name: &str) -> Option<(String, Vec<String>, Vec<String>)> {
-        diagnostic(entry, OsStr::new(name)).map(|diagnostic| {
+        report_at(entry, name, false)
+    }
+
+    /// The message, notes and help of the diagnostic for `name`, directly below `src/` if
+    /// `top_level`, or `None` for a valid name.
+    fn report_at(
+        entry: Entry,
+        name: &str,
+        top_level: bool,
+    ) -> Option<(String, Vec<String>, Vec<String>)> {
+        diagnostic(entry, OsStr::new(name), top_level).map(|diagnostic| {
             assert_eq!(
                 diagnostic
                     .code()
@@ -293,9 +320,47 @@ mod tests {
     }
 
     #[test]
+    fn core_and_intrinsic_are_reserved_at_the_top_level_only() {
+        // Decision 0033-core-library-and-prelude, §2, §3.
+        for (entry, name, message, note) in [
+            (
+                Entry::File,
+                "core.bs",
+                "the file name `core.bs` is not a valid module name",
+                "reserved for the core library",
+            ),
+            (
+                Entry::Directory,
+                "core",
+                "the directory name `core` is not a valid module name",
+                "reserved for the core library",
+            ),
+            (
+                Entry::File,
+                "intrinsic.bs",
+                "the file name `intrinsic.bs` is not a valid module name",
+                "reserved for intrinsic attributes",
+            ),
+            (
+                Entry::Directory,
+                "intrinsic",
+                "the directory name `intrinsic` is not a valid module name",
+                "reserved for intrinsic attributes",
+            ),
+        ] {
+            let (actual_message, notes, helps) = report_at(entry, name, true).unwrap();
+            assert_eq!(actual_message, message, "{name}");
+            assert_eq!(notes, [note], "{name}");
+            assert_eq!(helps, Vec::<String>::new(), "{name}");
+            // Below a directory, `geometry/core.bs` is the module `geometry::core`.
+            assert!(report(entry, name).is_none(), "{name}");
+        }
+    }
+
+    #[test]
     fn a_name_that_is_not_utf8_is_shown_with_replacements() {
         let name = OsString::from_vec(b"bad\xFF.bs".to_vec());
-        let diagnostic = diagnostic(Entry::File, &name).unwrap();
+        let diagnostic = diagnostic(Entry::File, &name, true).unwrap();
         assert_eq!(
             diagnostic.message(),
             "the file name `bad\u{FFFD}.bs` is not a valid module name"

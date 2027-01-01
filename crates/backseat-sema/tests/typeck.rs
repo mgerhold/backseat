@@ -3,6 +3,8 @@
 //! built by parsing and lowering source text.
 #![cfg(test)]
 
+use std::fmt::Write as _;
+
 use backseat_ast::{Block, ExprId, FunctionId, lower};
 use backseat_base::{SourceMap, Span};
 use backseat_diagnostics::{Diagnostic, DiagnosticCode, Severity};
@@ -494,9 +496,23 @@ fn diagnostics_of_a_body_are_in_source_order() {
     );
 }
 
+/// Forty functions placed before a program whose node IDs must not exist in a smaller one: every
+/// database also holds the `core` library (decision 0033-core-library-and-prelude, §2), whose
+/// nodes follow the program's, so a smaller program's store has the low IDs of `core`.
+fn padded(text: &str) -> String {
+    let mut padded = String::new();
+    for index in 0..40 {
+        writeln!(padded, "function pad{index}() ~> I32 {{ 0 }}").unwrap();
+    }
+    padded.push_str(text);
+    padded
+}
+
 #[test]
 fn type_of_is_none_for_expressions_outside_the_input() {
-    let large = Analyzed::main_body("answer(answer, 1)");
+    let large = Analyzed::new(&padded(
+        "function answer() ~> I32 { 42 }\nfunction main() ~> I32 { answer(answer, 1) }",
+    ));
     let small = Analyzed::new("function main() ~> I32 { 1 }");
     let call = large.tail("main");
     assert_eq!(large.db.type_of(call).unwrap(), Some(Type::I32));

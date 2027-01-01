@@ -16,23 +16,23 @@ use backseat_interpreter::TypeHandle;
 /// (decision 0005-milestone-1-grammar, §8).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Type {
-    /// The 32-bit signed integer type `I32`, provided by the provisional
-    /// built-in scope (see the [crate documentation](crate#built-in-scope)).
+    /// The 32-bit signed integer type `I32`, declared by the core library
+    /// (see the [crate documentation](crate#the-core-library-and-the-prelude)).
     I32,
     /// The unit type `Unit` (decision 0013-compile-time-blocks, §4),
-    /// provided by the provisional built-in scope. Its only value is the
+    /// provided by the core library (`core`). Its only value is the
     /// literal `unit`; it is the type of a body without a tail expression.
     Unit,
     /// The compile-time-only type `TokenSequence` of token-sequence literals
     /// (decision 0016-token-sequences-and-inject, §2), provided by the
-    /// provisional built-in scope. Its values exist only during
+    /// core library (`core`). Its values exist only during
     /// compile-time execution: they can be returned and bound with
     /// `comptime let`, but not transferred to runtime, and a function whose
     /// signature involves the type is compile-time-only.
     TokenSequence,
     /// The compile-time-only type `Type` of type values (decision
-    /// 0020-classes-and-type-values, §6), provided by the provisional
-    /// built-in scope. A type name used as an expression, such as `I32`, is
+    /// 0020-classes-and-type-values, §6), provided by the core
+    /// library (`core`). A type name used as an expression, such as `I32`, is
     /// a value of this type. Like token sequences, its values exist only
     /// during compile-time execution, and a function whose signature
     /// involves the type is compile-time-only.

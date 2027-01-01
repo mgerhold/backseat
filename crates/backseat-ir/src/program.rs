@@ -31,7 +31,11 @@ pub enum CapacityError {
 ///
 /// Entries are added with [`Program::add_function`] and
 /// [`Program::add_extern_function`], which return the new entry's ID in
-/// insertion order. A body may refer to functions that are added later, so
+/// insertion order, or at a given ID with [`Program::insert_function`] and
+/// [`Program::insert_extern_function`]: the table may have **gaps**, IDs
+/// without an entry, since semantic analysis lowers only the functions
+/// reachable at runtime and keeps the IDs of its analysis (decision
+/// 0033-core-library-and-prelude, §14). A body may refer to functions that are added later, so
 /// callers that need forward references can add all functions first and
 /// fill in their bodies through [`Program::function_mut`].
 ///
@@ -43,8 +47,8 @@ pub enum CapacityError {
 /// dump does not show it.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct Program {
-    /// All entries, indexed by their [`FuncId`].
-    entries: Vec<Entry>,
+    /// All entries, indexed by their [`FuncId`]; `None` for a gap.
+    entries: Vec<Option<Entry>>,
     /// The entry function, if the program records one
     /// ([`Program::set_entry`]).
     entry: Option<FuncId>,
@@ -142,15 +146,55 @@ impl Program {
     /// Adds `entry` and returns its ID.
     fn add(&mut self, entry: Entry) -> Result<FuncId, CapacityError> {
         let id = next_id(self.entries.len()).ok_or(CapacityError::TooManyFunctions)?;
-        self.entries.push(entry);
+        self.entries.push(Some(entry));
         Ok(FuncId::new(id))
+    }
+
+    /// Inserts `function` with the ID `id`, replacing an entry with that ID;
+    /// the IDs below it without an entry are gaps.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CapacityError::TooManyFunctions`] if the ID cannot be
+    /// addressed.
+    pub fn insert_function(&mut self, id: FuncId, function: Function) -> Result<(), CapacityError> {
+        self.insert(id, Entry::Function(function))
+    }
+
+    /// Inserts the extern function `function` with the ID `id`, as
+    /// [`insert_function`](Self::insert_function) inserts a function.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CapacityError::TooManyFunctions`] if the ID cannot be
+    /// addressed.
+    pub fn insert_extern_function(
+        &mut self,
+        id: FuncId,
+        function: ExternFunction,
+    ) -> Result<(), CapacityError> {
+        self.insert(id, Entry::Extern(function))
+    }
+
+    /// Inserts `entry` with the ID `id`.
+    fn insert(&mut self, id: FuncId, entry: Entry) -> Result<(), CapacityError> {
+        let index = position(id.index()).ok_or(CapacityError::TooManyFunctions)?;
+        if self.entries.len() <= index {
+            self.entries.resize(index.saturating_add(1), None);
+        }
+        let slot = self
+            .entries
+            .get_mut(index)
+            .ok_or(CapacityError::TooManyFunctions)?;
+        *slot = Some(entry);
+        Ok(())
     }
 
     /// The function with a body with ID `id`, or `None` if it does not
     /// exist or is an extern function.
     #[must_use]
     pub fn function(&self, id: FuncId) -> Option<&Function> {
-        match self.entries.get(position(id.index())?)? {
+        match self.entries.get(position(id.index())?)?.as_ref()? {
             Entry::Function(function) => Some(function),
             Entry::Extern(_) => None,
         }
@@ -160,7 +204,7 @@ impl Program {
     /// if it does not exist or is an extern function.
     #[must_use]
     pub fn function_mut(&mut self, id: FuncId) -> Option<&mut Function> {
-        match self.entries.get_mut(position(id.index())?)? {
+        match self.entries.get_mut(position(id.index())?)?.as_mut()? {
             Entry::Function(function) => Some(function),
             Entry::Extern(_) => None,
         }
@@ -179,7 +223,7 @@ impl Program {
     /// is a function with a body.
     #[must_use]
     pub fn extern_function(&self, id: FuncId) -> Option<&ExternFunction> {
-        match self.entries.get(position(id.index())?)? {
+        match self.entries.get(position(id.index())?)?.as_ref()? {
             Entry::Extern(function) => Some(function),
             Entry::Function(_) => None,
         }
@@ -197,13 +241,21 @@ impl Program {
     /// or an extern function, or `None` if it does not exist.
     #[must_use]
     pub fn signature(&self, id: FuncId) -> Option<Signature> {
-        Some(self.entries.get(position(id.index())?)?.signature())
+        Some(
+            self.entries
+                .get(position(id.index())?)?
+                .as_ref()?
+                .signature(),
+        )
     }
 
     /// All entries with their IDs, in ID order: the functions with a body
-    /// and the extern functions together.
+    /// and the extern functions together, without the gaps.
     pub fn entries(&self) -> impl Iterator<Item = (FuncId, &Entry)> {
-        (0..).map(FuncId::new).zip(&self.entries)
+        (0..)
+            .map(FuncId::new)
+            .zip(&self.entries)
+            .filter_map(|(id, entry)| Some((id, entry.as_ref()?)))
     }
 }
 
@@ -510,6 +562,29 @@ pub(crate) fn position(index: u32) -> Option<usize> {
 mod tests {
     use super::*;
     use crate::instruction::Terminator;
+
+    #[test]
+    fn inserted_entries_keep_their_ids_with_gaps_between() {
+        let mut program = Program::new();
+        let main = Function::new("main", [], Type::I32).unwrap();
+        let putchar = ExternFunction::new("putchar", Signature::new(vec![Type::I32], Type::I32));
+        program.insert_function(FuncId::new(3), main).unwrap();
+        program
+            .insert_extern_function(FuncId::new(1), putchar)
+            .unwrap();
+        let ids: Vec<FuncId> = program.entries().map(|(id, _)| id).collect();
+        assert_eq!(ids, [FuncId::new(1), FuncId::new(3)]);
+        assert!(program.function(FuncId::new(3)).is_some());
+        assert!(program.extern_function(FuncId::new(1)).is_some());
+        assert!(program.function(FuncId::new(0)).is_none());
+        assert!(program.signature(FuncId::new(2)).is_none());
+        assert!(program.signature(FuncId::new(7)).is_none());
+        // The next added entry follows the highest ID.
+        let id = program
+            .add_function(Function::new("f", [], Type::I32).unwrap())
+            .unwrap();
+        assert_eq!(id, FuncId::new(4));
+    }
 
     #[test]
     fn a_function_can_be_renamed() {

@@ -2,6 +2,7 @@
 //!
 //! The lowering scheme is documented on [`lower_program`].
 
+use std::collections::HashMap;
 use std::fmt::Display;
 
 use backseat_base::Target;
@@ -320,9 +321,10 @@ struct Lowerer<'a, 'ctx> {
     builder: Builder<'ctx>,
     /// The program being lowered.
     program: &'a Program,
-    /// The LLVM function of each BIR function and extern function, indexed by [`FuncId`];
-    /// filled by [`declare_functions`](Self::declare_functions).
-    functions: Vec<FunctionValue<'ctx>>,
+    /// The LLVM function of each BIR function and extern function by its [`FuncId`], which
+    /// may have gaps (decision 0033-core-library-and-prelude, §14); filled by
+    /// [`declare_functions`](Self::declare_functions).
+    functions: HashMap<FuncId, FunctionValue<'ctx>>,
 }
 
 impl<'a, 'ctx> Lowerer<'a, 'ctx> {
@@ -333,7 +335,7 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
             module,
             builder: context.create_builder(),
             program,
-            functions: Vec::new(),
+            functions: HashMap::new(),
         }
     }
 
@@ -360,7 +362,7 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
                 Entry::Function(function) => self.declare_function(id, function, main)?,
                 Entry::Extern(function) => self.declare_extern_function(id, function)?,
             };
-            self.functions.push(value);
+            self.functions.insert(id, value);
         }
         Ok(())
     }
@@ -570,9 +572,8 @@ impl<'a, 'ctx> Lowerer<'a, 'ctx> {
 
     /// The LLVM function of the BIR function `id`.
     fn function(&self, id: FuncId) -> Result<FunctionValue<'ctx>, LoweringError> {
-        usize::try_from(id.index())
-            .ok()
-            .and_then(|index| self.functions.get(index))
+        self.functions
+            .get(&id)
             .copied()
             .ok_or_else(|| internal(format!("unknown function {id}")))
     }

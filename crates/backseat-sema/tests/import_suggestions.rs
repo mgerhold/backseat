@@ -404,3 +404,75 @@ fn the_modules_that_export_a_name_are_listed_in_module_path_order() {
         Vec::<ModulePath>::new()
     );
 }
+
+// The prelude directive (decision 0033-core-library-and-prelude, §8, §9).
+
+#[test]
+fn under_prelude_false_a_name_of_core_gets_the_import_help_in_a_single_file() {
+    // `E0006` (an unknown type) for `I32`, which `core` exports; `core` is the only module a
+    // single file can import from.
+    let projected = Projected::single("prelude = false;\n\nfunction main() ~> I32 {\n    0\n}\n");
+    let diagnostic = projected.single_diagnostic();
+    assert_eq!(code(diagnostic), "E0006", "{}", projected.rendered());
+    assert_eq!(diagnostic.message(), "unknown type `I32`");
+    assert_eq!(diagnostic.help(), ["import it: `import core::I32;`"]);
+    assert_eq!(
+        projected.suggestions(diagnostic),
+        [suggestion(
+            "import `I32` from `core`",
+            "test.bs",
+            3,
+            1,
+            "import core::I32;\n\n"
+        )]
+    );
+}
+
+#[test]
+fn under_prelude_false_a_name_of_core_gets_the_import_help_in_a_project() {
+    // `E0005` (an unknown name) for the intrinsic `read_env` in the module `util`; `main` keeps
+    // the prelude.
+    let projected = Projected::new(&[
+        ("main", "function main() ~> I32 {\n    0\n}\n"),
+        (
+            "util",
+            "prelude = false;\n\nimport core::I32;\n\nexport function f() ~> I32 {\n    comptime read_env(`{ HOME }`)\n}\n",
+        ),
+    ]);
+    let diagnostic = projected.single_diagnostic();
+    assert_eq!(code(diagnostic), "E0005", "{}", projected.rendered());
+    assert_eq!(diagnostic.help(), ["import it: `import core::read_env;`"]);
+    assert_eq!(
+        projected.suggestions(diagnostic),
+        [suggestion(
+            "import `read_env` from `core`",
+            "src/util.bs",
+            // Sorted after `import core::I32;`.
+            4,
+            1,
+            "import core::read_env;\n"
+        )]
+    );
+}
+
+#[test]
+fn under_prelude_false_imports_and_paths_of_core_are_valid() {
+    let projected = Projected::single(
+        "prelude = false;\n\nimport core::I32;\n\nfunction main() ~> I32 {\n    comptime core::same_type(I32, core::I32)\n}\n",
+    );
+    assert!(
+        projected.db.diagnostics().unwrap().is_empty(),
+        "{}",
+        projected.rendered()
+    );
+}
+
+#[test]
+fn prelude_true_keeps_the_prelude() {
+    let projected = Projected::single("prelude = true;\n\nfunction main() ~> I32 {\n    0\n}\n");
+    assert!(
+        projected.db.diagnostics().unwrap().is_empty(),
+        "{}",
+        projected.rendered()
+    );
+}

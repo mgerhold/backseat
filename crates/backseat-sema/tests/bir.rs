@@ -13,7 +13,7 @@ use backseat_ast::{
 use backseat_base::{SourceMap, Span, TextRange, TextSize};
 use backseat_diagnostics::Diagnostics;
 use backseat_ir::{FuncId, Program, StatementKind, TerminatorKind};
-use backseat_sema::{BirBuildError, CheckedBir, Database, Definition};
+use backseat_sema::{BirBuildError, CheckedBir, CheckedFunctionBir, Database, Definition};
 
 /// The Milestone 1 reference program `examples/answer.bs`.
 const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
@@ -150,12 +150,39 @@ impl Analyzed {
             "{text}: {:#?}",
             analyzed.db.diagnostics().unwrap()
         );
-        let CheckedBir::Built(program) = analyzed.db.bir().unwrap() else {
+        let CheckedBir::Built(runtime) = analyzed.db.bir().unwrap() else {
             panic!("{text} should have BIR: {:?}", analyzed.db.bir().unwrap());
         };
-        let program = program.clone();
+        assert_eq!(runtime.validate(), Ok(()));
+        let program = analyzed.complete(runtime);
         assert_eq!(program.validate(), Ok(()));
         (analyzed, program)
+    }
+
+    /// The program of every function of the file: the runtime program `runtime` of
+    /// [`Database::bir`], which holds `main` and the functions it reaches at runtime with their
+    /// IDs of the analysis (decision 0033-core-library-and-prelude, §14), with the checked BIR
+    /// of every other function ([`Database::function_bir`]) inserted at its ID, so that these
+    /// tests see the BIR construction of every function. The functions with BIR are numbered
+    /// from `fn0` without gaps in the analysis.
+    fn complete(&self, runtime: &Program) -> Program {
+        let mut program = runtime.clone();
+        let mut index = 0;
+        loop {
+            let id = FuncId::new(index);
+            if let Some(function) = self.db.function_of(id).unwrap() {
+                if program.function(id).is_none() {
+                    let CheckedFunctionBir::Built(bir) = self.db.function_bir(function).unwrap()
+                    else {
+                        panic!("{id} should have BIR");
+                    };
+                    program.insert_function(id, (*bir).clone()).unwrap();
+                }
+            } else if self.db.extern_function_of(id).unwrap().is_none() {
+                return program;
+            }
+            index += 1;
+        }
     }
 
     /// The source text of `span`.
@@ -444,12 +471,12 @@ fn calls_of_functions_with_erroneous_parameter_types_have_no_bir() {
     for function in [f, g] {
         assert_eq!(
             analyzed.db.function_bir(function).unwrap(),
-            backseat_sema::CheckedFunctionBir::HasErrors
+            CheckedFunctionBir::HasErrors
         );
     }
     assert!(matches!(
         analyzed.db.function_bir(main).unwrap(),
-        backseat_sema::CheckedFunctionBir::Built(_)
+        CheckedFunctionBir::Built(_)
     ));
 }
 
@@ -639,4 +666,45 @@ fn statements_carry_source_spans() {
             "{\n    answer();\n    nothing();\n    42;\n    answer;\n    unit;\n    comptime answer();\n}",
         ]
     );
+}
+
+#[test]
+fn the_runtime_program_holds_main_and_the_functions_it_reaches_with_their_ids() {
+    // Decision 0033-core-library-and-prelude, §14: `helper` is called at compile time only,
+    // `unused` and the extern `flush` nowhere, so the runtime program has gaps at their IDs.
+    let text = "\
+unsafe extern function flush() ~> Unit;
+unsafe extern function putchar(c: I32) ~> I32;
+function unused() ~> I32 { 1 }
+function helper() ~> I32 { 2 }
+function main() ~> I32 {
+    unsafe { putchar(comptime helper()); };
+    called()
+}
+function called() ~> I32 { 3 }
+";
+    let analyzed = Analyzed::new(text);
+    let CheckedBir::Built(runtime) = analyzed.db.bir().unwrap() else {
+        panic!("{:?}", analyzed.db.diagnostics().unwrap());
+    };
+    assert_eq!(runtime.validate(), Ok(()));
+    let ids: Vec<String> = runtime.entries().map(|(id, _)| id.to_string()).collect();
+    assert_eq!(ids, ["fn1", "fn4", "fn5"]);
+    assert_eq!(
+        runtime.extern_function(FuncId::new(1)).unwrap().name(),
+        "putchar"
+    );
+    assert_eq!(runtime.function(FuncId::new(4)).unwrap().name(), "main");
+    assert_eq!(runtime.function(FuncId::new(5)).unwrap().name(), "called");
+    assert!(runtime.function(FuncId::new(3)).is_none());
+    // `helper` ran at compile time: it is listed with its ID of the analysis.
+    let called: Vec<(String, String)> = analyzed
+        .db
+        .functions_called_at_compile_time()
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .map(|(id, function)| (id.to_string(), function.name().to_owned()))
+        .collect();
+    assert_eq!(called, [("fn3".to_owned(), "helper".to_owned())]);
 }

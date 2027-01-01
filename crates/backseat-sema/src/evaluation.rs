@@ -4075,6 +4075,7 @@ impl<'db> SemaHost<'db> {
                 return Err(Refusal::Internal(format!("the program has no function {id}")).into());
             }
         };
+        self.db.record_compile_time_call(id);
         let state = self.db.evaluation_state();
         if let Some(index) = state.position(Activity::Build(function, instance)) {
             let chain = state.close_cycle(self.db, index, Closing::Function(Some(id)));

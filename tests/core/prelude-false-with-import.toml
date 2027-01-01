@@ -1,0 +1,8 @@
+# Under `prelude = false;` (decision 0033 §8, §9), `import core::I32;` makes `I32` valid again, and
+# `core::…` paths stay available.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

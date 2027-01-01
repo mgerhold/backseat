@@ -553,10 +553,10 @@ fn static_functions_are_numbered_at_their_class_position() {
     assert_eq!(
         names,
         [
-            ("fn0".to_owned(), "first"),
+            // `fn0` is `first`, `fn2` is `Point::main` and `fn3` the extern declaration
+            // `putchar`: `main` does not reach them at runtime, so they are not lowered (decision
+            // 0033-core-library-and-prelude, §14).
             ("fn1".to_owned(), "Point::seen"),
-            ("fn2".to_owned(), "Point::main"),
-            // `fn3` is the extern declaration `putchar`.
             ("fn4".to_owned(), "main"),
         ]
     );

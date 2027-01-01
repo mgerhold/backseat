@@ -19,6 +19,9 @@ backseat-ast = { path = "../backseat-ast" }
 backseat-base = { path = "../backseat-base" }
 backseat-diagnostics = { path = "../backseat-diagnostics" }
 backseat-fmt = { path = "../backseat-fmt" }
+# The embedded `core` library, whose file an analysis adds after the program's and whose text the
+# read-only virtual document shows (decision 0033-core-library-and-prelude, §13).
+backseat-library = { path = "../backseat-library" }
 # Loading projects with the overlay of open documents (decision 0028 §2).
 backseat-project = { path = "../backseat-project" }
 # The semantic analysis of a project on a worker thread (decision 0028 §3, §13).

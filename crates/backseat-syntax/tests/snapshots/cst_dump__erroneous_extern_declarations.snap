@@ -132,8 +132,7 @@ SourceFile@0..237
       Whitespace@198..199 " "
       TypeName@199..202
         Ident@199..202 "I32"
-    ErrorNode@202..203
-      Semicolon@202..203 ";"
+    Semicolon@202..203 ";"
   Whitespace@203..204 "\n"
   ExternDecl@204..237
     UnsafeKw@204..210 "unsafe"
@@ -167,8 +166,5 @@ error: expected `;`, found `{` @ 146..147 "{"
   help: extern functions are declared without a body
 error: expected `extern`, found `42` @ 159..161 "42"
   label: expected `extern`
-error: expected `{`, found `;` @ 202..203 ";"
-  label: expected `{`
-  help: only extern functions are declared without a body: `unsafe extern function …;`
 error: expected `;`, found end of file @ 237..237 ""
   label: expected `;`

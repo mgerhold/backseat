@@ -189,11 +189,13 @@ fn spliced(
                 Type::Class(class) if !db.tree().is_single_file() => {
                     Ok(class_path(db, class, splice))
                 }
-                ty @ (Type::I32
-                | Type::Unit
-                | Type::TokenSequence
-                | Type::Type
-                | Type::Class(_)
+                // A built-in type is spliced by its plain name (decision
+                // 0033-core-library-and-prelude, §9).
+                Type::I32 => Ok(Some(vec!["I32".to_owned()])),
+                Type::Unit => Ok(Some(vec!["Unit".to_owned()])),
+                Type::TokenSequence => Ok(Some(vec!["TokenSequence".to_owned()])),
+                Type::Type => Ok(Some(vec!["Type".to_owned()])),
+                ty @ (Type::Class(_)
                 | Type::Function(_)
                 | Type::ExternFunction(_)
                 | Type::CreatedFunction(..)

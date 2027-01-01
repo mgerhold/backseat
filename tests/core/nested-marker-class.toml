@@ -1,0 +1,12 @@
+# `class Inner;` in a class body is `class Inner {}` (decision 0033 §3), a nested class, which
+# is `E0023` (not supported yet) like the long form.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "nested classes are not supported yet"
+line = 2
+column = 5

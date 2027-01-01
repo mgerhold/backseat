@@ -25,4 +25,9 @@ node_modules/
 /examples/*
 !/examples/*.*
 !/examples/*/
+# ... and next to the single-file fixtures in the categories of `tests/` (extensionless files in
+# `tests/<category>/`), which `backseat run` writes when a fixture is run by hand
+/tests/*/*
+!/tests/*/*.*
+!/tests/*/*/
 build/

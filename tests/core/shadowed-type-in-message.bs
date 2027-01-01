@@ -1,0 +1,11 @@
+class I32 {
+    value: core::I32;
+}
+
+function twice(x: core::I32) ~> core::I32 {
+    x
+}
+
+function main() ~> core::I32 {
+    comptime twice(`{ 1 }`)
+}

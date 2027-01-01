@@ -80,10 +80,13 @@ definition: file:///ROOT/src/main.bs:4:18 `n`
 ## src/main.bs:4:22
 hover on `read_env`:
 ```backseat
-function read_env(name: TokenSequence) ~> I32
+export function read_env(name: TokenSequence) ~> I32
 ```
-built in
-definition: null
+in module `core`, [<core>/core.bs:25:17](backseat-core:/core.bs#L25,17)
+
+The value of the environment variable `name`, given as a single identifier, if the execution
+policy grants reading it. Compile-time only.
+definition: backseat-core:/core.bs:25:17 `read_env`
 
 ## src/main.bs:4:34
 hover: null
@@ -175,7 +178,9 @@ definition: file:///ROOT/src/io.bs:1:1 ``
 ## src/main.bs:11:34
 hover on `Unit`:
 ```backseat
-Unit
+export class Unit
 ```
-type, built in
-definition: null
+type, in module `core`, [<core>/core.bs:11:14](backseat-core:/core.bs#L11,14)
+
+The type of `unit`, the value of a body without a tail expression.
+definition: backseat-core:/core.bs:11:14 `Unit`

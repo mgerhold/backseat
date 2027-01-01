@@ -1056,11 +1056,19 @@ impl Class {
         child_token(&self.syntax, SyntaxKind::Ident)
     }
 
-    /// The body, which is missing if no `{` follows the header (a syntax
-    /// error).
+    /// The body, which is missing for `class Name;` (decision
+    /// 0033-core-library-and-prelude, §3) and if no `{` follows the header (a
+    /// syntax error).
     #[must_use]
     pub fn body(&self) -> Option<ClassBody> {
         child_node(&self.syntax)
+    }
+
+    /// The `;` of `class Name;`, the shorthand of `class Name {}` (decision
+    /// 0033-core-library-and-prelude, §3).
+    #[must_use]
+    pub fn semicolon(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Semicolon)
     }
 }
 
@@ -1230,10 +1238,19 @@ impl Function {
         child_node(&self.syntax)
     }
 
-    /// The body.
+    /// The body, which is missing for a function that ends in `;` (decision
+    /// 0033-core-library-and-prelude, §3) and if no `{` follows the header (a
+    /// syntax error).
     #[must_use]
     pub fn body(&self) -> Option<Block> {
         child_node(&self.syntax)
+    }
+
+    /// The `;` that ends a top-level function without a body (decision
+    /// 0033-core-library-and-prelude, §3).
+    #[must_use]
+    pub fn semicolon(&self) -> Option<SyntaxToken> {
+        child_token(&self.syntax, SyntaxKind::Semicolon)
     }
 }
 

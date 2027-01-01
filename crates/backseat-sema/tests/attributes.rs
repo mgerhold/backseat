@@ -1,8 +1,8 @@
-//! Attributes in the constructed program (decision 0036; #497, #498): the handlers of class
+//! Attributes in the constructed program (decision 0036; #497, #498, #492): the handlers of class
 //! attributes and their runs (§9–§13) in single files and in projects built in memory, and the
-//! interim diagnostic of an `intrinsic::` attribute (§18; decision 0033, §3), which is `E0023`
-//! (not supported yet) in every position that the parser accepts, once per attribute, labeled on
-//! the attribute; an attribute with arguments only has the `E0023` of its arguments.
+//! `intrinsic::` attributes outside `core` (§14; decision 0033, §3), which are `E0080` (an
+//! intrinsic declaration outside `core`) in every position that the parser accepts, once per
+//! attribute, labeled on its path, also with arguments.
 #![cfg(test)]
 
 #[expect(dead_code, reason = "these tests use only some of the shared helpers")]
@@ -13,8 +13,8 @@ use backseat_diagnostics::{ColorMode, Diagnostic, DiagnosticCode, Renderer};
 use backseat_sema::{Database, ExecutionPolicy, Project, ProjectModule, Value};
 use common::Analyzed;
 
-/// The message of the interim `E0023` of an intrinsic attribute.
-const INTRINSIC: &str = "intrinsic attributes are not supported yet";
+/// The message of `E0080` (an intrinsic declaration outside `core`).
+const OUTSIDE_CORE: &str = "intrinsic declarations are only allowed in the `core` library";
 
 /// Each diagnostic of `analyzed` in order: its code, message, the one-based line and column of
 /// its primary label and the label's text.
@@ -39,6 +39,16 @@ fn reported(analyzed: &Analyzed) -> Vec<(String, String, (u32, u32), String)> {
         .collect()
 }
 
+/// The expected entry of [`reported`] for an `E0080` at `at` on the attribute path `path`.
+fn outside_core(at: (u32, u32), path: &str) -> (String, String, (u32, u32), String) {
+    (
+        "E0080".to_owned(),
+        OUTSIDE_CORE.to_owned(),
+        at,
+        path.to_owned(),
+    )
+}
+
 /// The expected entry of [`reported`] for an `E0023` with `message` at `at` on `text`.
 fn not_supported(
     message: &str,
@@ -49,7 +59,7 @@ fn not_supported(
 }
 
 #[test]
-fn intrinsic_attributes_are_not_supported_yet_in_every_position() {
+fn intrinsic_attributes_outside_core_are_e0080_in_every_position() {
     let text = "[[intrinsic::I32]] class P {
     [[intrinsic::x]] x: I32;
     [[intrinsic::make]] function make() ~> I32 { 0 }
@@ -62,13 +72,13 @@ fn intrinsic_attributes_are_not_supported_yet_in_every_position() {
     assert_eq!(
         reported(&analyzed),
         [
-            not_supported(INTRINSIC, (1, 1), "[[intrinsic::I32]]"),
-            not_supported(INTRINSIC, (2, 5), "[[intrinsic::x]]"),
-            not_supported(INTRINSIC, (3, 5), "[[intrinsic::make]]"),
-            not_supported(INTRINSIC, (4, 20), "[[intrinsic::y]]"),
-            not_supported(INTRINSIC, (4, 45), "[[intrinsic::g]]"),
-            not_supported(INTRINSIC, (6, 1), "[[intrinsic::f]]"),
-            not_supported(INTRINSIC, (7, 1), "[[intrinsic::putchar]]"),
+            outside_core((1, 3), "intrinsic::I32"),
+            outside_core((2, 7), "intrinsic::x"),
+            outside_core((3, 7), "intrinsic::make"),
+            outside_core((4, 22), "intrinsic::y"),
+            outside_core((4, 47), "intrinsic::g"),
+            outside_core((6, 3), "intrinsic::f"),
+            outside_core((7, 3), "intrinsic::putchar"),
         ],
         "{}",
         analyzed.rendered()
@@ -76,7 +86,8 @@ fn intrinsic_attributes_are_not_supported_yet_in_every_position() {
 }
 
 #[test]
-fn attributes_with_arguments_and_unsupported_positions_have_only_the_syntax_diagnostics() {
+fn attributes_with_arguments_and_unsupported_positions_have_only_their_own_diagnostics() {
+    // An intrinsic attribute outside `core` is `E0080` also with arguments.
     let text = "[[derive::tag(1)]] [[intrinsic::I32(2)]] class P {
     [[serde::skip]] x: I32;
 }
@@ -87,6 +98,7 @@ fn attributes_with_arguments_and_unsupported_positions_have_only_the_syntax_diag
         reported(&analyzed),
         [
             not_supported("attribute arguments are not supported yet", (1, 14), "(1)"),
+            outside_core((1, 22), "intrinsic::I32"),
             not_supported("attribute arguments are not supported yet", (1, 36), "(2)"),
             not_supported(
                 "attributes on fields are not supported yet",
@@ -99,6 +111,30 @@ fn attributes_with_arguments_and_unsupported_positions_have_only_the_syntax_diag
                 "[[log::trace]]"
             ),
         ]
+    );
+}
+
+#[test]
+fn intrinsic_attributes_of_injected_classes_and_members_are_e0080() {
+    // Labeled on the path of the attribute inside the literal; an intrinsic attribute on a field
+    // has no position diagnostic.
+    let text = "comptime {
+    inject(`{ class Gen { [[intrinsic::a]] a: I32; } }`);
+}
+class P {
+    comptime { inject(`{ [[intrinsic::b]] b: I32; }`); }
+}
+function main() ~> I32 { 0 }
+";
+    let analyzed = Analyzed::parse("attributes.bs", text);
+    assert_eq!(
+        reported(&analyzed),
+        [
+            outside_core((2, 29), "intrinsic::a"),
+            outside_core((5, 28), "intrinsic::b"),
+        ],
+        "{}",
+        analyzed.rendered()
     );
 }
 
