@@ -553,3 +553,80 @@ function main() ~> I32 {{
     assert_eq!(analyzed.interpreted("main"), Value::I32(1));
     assert_eq!(written_uses(&analyzed.db).len(), 255);
 }
+
+/// The decision's `twice` (decision 0034, §6): the output holds one use whose operands double
+/// at each level, so the runs stay few while the output grows.
+const TWICE: &str = "precedence Joining;
+
+infix operator <> (Joining, left) = twice;
+
+function twice(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ ($(lhs) <> $(rhs)) <> ($(lhs) <> $(rhs)) }`
+}
+
+function main() ~> I32 {
+    1 <> 2
+}
+";
+
+#[test]
+fn an_output_that_doubles_its_operands_exhausts_the_shared_budget_with_its_tokens() {
+    // Decision 0034, §6 (amended): each token of a run's output is charged to the shared
+    // budget, so an output that doubles in size ends with `E0042` (the step budget exceeded)
+    // instead of growing until memory runs out.
+    let mut analyzed = Analyzed::new(TWICE, "");
+    analyzed.db.set_execution_policy(ExecutionPolicy {
+        max_steps: 1000,
+        ..ExecutionPolicy::default()
+    });
+    let rendered = analyzed.rendered();
+    let diagnostics = analyzed.db.diagnostics().unwrap();
+    let [diagnostic] = diagnostics else {
+        panic!("expected one diagnostic:\n{rendered}");
+    };
+    assert_eq!(
+        diagnostic
+            .code()
+            .map(backseat_diagnostics::DiagnosticCode::as_str),
+        Some("E0042")
+    );
+    insta::assert_snapshot!(rendered);
+}
+
+#[test]
+fn the_tokens_of_an_output_are_charged_without_whitespace() {
+    // Decision 0034, §6 (amended): every token of the output but whitespace and comments costs
+    // one step; an output that costs more than what remains uses the rest up and fails.
+    let output = Sequence {
+        tokens: ["(", " ", "x", ")"]
+            .iter()
+            .map(|text| {
+                let kind = if *text == " " {
+                    SyntaxKind::Whitespace
+                } else if *text == "x" {
+                    SyntaxKind::Ident
+                } else if *text == "(" {
+                    SyntaxKind::LParen
+                } else {
+                    SyntaxKind::RParen
+                };
+                SequenceToken::new(kind, *text, TokenOrigin::without_span())
+            })
+            .collect::<Vec<_>>()
+            .into(),
+        end: None,
+    };
+    assert_eq!(output_cost(&output), 3);
+    let mut tree = Tree {
+        steps: 3,
+        diagnostics: Vec::new(),
+    };
+    assert!(charge_output(&mut tree, &output));
+    assert_eq!(tree.steps, 0);
+    let mut tree = Tree {
+        steps: 2,
+        diagnostics: Vec::new(),
+    };
+    assert!(!charge_output(&mut tree, &output));
+    assert_eq!(tree.steps, 0);
+}

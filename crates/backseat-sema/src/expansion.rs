@@ -52,7 +52,9 @@
 //! every expansion.
 //!
 //! All runs of an outermost use share one step budget of the execution
-//! policy's `max_steps` (`E0042`, the step budget exceeded); each run has
+//! policy's `max_steps` (`E0042`, the step budget exceeded), to which each
+//! token of a run's output that is not whitespace or a comment is charged
+//! as one step (§6 as amended, [`output_cost`]); each run has
 //! its own call-depth limit (`E0043`); more than 256 levels of expansion are
 //! `E0025` (an expression nested too deeply) (§6). A run is granted no
 //! capability (`E0045`, a capability not granted, with the note
@@ -1184,7 +1186,19 @@ fn run(
     let (result, used) = crate::evaluation::run_transformer(db, found.id, unit, tree.steps, span);
     tree.steps = tree.steps.saturating_sub(used);
     match result {
-        TransformerRun::Output(handle) => Ok(db.sequence(handle)),
+        TransformerRun::Output(handle) => {
+            let Some(output) = db.sequence(handle) else {
+                return Ok(None);
+            };
+            if charge_output(tree, &output) {
+                Ok(Some(output))
+            } else {
+                let exhausted = output_exhausted_budget(db);
+                tree.diagnostics
+                    .push(failed_run(db, &exhausted, found, operator, chain));
+                Ok(None)
+            }
+        }
         TransformerRun::Failed(diagnostics) => {
             for diagnostic in diagnostics {
                 let labeled = failed_run(db, &diagnostic, found, operator, chain);
@@ -1198,6 +1212,47 @@ fn run(
             Ok(None)
         }
     }
+}
+
+/// The number of steps that the output `output` of a run costs (decision
+/// 0034, §6, amended): one per token of the returned sequence that is not
+/// whitespace or a comment, whether written in the transformer's literal or
+/// spliced in (an operand's tokens with the invisible group around them, a
+/// spliced value).
+fn output_cost(output: &Sequence) -> u64 {
+    let tokens = output
+        .tokens
+        .iter()
+        .filter(|token| !token.kind().is_trivia())
+        .count();
+    u64::try_from(tokens).unwrap_or(u64::MAX)
+}
+
+/// Charges the tokens of the output `output` to the shared budget of
+/// `tree`; `false` if they exceed what remains, which then is nothing.
+fn charge_output(tree: &mut Tree, output: &Sequence) -> bool {
+    let cost = output_cost(output);
+    if cost > tree.steps {
+        tree.steps = 0;
+        return false;
+    }
+    tree.steps -= cost;
+    true
+}
+
+/// The failure `E0042` (the step budget exceeded) of a run whose output has
+/// more tokens than the shared budget has steps left; [`failed_run`] labels
+/// it like a failed run.
+fn output_exhausted_budget(db: &Database) -> Diagnostic {
+    Diagnostic::error(format!(
+        "compile-time evaluation exceeded its budget of {} steps",
+        db.execution_policy().max_steps
+    ))
+    .with_code(STEP_BUDGET_EXHAUSTED)
+    .with_help(
+        "each token of a transformer's output counts as a step; an output that grows with each \
+         level of expansion exhausts the budget",
+    )
 }
 
 /// The sequence of an operand's tokens wrapped in an invisible group of the

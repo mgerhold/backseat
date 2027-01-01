@@ -18,18 +18,12 @@ expression: rendered
     │                                       ╰── expanded from this use of `<>`
     │                                       │  
     │                                       ╰── expanded from this use of `<>`
-    │                                       │  
-    │                                       ╰── expanded from this use of `<>`
-    │                                       │  
-    │                                       ╰── expanded from this use of `<>`
-    │                                       │  
-    │                                       ╰── expanded from this use of `<>`
     │ 
  14 │     1 <> 2
     │       ─┬  
     │        ╰── expanded from this use of `<>`
     │ 
-    │ Help: this may be endless recursion or a very long computation
+    │ Help: each token of a transformer's output counts as a step; an output that grows with each level of expansion exhausts the budget
     │ 
     │ Note: all expansions of this use share one budget of 1000 steps
 ────╯
