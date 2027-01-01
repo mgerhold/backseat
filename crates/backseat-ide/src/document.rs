@@ -175,10 +175,10 @@ impl Document {
             })?;
         let syntax = match kind {
             DocumentKind::SourceFile => {
-                let operators = match project {
-                    Some(environment) => Ok(Operators::Project(environment)),
-                    None => single_file_operator_set(file, text).map(Operators::Own),
-                };
+                let operators = project.map_or_else(
+                    || single_file_operator_set(file, text).map(Operators::Own),
+                    |environment| Ok(Operators::Project(environment)),
+                );
                 operators.and_then(|operators| {
                     parse_with_environment(file, text, operators.environment())
                         .map(|parse| Syntax::SourceFile(parse, operators))

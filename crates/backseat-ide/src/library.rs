@@ -32,7 +32,8 @@ pub fn is_core_document(uri: &str) -> bool {
     uri.starts_with(CORE_SCHEME)
 }
 
-/// The virtual document `uri` of `core` as a document of its own, for its syntax services:
+/// The virtual document `uri` of `core` as a document of its own, for its syntax services.
+///
 /// `core`'s embedded text, parsed with its own operator set, whose
 /// [symbols](Document::symbols) are `core`'s declarations (decision 0033, §15); `None` for any
 /// other URI. It belongs to no store and is never analyzed.

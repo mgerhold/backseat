@@ -93,7 +93,7 @@ impl ProjectSyntax {
             else {
                 return false;
             };
-            module.text = text.to_owned();
+            text.clone_into(&mut module.text);
             module.structure = structure;
             self.build();
         }

@@ -61,7 +61,7 @@ fn a_project_module_is_formatted_with_the_project_set() {
     let formatted = format_with(MAIN, main);
     assert!(formatted.diagnostics().is_empty(), "{formatted:?}");
     assert_eq!(formatted.text(), MAIN_FORMATTED);
-    assert!(formatted.verbatim_regions().is_empty());
+    assert_eq!(formatted.verbatim_regions(), []);
     // Idempotent, and by the guarantees of decision 0008, §9.
     assert_eq!(format_with(MAIN_FORMATTED, main).text(), MAIN_FORMATTED);
     assert_guarantees_with(MAIN, main);
@@ -144,11 +144,11 @@ fn literal_contents_with_a_silent_stop_are_kept_as_written() {
     let formatted = format_with(text, &environment);
     assert!(formatted.diagnostics().is_empty(), "{formatted:?}");
     assert_eq!(formatted.text(), text);
-    assert!(formatted.verbatim_regions().is_empty());
+    assert_eq!(formatted.verbatim_regions(), []);
     assert_guarantees_with(text, &environment);
 }
 
 #[test]
 fn an_empty_project_has_no_environments() {
-    assert!(project_operator_sets(&[]).unwrap().is_empty());
+    assert_eq!(project_operator_sets(&[]).unwrap().len(), 0);
 }

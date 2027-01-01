@@ -8,8 +8,10 @@
 //! `backseat-syntax`, which its dependency test checks with `cargo tree`,
 //! and never on LLVM, `backseat-sema` or `backseat-interpreter`, so the
 //! formatter may use it. It reads no file and executes no code: `core`'s
-//! text is embedded, and the callers (the project loader of
-//! `backseat-project`) pass the modules.
+//! text is embedded, and the callers pass the modules: the project loader of
+//! `backseat-project`, the formatter (`backseat-fmt`, for `backseat fmt`)
+//! and the syntax services of the language server (`backseat-ide`), which
+//! keep the stage-1 parses of each project on its main loop.
 //!
 //! # The core library
 //!
@@ -42,7 +44,8 @@
 //! the other top-level declarations. It returns, in [`OperatorSets`], one
 //! [`OperatorEnvironment`] per module for the expression stage
 //! ([`backseat_syntax::parse_expression_stage`]) and the builder's
-//! diagnostics.
+//! diagnostics. [`build_with_core`] does the same for the modules of a
+//! program without `core`, which it mounts from the embedded text.
 //!
 //! - **Groups** (decision 0032, §6): a precedence declaration declares a
 //!   group in its module. Groups share the module's namespace with the
@@ -404,10 +407,11 @@ pub fn build(program: &Program<'_>) -> OperatorSets {
 }
 
 /// Builds the operator set of every module of `modules`, a program given in
-/// `mode`, with the embedded `core` mounted as the module `core` in the file
-/// `core` (decision 0033, §2, §11): its exported operators and groups form
-/// the prelude, and operator imports from `core` resolve against it, also
-/// in a single file.
+/// `mode`, with the embedded `core` mounted in the file `core`.
+///
+/// `core` is the module `core` (decision 0033, §2, §11): its exported
+/// operators and groups form the prelude, and operator imports from `core`
+/// resolve against it, also in a single file.
 ///
 /// This is [`build`] for callers that have only the program's own modules:
 /// the formatter and the language server's syntax services, which need the

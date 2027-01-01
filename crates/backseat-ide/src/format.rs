@@ -29,14 +29,16 @@ impl Formatting {
 /// document (decision 0033, §11, §15), or with [`backseat_fmt::format_project_file`] for a
 /// project file.
 pub(crate) fn format_document(document: &Document) -> Result<Formatting, DocumentError> {
-    let formatted = match document.operators() {
-        Some(operators) => backseat_fmt::format(document.file(), document.text(), operators),
-        None => backseat_fmt::format_project_file(document.file(), document.text()),
-    }
-    .map_err(|source| DocumentError::Format {
-        id: document.id().clone(),
-        source,
-    })?;
+    let formatted = document
+        .operators()
+        .map_or_else(
+            || backseat_fmt::format_project_file(document.file(), document.text()),
+            |operators| backseat_fmt::format(document.file(), document.text(), operators),
+        )
+        .map_err(|source| DocumentError::Format {
+            id: document.id().clone(),
+            source,
+        })?;
     Ok(if formatted.text() == document.text() {
         Formatting::Unchanged
     } else {

@@ -59,6 +59,15 @@
 //! scheme, such as `untitled:`, has no path and is analyzed as a single
 //! file.
 //!
+//! - The syntax services (syntax diagnostics, document symbols and
+//!   formatting) parse each document with its operator set (decision
+//!   0033-core-library-and-prelude, §11, amending decision 0028, §3): a
+//!   module of a project with the set of its module, which `backseat-ide`
+//!   builds on the main loop from the stage-1 parses of the project's
+//!   modules (the open documents first, then the files on disk), refreshed by
+//!   every open, change and close of a document of the project and every
+//!   watched change below its directory; any other document with its own set
+//!   (the prelude, its own operators and its imports from `core`).
 //! - `textDocument/didOpen` opens the document and publishes its syntax
 //!   diagnostics with the document version at once; the analysis of its
 //!   project (or single file) starts on a worker thread.
@@ -107,7 +116,9 @@
 //! and related information that point into `core` carry that URI. The
 //! server neither analyzes nor publishes diagnostics for a document of the
 //! scheme `backseat-core:`: its `didOpen`, `didChange` and `didClose` are
-//! ignored.
+//! ignored. Its syntax services answer from the embedded text: its
+//! document symbols are `core`'s declarations (decision 0033, §15), and it
+//! is never formatted (an empty list of edits), since it is read-only.
 //!
 //! **Hover and go-to-definition** (decision 0028 §8, §9): the server
 //! converts the position of `textDocument/hover` and
@@ -154,9 +165,13 @@
 //! and extern declarations of kind `Function` (decision 0017, §10) and
 //! classes of kind `Class` (decision 0020, §14), whose `children` are their
 //! fields (kind `Field`) and static functions (kind `Function`) in member
-//! order. A symbol without children (a function, a field, or a class
-//! without fields and static functions) has no `children` property.
-//! Imports and the `project` declaration are not symbols; an exported
+//! order; operator declarations of kind `Operator` named by their fixity
+//! and symbol (`infix <>`, `prefix -`), and precedence groups of kind
+//! `Operator` named by their names with the `detail` "precedence group"
+//! (decision 0032, §18). A symbol without children (a function, a field, or a class
+//! without fields and static functions) has no `children` property, and
+//! only a group has a `detail`. The prelude directive, imports, attributes
+//! and the `project` declaration are not symbols; an exported
 //! declaration is a symbol without a marker, whose range starts at
 //! `export`.
 //! Compile-time blocks, anonymous classes and injected members are not
@@ -168,14 +183,17 @@
 //! open is answered with an empty list (owner decision in the review of #112): the result
 //! type also allows `null`, but an empty list states unambiguously that
 //! there are no symbols, and every client handles it like a document
-//! without functions.
+//! without functions. The virtual document of `core`,
+//! `backseat-core:/core.bs`, is answered with `core`'s declarations, open or
+//! not.
 //!
 //! # Formatting
 //!
 //! `textDocument/formatting` (decision 0018, §4) formats the open document
 //! with the formatting service of `backseat-ide`, which gives exactly the
-//! result of `backseat fmt` for the same text (decision 0008, with the
-//! sorted imports of decision 0025, §18), also for a
+//! result of `backseat fmt` for the same text in its project, with the
+//! operator set of its module (decision 0008, with the sorted imports of
+//! decision 0025, §18 and the preamble of decision 0033, §15), also for a
 //! document with syntax errors, whose erroneous parts stay verbatim. The
 //! answer is one `TextEdit` that replaces the whole document, from the
 //! start to the end of its current text (with the end position in the
