@@ -421,3 +421,25 @@ fn an_operator_use_in_a_single_file_has_a_link_without_a_module() {
     );
     insta::assert_snapshot!(session.at_cursors());
 }
+
+#[test]
+fn an_inactive_operator_has_no_hover_and_no_definition() {
+    // Decision 0034, §12: without the import, `<>` is not active in `main.bs` (`E0024`, an
+    // inactive operator); its token denotes no declaration, while a name outside the failed
+    // expression keeps its answers.
+    let mut session = Session::project(&[
+        (
+            "digits.bs",
+            "export precedence Joining;\n\n\
+             export infix operator <> (Joining, left) = join;\n\n\
+             export function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {\n    \
+             lhs\n}\n",
+        ),
+        (
+            "main.bs",
+            "function helper() ~> I32 {\n    2\n}\n\n\
+             function main() ~> I32 {\n    ⌖helper();\n    1 ⌖<> 2\n}\n",
+        ),
+    ]);
+    insta::assert_snapshot!(session.at_cursors());
+}

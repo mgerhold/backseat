@@ -368,7 +368,9 @@ function main() ~> I32 {
                 {
                     Some(*function)
                 }
-                _ => None,
+                backseat_ast::MemberId::Function(_)
+                | backseat_ast::MemberId::Field(_)
+                | backseat_ast::MemberId::ComptimeBlock(_) => None,
             })
             .unwrap();
         analyzed.db.interpret(function).unwrap().unwrap()
@@ -521,4 +523,33 @@ function main() ~> I32 {{
     let rendered = analyzed.rendered();
     assert!(rendered.contains("[E0044]"), "{rendered}");
     insta::assert_snapshot!(rendered);
+}
+
+#[test]
+fn a_chain_of_255_operators_parses_and_expands() {
+    // Decision 0034, §3, §6: each level passes the rest of the chain as one invisible group,
+    // which counts as one parser level and whose contents start a fresh count, so a written
+    // chain of 255 uses expands in 255 levels, below the depth limit, and the output of each
+    // level parses.
+    let chain = (1..=256)
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join(" <> ");
+    let text = format!(
+        "precedence Joining;
+
+infix operator <> (Joining, left) = keep_left;
+
+function keep_left(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {{
+    lhs
+}}
+
+function main() ~> I32 {{
+    {chain}
+}}
+"
+    );
+    let analyzed = Analyzed::new(&text, "");
+    assert_eq!(analyzed.interpreted("main"), Value::I32(1));
+    assert_eq!(written_uses(&analyzed.db).len(), 255);
 }

@@ -1,0 +1,61 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: dump
+---
+file @ file #0 0..274
+  precedence: group0 "Joining" @ 0..19
+  operator: op0 infix "<>" @ 21..62
+    group: path "Joining" @ 40..47
+    associativity: left
+    transformer: path "join" @ 57..61
+  function: fn0 @ 64..172
+    name: "join" @ 73..77
+    params: params0 @ 77..117
+      param: param0 @ 78..96
+        name: "lhs" @ 78..81
+        type: type0 name "TokenSequence" @ 83..96
+      param: param1 @ 98..116
+        name: "rhs" @ 98..101
+        type: type1 name "TokenSequence" @ 103..116
+    return type: type2 name "TokenSequence" @ 121..134
+    body: block0 @ 135..172
+      tail: expr2 tokens @ 141..170
+        token: Whitespace " " @ 143..144
+        token: Ident "combine" @ 144..151
+        token: LParen "(" @ 151..152
+        token: SpliceOpen "$(" @ 152..154
+        token: Ident "lhs" @ 154..157
+        token: RParen ")" @ 157..158
+        token: Comma "," @ 158..159
+        token: Whitespace " " @ 159..160
+        token: SpliceOpen "$(" @ 160..162
+        token: Ident "rhs" @ 162..165
+        token: RParen ")" @ 165..166
+        token: RParen ")" @ 166..167
+        token: Whitespace " " @ 167..168
+        splice @ 152..158
+          expression: expr0 name "lhs" @ 154..157
+        splice @ 160..166
+          expression: expr1 name "rhs" @ 162..165
+  function: fn1 @ 174..229
+    name: "combine" @ 183..190
+    params: params1 @ 190..210
+      param: param2 @ 191..199
+        name: "lhs" @ 191..194
+        type: type3 name "I32" @ 196..199
+      param: param3 @ 201..209
+        name: "rhs" @ 201..204
+        type: type4 name "I32" @ 206..209
+    return type: type5 name "I32" @ 214..217
+    body: block1 @ 218..229
+      tail: expr3 name "rhs" @ 224..227
+  function: fn2 @ 231..273
+    name: "main" @ 240..244
+    params: params2 @ 244..246
+    return type: type6 name "I32" @ 250..253
+    body: block2 @ 254..273
+      tail: expr8 operator infix "<>" @ 260..271
+        operand: expr6 operator infix "<>" @ 260..266
+          operand: expr4 int 1 @ 260..261
+          operand: expr5 int 2 @ 265..266
+        operand: expr7 int 3 @ 270..271

@@ -245,6 +245,48 @@ fn dumps_ast_of_grammar_declarations() {
     insta::assert_snapshot!(dump_program("grammar.bs", GRAMMAR_PROGRAM, &["ast"]));
 }
 
+/// A program with an operator whose transformer expands each use into a call (decision 0034,
+/// §13).
+const EXPANSION_PROGRAM: &str = "precedence Joining;
+
+infix operator <> (Joining, left) = join;
+
+function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ combine($(lhs), $(rhs)) }`
+}
+
+function combine(lhs: I32, rhs: I32) ~> I32 {
+    rhs
+}
+
+function main() ~> I32 {
+    1 <> 2 <> 3
+}
+";
+
+#[test]
+fn dumps_ast_of_operator_uses_unexpanded() {
+    // `dump ast` shows the uses as written; the expansions are no part of it.
+    let dump = dump_program("expansion.bs", EXPANSION_PROGRAM, &["ast"]);
+    assert!(!dump.contains("call"), "{dump}");
+    insta::assert_snapshot!(dump);
+}
+
+#[test]
+fn dumps_bir_of_operator_uses_with_their_expansions() {
+    // `dump bir` shows the checked expansions: the calls of `combine`.
+    insta::assert_snapshot!(dump_program("expansion.bs", EXPANSION_PROGRAM, &["bir"]));
+}
+
+#[test]
+fn dumps_bir_with_comptime_units_of_operator_uses() {
+    // The transformer is among the functions called at compile time, but its runs are no
+    // units (decision 0034, §13).
+    let dump = dump_program("expansion.bs", EXPANSION_PROGRAM, &["bir", "--comptime"]);
+    assert!(!dump.contains("<>@"), "{dump}");
+    insta::assert_snapshot!(dump);
+}
+
 #[test]
 fn dumps_cst_of_reference_program() {
     insta::assert_snapshot!(dump_reference_program("cst"));
