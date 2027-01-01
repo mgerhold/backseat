@@ -392,8 +392,8 @@ fn runtime_body_of(db: &Database, function: FunctionId) -> RuntimeBody {
                 }
                 Some(Expr::Call { callee, .. }) => {
                     // A group calls its contents (decision
-                    // 0032-operator-syntax, §11).
-                    let target = ast.ungrouped(*callee);
+                    // 0032-operator-syntax, §11), an unsafe block its value.
+                    let target = crate::typeck::called_expr(ast, *callee);
                     // A call of `Memoize(F)` is a call of the memo intrinsic
                     // (decision 0022-factories-and-identity, §8), reported
                     // as one operation with its arguments.

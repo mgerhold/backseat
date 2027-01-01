@@ -392,6 +392,7 @@ PREFIX_OP       = ? a RUN that is an active prefix operator of the module ? ;
 ```
 
 - **Keywords** (owner Q12, K): every quoted word of `operator_decl` and `precedence_decl` is contextual ([§4](#4-keywords-and-how-declarations-are-recognized)); `export` and `comptime` keep their reserved status.
+- **Unsafe blocks** (amended 2026-12-30, owner, [#510](https://github.com/mgerhold/backseat/issues/510)): `unsafe_block` is a primary, so call and path suffixes may follow it as after the other primaries; this amends [decision 0017 §5](0017-first-output-slice.md#5-unsafe-blocks) ("Not a primary"). `unsafe { f }()` calls the block's value; a path after the block stays ``unexpected `::` `` (`E0021`), since its left side is no type name or call ([decision 0020 §8](0020-classes-and-type-values.md#8-paths)).
 - **Grouping:** the EBNF shows which tokens form an expression; how operands group is the algorithm of [§14](#14-parsing-recovery-and-depth), since a partial order of groups cannot be written as grammar levels.
 - **Type positions** (owner Q9): `type_expr` is unchanged; an operator or `(` at its top is `E0023`, while call arguments inside it are `expression`s.
 - **Constraints the grammar admits and later checks reject:** reserved runs and invalid symbols (`E0076`), unknown groups (`E0077`), cycles (`E0078`), operators that need parentheses (`E0079`), duplicates (`E0004`), lowercase group names (`E0055`), declarations in generated code (record 0034).
