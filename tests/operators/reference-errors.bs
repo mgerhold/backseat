@@ -1,0 +1,16 @@
+precedence Joining;
+
+infix operator <> (Joining, left) = Joins::missing;
+infix operator <+> (Joining, left) = main::inner;
+infix operator <-> (Joining, left) = missing;
+infix operator <=> (Joining, left) = missing::join;
+
+class Joins {
+    function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+        rhs
+    }
+}
+
+function main() ~> I32 {
+    1 <> 2 <+> 3 <-> 4 <=> 5
+}

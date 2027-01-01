@@ -1,0 +1,38 @@
+# Transformer references into another module that do not resolve (decision 0034, §1), each
+# reported once for its declaration: a module is no function (`E0005`, an undeclared name, with
+# the module note), a missing declaration is `E0066` (a path that names nothing), a missing
+# static function `E0005`, and a path that goes on after a function `E0084` (not a transformer).
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `helpers` in this file"
+file = "src/main.bs"
+line = 3
+column = 37
+
+[[diagnostics]]
+severity = "error"
+code = "E0066"
+message = "no declaration `missing` in module `helpers`"
+file = "src/main.bs"
+line = 4
+column = 47
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "no static function `missing` in `Joins`"
+file = "src/main.bs"
+line = 5
+column = 54
+
+[[diagnostics]]
+severity = "error"
+code = "E0084"
+message = "the transformer reference `helpers::join::inner` names no function: `join` is a function, which has no members"
+file = "src/main.bs"
+line = 6
+column = 38

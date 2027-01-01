@@ -529,7 +529,11 @@ fn resolve_path(
         // A path on a name of the module: a static function of a class.
         return match lookup {
             Some(Definition::Class(class)) if rest.len() == 1 => static_function(db, class, rest),
-            Some(definition) => Err(vec![not_a_function_path(&definition, segments)]),
+            Some(definition) => Err(vec![not_a_function_path(
+                &definition,
+                first.text(),
+                segments,
+            )]),
             None if db.is_unresolved_import(Some(module), first.text()) => Err(Vec::new()),
             None => Err(vec![undeclared(db, module, first.text(), first_span)]),
         };
@@ -544,7 +548,11 @@ fn resolve_path(
             Ok(definition.clone())
         }
         Some(crate::qualified::Qualified::Decl(definition)) => {
-            Err(vec![not_a_function_path(definition, segments)])
+            // The declaration is the one that the last resolved segment names.
+            let name = rest
+                .get(chain.len().saturating_sub(1))
+                .map_or_else(|| first.text(), Ident::text);
+            Err(vec![not_a_function_path(definition, name, segments)])
         }
         Some(crate::qualified::Qualified::Module(_)) => Err(vec![with_primary(
             Diagnostic::error("modules are not values or types").with_code("E0023"),
@@ -591,12 +599,13 @@ fn static_function(
         })
 }
 
-/// The diagnostic `E0084` for a path that goes on after a declaration
-/// that is no class.
-fn not_a_function_path(definition: &Definition, segments: &[Ident]) -> Diagnostic {
+/// The diagnostic `E0084` for a path that goes on after the declaration
+/// `definition`, named `name`, that is no class.
+fn not_a_function_path(definition: &Definition, name: &str, segments: &[Ident]) -> Diagnostic {
     with_primary(
         Diagnostic::error(format!(
-            "the transformer reference `{}` names no function, but {}",
+            "the transformer reference `{}` names no function: `{name}` is {}, which has no \
+             members",
             segments
                 .iter()
                 .map(Ident::text)
@@ -606,7 +615,7 @@ fn not_a_function_path(definition: &Definition, segments: &[Ident]) -> Diagnosti
         ))
         .with_code(NOT_A_TRANSFORMER),
         reference_span(segments),
-        "not a function",
+        "names no function",
     )
 }
 

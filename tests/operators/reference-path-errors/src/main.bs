@@ -1,0 +1,10 @@
+precedence Joining;
+
+infix operator <> (Joining, left) = helpers;
+infix operator <+> (Joining, left) = helpers::missing;
+infix operator <-> (Joining, left) = helpers::Joins::missing;
+infix operator <=> (Joining, left) = helpers::join::inner;
+
+function main() ~> I32 {
+    1 <> 2 <+> 3 <-> 4 <=> 5
+}

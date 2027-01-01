@@ -1,0 +1,9 @@
+export class Joins {
+    function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+        rhs
+    }
+}
+
+export function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    lhs
+}
