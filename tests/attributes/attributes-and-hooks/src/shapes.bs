@@ -1,0 +1,13 @@
+init {
+    on_class_complete(derive::add_tag);
+}
+
+[[derive::add_fields]]
+export class Point {
+    x: I32;
+    y: I32;
+
+    comptime {
+        inject(`{ function sum() ~> I32 { $(field_count(Self)) } }`);
+    }
+}

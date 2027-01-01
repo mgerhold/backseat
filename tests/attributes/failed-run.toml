@@ -1,0 +1,13 @@
+# A failed attribute run (decision 0036 §11): `spin` exceeds the call-depth limit, `E0043`, with the
+# attribute labels: the primary label on the class's name, "written here" on the attribute and the
+# call-stack labels. The run rolls back; the later run of `add_tag` still runs and commits.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0043"
+message = "compile-time evaluation exceeded the call depth limit of 1024"
+line = 3
+column = 7

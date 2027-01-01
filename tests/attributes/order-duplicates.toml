@@ -1,0 +1,9 @@
+# Duplicates run without a diagnostic (decision 0036 §10, owner Q7): the same attribute written
+# twice runs twice, as `Point::attribute@5:3` and `Point::attribute@6:3`, and its handler, also a
+# registered hook, runs a third time as `Point::hook@2:5`.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 0

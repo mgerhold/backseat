@@ -1,0 +1,17 @@
+---
+source: crates/backseat-cli/tests/project.rs
+assertion_line: 691
+expression: error
+---
+[E0074] Error: function `main` cannot be an attribute handler: its signature is `() ~> I32`, not `(T: Type) ~> Unit`
+   ╭─[ handler-signature.bs:1:3 ]
+   │
+ 1 │ [[main]]
+   │   ──┬─  
+   │     ╰─── expected `(T: Type) ~> Unit`
+   │ 
+ 6 │ function main() ~> I32 {
+   │          ──┬─  
+   │            ╰─── declared here
+───╯
+Error: could not compile `handler-signature.bs` due to 1 error

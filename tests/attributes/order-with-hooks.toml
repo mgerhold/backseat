@@ -1,0 +1,10 @@
+# The example "Order with hooks and duplicates" of decision 0036 (§10): at `Point`'s event the
+# runs are `Point::attribute@5:3` (`add_fields`), `Point::attribute@6:3` (`add_tag`) and
+# `Point::hook@2:5` (`add_tag`), in this order. `add_tag` runs twice, once as an attribute run and
+# once as a hook run, without a diagnostic (owner Q7). `add_fields` sees the one field of `Point`.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

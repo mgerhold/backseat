@@ -1,0 +1,12 @@
+function helper() ~> I32 {
+    1
+}
+
+export function generated() ~> TokenSequence {
+    `{
+        [[#helper]]
+        class Gen {
+            a: I32;
+        }
+    }`
+}

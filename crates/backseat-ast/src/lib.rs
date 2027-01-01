@@ -431,8 +431,10 @@
 //! them (decision 0016-token-sequences-and-inject, §4, §5). It follows the
 //! same rules, with two differences: every node has
 //! [`Provenance::Injected`], which names the run that injected it, its
-//! [`Origin`] (a block's run, or a hook run given by its registration and
-//! class, decision 0026-initialization-hooks-and-edit-ownership, §10), the
+//! [`Origin`] (a block's run, a hook run given by its registration and
+//! class, decision 0026-initialization-hooks-and-edit-ownership, §10, or an
+//! attribute run given by its attribute and class,
+//! [`Origin::Attribute`], decision 0036-attributes, §12), the
 //! span of the `inject` call and the span of the node's tokens inside the
 //! literal;
 //! and the declarations are allocated **detached** and returned in source
@@ -442,7 +444,9 @@
 //! declaration may be injected (decision 0017, §3) and is lowered like one
 //! of the file. [`Ast::injection_origin`] names the origin of an injected
 //! function, extern declaration, class or field for dumps: the block or the
-//! hook unit ([`Ast::hook_unit_name`], `Point::hook@2:5`) and the position
+//! hook unit ([`Ast::hook_unit_name`], `Point::hook@2:5`) or the attribute
+//! unit ([`Ast::attribute_unit_name`], `Point::attribute@1:3`, at the
+//! attribute's path) and the position
 //! of the `inject` call (`comptime@5:1 at 6:5`). An injected class is
 //! lowered with its members; attaching it is the caller's.
 //!
@@ -786,9 +790,10 @@
 //! outcome of each block (`comptime block: comptime0 comptime@5:1 @
 //! 41..104 committed`) and the registrations of each initialization
 //! (`init: init0 @ 0..40 registers add_tag (2:5)`); its last argument ends
-//! each declared class with its hook runs, one line each after the
-//! members, which the driver fills with the unit, the handler and the
-//! outcome (`hook: Point::hook@2:5 add_tag committed`). In a project, the
+//! each declared class with its attribute and hook runs ([`ClassRun`]), one
+//! line each after the members, which the driver fills with the unit, the
+//! handler and the outcome (`attribute: Point::attribute@1:3 add_fields
+//! committed`, `hook: Point::hook@2:5 add_tag committed`). In a project, the
 //! note of a node injected by a call in another module's file names that
 //! file ([`Ast::injection_note_in`]). The body
 //! of `main` in the
@@ -951,7 +956,7 @@ mod node;
 mod provenance;
 
 pub use ast::{Ast, AstError, DeclPosition, ExprSlot, RolledBack, comptime_name};
-pub use dump::ModuleDisplay;
+pub use dump::{ClassRun, ModuleDisplay};
 pub use id::{
     AttributeId, BindingId, BlockId, ClassId, ComptimeBlockId, DeclId, ExprId, ExternFunctionId,
     FieldId, FunctionId, ImportId, InitId, MemberId, ModuleId, NodeId, NodeKind, ParamId,

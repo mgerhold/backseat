@@ -1,0 +1,14 @@
+# An attribute whose handler's signature is not `(T: Type) ~> Unit` (decision 0036 §9): `E0074` (a
+# handler that is not `(T: Type) ~> Unit`) on the attribute's path, with "declared here" on the
+# function's name, reported once after construction. The attribute run is not performed and
+# reports nothing of its own.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0074"
+message = "function `main` cannot be an attribute handler: its signature is `() ~> I32`, not `(T: Type) ~> Unit`"
+line = 1
+column = 3

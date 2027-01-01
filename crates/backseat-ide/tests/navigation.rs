@@ -243,13 +243,40 @@ fn a_single_file_has_links_without_a_module() {
 
 #[test]
 fn signatures_leave_the_attributes_out() {
-    // Decision 0036, §17: the signature as written has no attributes; an attribute's path has
-    // no hover target yet (#498).
+    // Decision 0036, §17: the signature as written has no attributes; a path that does not
+    // resolve (`derive` names nothing in a single file) has no hover and no definition.
     let mut session = Session::single(
         "attributes.bs",
         "[[⌖derive::add_tag]]\nexport class ⌖Point {\n    [[intrinsic::x]] ⌖x: I32;\n}\n\n\
          [[intrinsic::m]]\nfunction ⌖main() ~> I32 { 0 }\n",
     );
+    insta::assert_snapshot!(session.at_cursors());
+}
+
+#[test]
+fn attribute_paths_are_hovered_as_callees_and_name_the_origin_of_their_injections() {
+    // Decision 0036, §17 (#498): an attribute's path answers as a callee does, each module
+    // segment for its module; an unresolved path and an `intrinsic::` path answer nothing. A
+    // member that an attribute run injected names the attribute unit and the handler, here and
+    // in the class's member list.
+    let mut session = Session::project(&[
+        (
+            "derive.bs",
+            "export function add_tag(T: Type) ~> Unit {\n    \
+             inject(`{ function tag() ~> I32 { 7 } }`);\n}\n\n\
+             export function add_size(T: Type) ~> Unit {\n    \
+             inject(`{ function size() ~> I32 { $(field_count(T)) } }`);\n}\n",
+        ),
+        (
+            "shapes.bs",
+            "import derive::add_tag;\n\n[[⌖add_tag]]\n[[⌖derive::⌖add_size]]\n[[⌖nothing]]\n\
+             [[⌖intrinsic::⌖I32]]\nexport class ⌖Point {\n    x: I32;\n}\n",
+        ),
+        (
+            "main.bs",
+            "import shapes::Point;\n\nfunction main() ~> I32 {\n    Point::⌖tag()\n}\n",
+        ),
+    ]);
     insta::assert_snapshot!(session.at_cursors());
 }
 

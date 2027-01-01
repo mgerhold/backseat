@@ -1,0 +1,12 @@
+export function add_tag(T: Type) ~> Unit {
+    inject(`{ function tag() ~> I32 { 7 } }`);
+}
+
+export function generated() ~> TokenSequence {
+    `{
+        [[#add_tag]]
+        class Gen {
+            a: I32;
+        }
+    }`
+}

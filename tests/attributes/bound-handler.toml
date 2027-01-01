@@ -1,0 +1,9 @@
+# A bound attribute path (decision 0035 §6, §15 point 1; decision 0036 §13): `[[#add_tag]]` in a
+# literal of `derive` binds `add_tag` where the literal is written. When the block of `shapes`
+# commits, the injected class `Gen` runs the referent as its handler, which injects `tag`.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 7

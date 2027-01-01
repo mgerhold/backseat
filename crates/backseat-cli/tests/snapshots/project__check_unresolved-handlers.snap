@@ -1,0 +1,28 @@
+---
+source: crates/backseat-cli/tests/project.rs
+assertion_line: 691
+expression: error
+---
+[E0005] Error: cannot find `nothing` in this file
+   ╭─[ unresolved-handlers.bs:1:3 ]
+   │
+ 1 │ [[nothing]]
+   │   ───┬───  
+   │      ╰───── not declared
+───╯
+[E0005] Error: cannot find `later` in this file
+   ╭─[ unresolved-handlers.bs:4:3 ]
+   │
+ 4 │ [[later]]
+   │   ──┬──  
+   │     ╰──── not declared
+   │ 
+ 7 │ comptime {
+   │ ────┬───  
+   │     ╰───── injected by this later compile-time block
+   │ 
+   │ Help: move that block before `B`
+   │ 
+   │ Note: injected only by a later compile-time block; blocks run in source order
+───╯
+Error: could not compile `unresolved-handlers.bs` due to 2 errors

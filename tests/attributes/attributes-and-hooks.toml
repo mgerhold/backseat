@@ -1,0 +1,11 @@
+# An attribute and a hook of `shapes` for one class (decision 0036 §10, §12): when `Point` is
+# complete, after its block, the attribute run `shapes::Point::attribute@5:3` of
+# `derive::add_fields` runs before the hook run `shapes::Point::hook@2:5` of `derive::add_tag`, so
+# `fields` counts the two written fields and not the hook's `tag`. The dumps of this fixture are
+# snapshots of `backseat-cli`.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 2

@@ -1,0 +1,35 @@
+# Handlers that are rejected when the attribute is resolved at the class's event (decision 0036
+# §9): an intrinsic, an extern function and a class are `E0074` (a handler that is not
+# `(T: Type) ~> Unit`), a static function is `E0023` (not supported yet: a path that is not
+# called), each on the attribute's path. None of the attributes runs.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0074"
+message = "the intrinsic `inject` cannot be an attribute handler"
+line = 3
+column = 3
+
+[[diagnostics]]
+severity = "error"
+code = "E0074"
+message = "the extern function `putchar` cannot be an attribute handler"
+line = 6
+column = 3
+
+[[diagnostics]]
+severity = "error"
+code = "E0074"
+message = "the attribute `A` must name a function"
+line = 9
+column = 3
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "paths that are not called are not supported yet"
+line = 16
+column = 3

@@ -109,19 +109,21 @@ impl Unit {
         Self::Run(Origin::Block(block))
     }
 
-    /// The node of the unit: the block, the class of a hook run, whose
-    /// module registered the hook, or the field.
+    /// The node of the unit: the block, the class of a hook or attribute
+    /// run, whose module registered the hook or holds the attribute, or the
+    /// field.
     fn node(self) -> NodeId {
         match self {
             Self::Run(Origin::Block(block)) => block.into(),
-            Self::Run(Origin::Hook { class, .. }) => class.into(),
+            Self::Run(Origin::Hook { class, .. } | Origin::Attribute { class, .. }) => class.into(),
             Self::Field(field) => field.into(),
         }
     }
 
     /// The name of the unit in the note of `E0041`: `a::comptime@5:1` for
-    /// a block, `a::Point::hook@6:5` for a hook run, `a::type@3:8` for the
-    /// site of a field's type.
+    /// a block, `a::Point::hook@6:5` for a hook run,
+    /// `a::Point::attribute@1:3` for an attribute run, `a::type@3:8` for
+    /// the site of a field's type.
     fn name(self, db: &Database) -> String {
         match self {
             Self::Run(origin) => run_name(db, origin),
@@ -131,12 +133,16 @@ impl Unit {
 
     /// The span of the unit, the label of a request without a span of its
     /// own: the `comptime` keyword of a block, the argument of the
-    /// registration of a hook run, the type position of a field.
+    /// registration of a hook run, the path of the attribute of an
+    /// attribute run, the type position of a field.
     fn span(self, db: &Database) -> Option<Span> {
         match self {
             Self::Run(Origin::Block(block)) => block_keyword_span(db, block),
             Self::Run(Origin::Hook { registration, .. }) => {
                 crate::hooks::argument_span(db, registration)
+            }
+            Self::Run(Origin::Attribute { attribute, .. }) => {
+                crate::attributes::path_span(db, attribute)
             }
             Self::Field(field) => db
                 .program_now()

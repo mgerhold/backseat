@@ -1,0 +1,88 @@
+---
+source: crates/backseat-cli/tests/project.rs
+assertion_line: 653
+expression: bir
+---
+function fn0 derive::add_tag(%1: Type) ~> Unit {
+    local %0: Unit // return place
+    local %1: Type // parameter T
+    local %2: Unit
+    bb0:
+        %2 = intrinsic inject(const tokens0) on_return bb1
+    bb1:
+        %0 = const unit
+        return
+}
+
+function fn1 derive::add_fields(%1: Type) ~> Unit {
+    local %0: Unit // return place
+    local %1: Type // parameter T
+    local %2: Unit
+    local %3: TokenSequence
+    local %4: I32
+    bb0:
+        %4 = intrinsic field_count(copy %1) on_return bb1
+    bb1:
+        %3 = splice literal0(copy %4) on_return bb2
+    bb2:
+        %2 = intrinsic inject(copy %3) on_return bb3
+    bb3:
+        %0 = const unit
+        return
+}
+
+function fn2 main::main() ~> I32 {
+    local %0: I32 // return place
+    bb0:
+        %0 = call const fn4() on_return bb1
+    bb1:
+        return
+}
+
+function fn3 shapes::Point::sum() ~> I32 { // injected by shapes::comptime@10:5 at 11:9
+    local %0: I32 // return place
+    bb0:
+        %0 = const 2: I32
+        return
+}
+
+function fn4 shapes::Point::fields() ~> I32 { // injected by shapes::Point::attribute@5:3 at src/derive.bs:6:5
+    local %0: I32 // return place
+    bb0:
+        %0 = const 2: I32
+        return
+}
+
+// compile-time evaluation units
+
+function shapes::comptime@10:5() ~> Unit {
+    local %0: Unit // return place
+    local %1: Unit
+    local %2: TokenSequence
+    local %3: I32
+    bb0:
+        %3 = intrinsic field_count(const shapes::Point: Type) on_return bb1
+    bb1:
+        %2 = splice literal1(copy %3) on_return bb2
+    bb2:
+        %1 = intrinsic inject(copy %2) on_return bb3
+    bb3:
+        %0 = const unit
+        return
+}
+
+function shapes::Point::attribute@5:3() ~> Unit {
+    local %0: Unit // return place
+    bb0:
+        %0 = call const fn1(const shapes::Point: Type) on_return bb1
+    bb1:
+        return
+}
+
+function shapes::Point::hook@2:5() ~> Unit {
+    local %0: Unit // return place
+    bb0:
+        %0 = call const fn0(const shapes::Point: Type) on_return bb1
+    bb1:
+        return
+}

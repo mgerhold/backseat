@@ -1,0 +1,17 @@
+# An attribute in tokens that a block of `shapes` injects from a literal of `derive` (decision 0036
+# §13): it belongs to the injected class `Gen` and is resolved in `shapes`, where the class is
+# inserted, when the block commits. `add_tag` is not found there: `E0005` (a name that is not
+# declared) in `src/derive.bs`, with the note of decision 0026 §11 (``these tokens come from module
+# `derive`; injected code is resolved in module `shapes`, where it is inserted``) and the help
+# ``bind it where the literal is written: `#add_tag` `` (decision 0035 §11).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `add_tag` in this file"
+file = "src/derive.bs"
+line = 7
+column = 11

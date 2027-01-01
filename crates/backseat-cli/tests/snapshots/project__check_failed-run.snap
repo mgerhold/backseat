@@ -1,0 +1,23 @@
+---
+source: crates/backseat-cli/tests/project.rs
+assertion_line: 691
+expression: error
+---
+[E0043] Error: compile-time evaluation exceeded the call depth limit of 1024
+   ╭─[ failed-run.bs:3:7 ]
+   │
+ 1 │ [[spin]]
+   │ ────┬───  
+   │     ╰───── written here
+   │ 
+ 3 │ class Point {
+   │       ──┬──  
+   │         ╰──── this class is complete here; the attribute `spin` runs for it
+   │ 
+ 8 │     spin(T);
+   │     ───┬───  
+   │        ╰───── in `spin`, called here (1023 times)
+   │ 
+   │ Help: this may be endless recursion
+───╯
+Error: could not compile `failed-run.bs` due to 1 error

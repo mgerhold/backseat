@@ -243,9 +243,8 @@ fn module_qualified_marked_paths_are_resolved_as_written() {
 #[test]
 fn a_bound_attribute_path_is_parsed_and_resolved() {
     // §6: `[[#add_fields]]` in an injected class is a bound name as the attribute's path, with
-    // its referent; the shadowing `add_fields` of the class has no effect. Running the handler
-    // is task 9b (#498); until then the attribute has the interim `E0023` (not supported yet)
-    // of decision 0036 §18, labeled on the attribute in the literal.
+    // its referent. Its handler runs for the class when the block commits (decision 0036 §13,
+    // #498).
     let analyzed = Analyzed::parse(
         "hygiene.bs",
         "function add_fields(T: Type) ~> Unit {\n}\n\n\
@@ -254,12 +253,12 @@ fn a_bound_attribute_path_is_parsed_and_resolved() {
     );
     assert_eq!(
         reported(&analyzed.sources, analyzed.db.diagnostics().unwrap()),
-        expect(&[(
-            "E0023",
-            "attribute handlers are not supported yet",
-            "[[#add_fields]]"
-        )])
+        expect(&[])
     );
+    let outcomes = analyzed.db.hook_outcomes().unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert!(outcomes[0].attribute().is_some());
+    assert_eq!(outcomes[0].result().description(), "committed");
     let ast = analyzed.db.program().unwrap();
     let dump = ast.dump(&backseat_base::LineIndex::new(analyzed.db.source_text()).unwrap());
     assert!(

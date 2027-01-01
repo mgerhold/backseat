@@ -1,0 +1,5 @@
+import shapes::tag;
+
+function main() ~> I32 {
+    tag()
+}

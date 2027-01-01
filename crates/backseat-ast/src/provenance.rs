@@ -2,10 +2,10 @@
 
 use backseat_base::Span;
 
-use crate::id::{ClassId, ComptimeBlockId, ExprId};
+use crate::id::{AttributeId, ClassId, ComptimeBlockId, ExprId};
 
 /// The run that injected a node (decision 0026-initialization-hooks-and-edit-ownership, §10):
-/// a compile-time block's run or a hook run.
+/// a compile-time block's run, a hook run or an attribute run (decision 0036-attributes, §12).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Origin {
     /// The run of a compile-time block (decision
@@ -20,15 +20,35 @@ pub enum Origin {
         /// The class for which the hook ran.
         class: ClassId,
     },
+    /// An attribute run (decision 0036-attributes, §10, §12): the hook run of
+    /// an attribute's handler for the class that the attribute stands
+    /// before, into which it injects.
+    Attribute {
+        /// The attribute whose handler ran.
+        attribute: AttributeId,
+        /// The class for which the attribute ran.
+        class: ClassId,
+    },
 }
 
 impl Origin {
-    /// The originating compile-time block, or `None` for a hook run.
+    /// The originating compile-time block, or `None` for a hook or attribute
+    /// run.
     #[must_use]
     pub const fn block(self) -> Option<ComptimeBlockId> {
         match self {
             Self::Block(block) => Some(block),
-            Self::Hook { .. } => None,
+            Self::Hook { .. } | Self::Attribute { .. } => None,
+        }
+    }
+
+    /// The class of a hook or attribute run, into which it injects, or
+    /// `None` for a block's run.
+    #[must_use]
+    pub const fn class(self) -> Option<ClassId> {
+        match self {
+            Self::Block(_) => None,
+            Self::Hook { class, .. } | Self::Attribute { class, .. } => Some(class),
         }
     }
 }
@@ -38,11 +58,12 @@ impl Origin {
 ///
 /// Every node has exactly one provenance, given when the node is allocated.
 /// A lowered source file has [`Provenance::Source`]; the declarations and
-/// members that a compile-time block or a hook run injects have
-/// [`Provenance::Injected`] (decision
+/// members that a compile-time block, a hook run or an attribute run
+/// injects have [`Provenance::Injected`] (decision
 /// 0014-transactions-and-compile-time-blocks, §1, decision
 /// 0016-token-sequences-and-inject, §4, decision
-/// 0026-initialization-hooks-and-edit-ownership, §10). Later kinds of generated code may
+/// 0026-initialization-hooks-and-edit-ownership, §10, decision
+/// 0036-attributes, §12). Later kinds of generated code may
 /// add variants; the enum is therefore `#[non_exhaustive]`, and consumers
 /// that only need a location should use [`Provenance::span`] instead of
 /// matching.
@@ -52,12 +73,12 @@ pub enum Provenance {
     /// The node was written in source: the span covers its text.
     Source(Span),
     /// The node is part of a declaration or member that a compile-time
-    /// block or a hook run injected; every node of the declaration has it,
-    /// the declaration included.
+    /// block, a hook run or an attribute run injected; every node of the
+    /// declaration has it, the declaration included.
     Injected {
         /// The originating run: a block, the injection site (language
-        /// design record §15), or a hook run, also when a helper called by
-        /// the run injected the node.
+        /// design record §15), a hook run or an attribute run, also when a
+        /// helper called by the run injected the node.
         origin: Origin,
         /// The span of the `inject` call that injected the node, also when
         /// the call is in a helper.
@@ -122,7 +143,7 @@ impl Provenance {
 
     /// The originating compile-time block of a node that a block's run
     /// injected, or `None` for a node written in source or injected by a
-    /// hook run.
+    /// hook or attribute run.
     #[must_use]
     pub const fn injecting_block(&self) -> Option<ComptimeBlockId> {
         match self {
@@ -189,6 +210,14 @@ mod tests {
         assert_eq!(without_text.injection(), Some((hook, span(0, 9))));
         assert_eq!(without_text.injecting_block(), None);
         assert_eq!(hook.block(), None);
+        assert_eq!(hook.class(), Some(ClassId::new(0)));
+        let attribute = Origin::Attribute {
+            attribute: AttributeId::new(2),
+            class: ClassId::new(1),
+        };
+        assert_eq!(attribute.block(), None);
+        assert_eq!(attribute.class(), Some(ClassId::new(1)));
+        assert_eq!(Origin::Block(block).class(), None);
         assert_eq!(Origin::Block(block).block(), Some(block));
         assert_eq!(Provenance::Source(span(1, 2)).injecting_block(), None);
         assert_eq!(Provenance::Source(span(1, 2)).splice(), None);

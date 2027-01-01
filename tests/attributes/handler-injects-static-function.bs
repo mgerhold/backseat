@@ -1,0 +1,13 @@
+[[add_count]]
+class Point {
+    x: I32;
+    y: I32;
+}
+
+function add_count(T: Type) ~> Unit {
+    inject(`{ function count() ~> I32 { $(field_count(T)) } }`);
+}
+
+function main() ~> I32 {
+    Point::count()
+}

@@ -7,7 +7,7 @@
 #![cfg(test)]
 
 use backseat_ast::{
-    Ast, AstError, Block, DeclId, Expr, Init, ModuleDisplay, ModuleId, NodeId, NodeKind,
+    Ast, AstError, Block, ClassRun, DeclId, Expr, Init, ModuleDisplay, ModuleId, NodeId, NodeKind,
     Provenance, Stmt, lower, lower_injected, lower_project,
 };
 use backseat_base::{FileId, LineIndex, ModulePath, SourceMap, Span, TextRange};
@@ -213,7 +213,8 @@ fn a_second_initialization_is_kept_and_marked() {
 #[test]
 fn hook_runs_end_their_class_in_the_dump() {
     // Decision 0026 §14 (#404): one `hook:` line per run after the class's members, in the
-    // order given; a class without runs has none.
+    // order given; a class without runs has none. Decision 0036 §16 (#498): an attribute run
+    // has an `attribute:` line, which the driver puts before the hook runs.
     let (_, _, parse) = parsed(SHAPES);
     let ast = lower(&parse).unwrap();
     let lines = LineIndex::new(SHAPES).unwrap();
@@ -222,14 +223,16 @@ fn hook_runs_end_their_class_in_the_dump() {
         |_| None,
         |_| {
             vec![
-                "Point::hook@6:5 add_tag committed".to_owned(),
-                "Point::hook@7:5 add_fields rolled back".to_owned(),
+                ClassRun::Attribute("Point::attribute@5:3 add_size committed".to_owned()),
+                ClassRun::Hook("Point::hook@6:5 add_tag committed".to_owned()),
+                ClassRun::Hook("Point::hook@7:5 add_fields rolled back".to_owned()),
             ]
         },
     );
     assert!(
         dump.ends_with(
             "      type: type1 name \"I32\" @ 191..194
+    attribute: Point::attribute@5:3 add_size committed
     hook: Point::hook@6:5 add_tag committed
     hook: Point::hook@7:5 add_fields rolled back
 "
