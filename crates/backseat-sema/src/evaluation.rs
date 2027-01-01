@@ -3232,7 +3232,9 @@ fn transformer_failure(
                 ));
             }
             None => {
-                return TransformerRun::Internal(rejected_without_reason(error.clone()).to_string());
+                return TransformerRun::Internal(
+                    rejected_without_reason(error.clone()).to_string(),
+                );
             }
         },
         EvaluationErrorKind::Host(Refusal::Internal(_)) | EvaluationErrorKind::Internal(_) => {

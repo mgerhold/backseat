@@ -1,0 +1,63 @@
+---
+source: crates/backseat-sema/tests/ide.rs
+expression: program.at_cursors()
+---
+at src/digits.bs:4:23: operator declaration `<>`
+symbol: operator
+signature: export infix operator <> (Joining, left) = join
+name: <>
+module: `digits`
+location: src/digits.bs:4:23 `<>`
+
+at src/digits.bs:8:9: marked segment `combine`
+symbol: function
+signature: export function combine(lhs: I32, rhs: I32) ~> I32
+name: digits::combine
+module: `digits`
+location: src/digits.bs:15:17 `combine`
+
+at src/digits.bs:16:5: name `rhs`
+symbol: parameter
+signature: rhs: I32
+name: rhs
+owner: digits::combine
+module: `digits`
+location: src/digits.bs:15:35 `rhs`
+
+at src/main.bs:1:25: operator import `<>`
+symbol: operator
+signature: export infix operator <> (Joining, left) = join
+export prefix operator <> (Joining) = first
+name: <>
+module: `digits`
+location: src/digits.bs:4:23 `<>`
+
+at src/main.bs:8:7: operator use `<>`
+symbol: operator
+signature: export infix operator <> (Joining, left) = join
+name: <>
+module: `digits`
+location: src/digits.bs:4:23 `<>`
+
+at src/main.bs:8:10: name `helper`
+symbol: function
+signature: function helper() ~> I32
+name: main::helper
+module: `main`
+location: src/main.bs:3:10 `helper`
+
+at src/main.bs:8:20: operator use `<>`
+symbol: operator
+signature: export infix operator <> (Joining, left) = join
+name: <>
+module: `digits`
+location: src/digits.bs:4:23 `<>`
+
+at src/main.bs:8:22: operator use `<>`
+symbol: operator
+signature: export prefix operator <> (Joining) = first
+name: <>
+module: `digits`
+location: src/digits.bs:5:24 `<>`
+
+at src/main.bs:12:10: no name

@@ -27,10 +27,14 @@
 //!    its end, in the table of created sequences of the input revision
 //!    (§7) and returns its new handle.
 //!
-//! A negative `I32` cannot be spliced yet (`E0057`, a value that cannot be
-//! spliced; decision 0035-hygiene-bound-names, §12): the host rejects the
-//! request with [`Refusal::Rejected`] and records why. Values of other
-//! types never reach the host, since type checking rejects them (`E0057`);
+//! A negative `I32` gives the prefix `-` and its digits inside one
+//! invisible operand group (decision 0035-hygiene-bound-names, §12;
+//! decision 0034, §3), `((-2147483647) - 1)` for the smallest value; the
+//! `-` means what it means at the insertion site, so without an active
+//! prefix `-` the inserted code is `E0024` (an operator that is not
+//! active). An anonymous type is rejected with [`Refusal::Rejected`] and
+//! the reason recorded. Values of other types never reach the host, since
+//! type checking rejects them (`E0057`, a value that cannot be spliced);
 //! they are internal errors here.
 //!
 //! Creating a sequence edits nothing and is not logged, so every
@@ -54,7 +58,7 @@ use crate::ty::Type;
 /// # Errors
 ///
 /// Returns the refusal of a request that the host does not serve: a
-/// [`Refusal::Rejected`] for a negative `I32`, with its reason, or an
+/// [`Refusal::Rejected`] for an anonymous type, with its reason, or an
 /// internal error for a violated invariant (a reference without a literal,
 /// a value count that differs from the splice count, a value that type
 /// checking rejects, a type without a name, or a full table).
@@ -147,7 +151,7 @@ fn skip_splice(tokens: &mut Written<'_>) {
 ///
 /// # Errors
 ///
-/// Rejects a negative `I32`; a value of another type that cannot be
+/// Rejects an anonymous type; a value of another type that cannot be
 /// spliced, a token sequence or a type that the host does not know, and a
 /// type without a name are internal errors.
 fn spliced(
@@ -165,10 +169,7 @@ fn spliced(
         )]
     };
     match value {
-        Constant::I32(value) if value < 0 => Err((
-            Refusal::Rejected,
-            Some(Rejection::NegativeSplice { value, splice }),
-        )),
+        Constant::I32(value) if value < 0 => Ok(negative(value, splice, literal_span)),
         Constant::I32(value) => Ok(created(SyntaxKind::IntLiteral, value.to_string())),
         Constant::TokenSequence(handle) => db
             .sequence(handle)
@@ -220,6 +221,38 @@ fn spliced(
         Constant::Unit | Constant::Function(_) | Constant::Memoized(_) => {
             Err(internal(format!("the value `{value}` cannot be spliced")))
         }
+    }
+}
+
+/// The tokens of the negative `I32` `value` spliced at `splice` of the
+/// literal at `literal_span` (decision 0035-hygiene-bound-names, §12): the
+/// prefix `-` followed by the digits inside one invisible group, so that
+/// `$(n) * 2` with `n = -3` means `(-3) * 2`; the smallest value, which has
+/// no positive counterpart, is `((-2147483647) - 1)` with invisible groups.
+/// The `-` tokens are unmarked and mean what `-` means at the insertion
+/// site.
+fn negative(value: i32, splice: Span, literal_span: Span) -> Vec<SequenceToken> {
+    let token = |kind, text: &str| {
+        SequenceToken::new(kind, text, TokenOrigin::created(splice, literal_span))
+    };
+    let open = || token(SyntaxKind::GroupOpen, "");
+    let close = || token(SyntaxKind::GroupClose, "");
+    let minus = || token(SyntaxKind::Punct, "-");
+    let digits = |magnitude: u32| token(SyntaxKind::IntLiteral, &magnitude.to_string());
+    let magnitude = value.unsigned_abs();
+    if value == i32::MIN {
+        vec![
+            open(),
+            open(),
+            minus(),
+            digits(magnitude - 1),
+            close(),
+            minus(),
+            digits(1),
+            close(),
+        ]
+    } else {
+        vec![open(), minus(), digits(magnitude), close()]
     }
 }
 

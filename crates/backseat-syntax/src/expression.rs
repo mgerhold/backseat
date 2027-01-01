@@ -861,7 +861,16 @@ impl GroupParser<'_> {
                 Ok(Step::Complete { height: 0 })
             }
             Some(Frame::Group { .. }) => {
-                self.report_group_contents();
+                // An operator that is not active at the insertion site is
+                // `E0024`, such as the `-` of a spliced negative value
+                // (decision 0035, §12).
+                match found.as_ref().filter(|token| is_operator_run(token)) {
+                    Some(token) => {
+                        self.report_expression_start(Some(token), Position::Operand);
+                        self.skip_group_contents();
+                    }
+                    None => self.report_group_contents(),
+                }
                 Ok(Step::Complete { height: 0 })
             }
             Some(Frame::Infix { .. } | Frame::Prefix { .. }) => {
@@ -1729,8 +1738,15 @@ impl GroupParser<'_> {
     /// (`E0034`, decision 0034, §3): the tokens up to the group's end are
     /// skipped.
     fn close_group(&mut self, start: Checkpoint, open: usize) -> Step {
-        if self.peek_kind() != Some(SyntaxKind::GroupClose) {
-            self.report_group_contents();
+        match self.peek() {
+            Some(token) if token.kind() == SyntaxKind::GroupClose => {}
+            // An operator that is not active at the insertion site is
+            // `E0024` (decision 0035, §12).
+            Some(token) if is_operator_run(&token) => {
+                self.report_after_expression(&token, "the end of the operand");
+                self.skip_group_contents();
+            }
+            _ => self.report_group_contents(),
         }
         if self.peek_kind() == Some(SyntaxKind::GroupClose) {
             self.bump();
@@ -1800,6 +1816,12 @@ impl GroupParser<'_> {
                 "not one expression".to_owned(),
             );
         }
+        self.skip_group_contents();
+    }
+
+    /// Skips the tokens up to the end of the innermost invisible group into
+    /// an error node.
+    fn skip_group_contents(&mut self) {
         if self
             .peek_kind()
             .is_none_or(|kind| kind == SyntaxKind::GroupClose)

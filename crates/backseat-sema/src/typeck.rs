@@ -826,8 +826,8 @@ fn check_members(db: &Database, class: ClassId, diagnostics: &mut Vec<Diagnostic
 /// expression alone rules its value out (decision 0021-reflection, §6):
 /// `Unit`, a function, also an extern function, or a memoized factory
 /// (decision 0022-factories-and-identity, §8). `I32`, `TokenSequence`
-/// and `Type` can be spliced (a negative `I32` is rejected when it is
-/// evaluated), and an expression of the error type has a reported error.
+/// and `Type` can be spliced (a negative `I32` as a grouped prefix `-`,
+/// decision 0035-hygiene-bound-names, §12), and an expression of the error type has a reported error.
 fn check_splice(db: &Database, splice: &Splice) -> Option<Diagnostic> {
     let ty = db.type_of_now(splice.expr())?;
     let message = match &ty {

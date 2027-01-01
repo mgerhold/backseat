@@ -999,9 +999,12 @@
 //!   host builds a new sequence from the literal's tokens: a non-negative
 //!   `I32` becomes one decimal integer literal token, a type its name as an
 //!   identifier, and a token sequence its tokens, which keep their origins.
-//!   A negative `I32` is refused (`E0057` at evaluation, which fails the
-//!   evaluation; a block rolls back), with the help ``splicing a negative
-//!   value is not supported yet``. A marked path of the literal is one bound
+//!   A negative `I32` becomes the prefix `-` and its digits inside one
+//!   invisible operand group, `((-2147483647) - 1)` for the smallest value
+//!   (decision 0035-hygiene-bound-names, §12), so `$(n) * 2` with `n = -3`
+//!   means `(-3) * 2`; the `-` means what it means at the insertion site,
+//!   and without an active prefix `-` the inserted code is `E0024` (an
+//!   operator that is not active). A marked path of the literal is one bound
 //!   token (see [Hygiene](#hygiene)). The created sequence gets a handle of
 //!   its own, which never collides with that of a literal; the table of
 //!   created sequences lives as long as the input revision, so a block's
@@ -1572,7 +1575,6 @@
 //! | `E0061` | A created type contains itself (decision 0022-factories-and-identity, §5) | ``class `class@2:5` contains itself`` (note: ``cycle: class@2:5.next → class@2:5``; help: ``a field holds its value directly, so the class would have infinite size; remove the field``) | the type position of the first field of the cycle: "contains `class@2:5`" |
 //! | `E0058` | A class type in a header of a static function of a created type (decision 0022-factories-and-identity, §3) | `class values are not supported yet` (help as for a declared function: for a parameter or the return type) | the type position: "a class type" |
 //! | `E0057` | An evaluation or a block's run spliced an anonymous type (decision 0019-milestone-3b-plan, §15) | ``the anonymous type `class@3:5` cannot be spliced: it has no name`` | the splice: "cannot be spliced" |
-//! | `E0057` | An evaluation or a block's run spliced a negative `I32` (decision 0021-reflection, §6; see [Splices](#splices)) | ``a negative value cannot be spliced: `-3` `` (help: `splicing a negative value is not supported yet`) | the splice from `$(` to its `)`: "cannot be spliced" | the evaluation, or the block's `comptime`: "evaluated at compile time here"; the call stack |
 //! | `E0060` | A memoized call re-enters the running miss of its own key (decision 0022-factories-and-identity, §8), reported once per cycle | ``the call of `Memoize(Again)` with `(I32)` depends on its own result`` (note for a cycle through several entries: ``cycle: Memoize(B)(I32) → Memoize(A)(I32) → Memoize(B)(I32)``) | the cycle's call first in source order: "called again with the same key" | the other calls of the cycle, ``calls `Memoize(A)` with `(I32)` ``; the call-stack labels; ``first called with `(I32)` here`` |
 //! | `E0050` | An evaluation or a block's run called an extern function (see [Extern functions](#extern-functions)) | `` `putchar` can't be called at compile time `` (note: `extern functions run only in the native program; the compile-time interpreter cannot call C functions`; help: `call it only from code that runs at runtime`) | the extern call: "called at compile time here" | the call stack of the frames that contain the call; the evaluation, or the block's `comptime`: "evaluated at compile time here" |
 //! | `E0082` | An evaluation or a block's run in which an arithmetic intrinsic overflowed (see [Arithmetic overflow](#arithmetic-overflow)) | ``arithmetic overflow: `2147483647 + 1` does not fit in `I32` ``; ``arithmetic overflow: the negation of `-2147483648` does not fit in `I32` `` | the intrinsic call: "overflows here" | the call stack of the frames that contain the call; the evaluation, or the block's `comptime`: "evaluated at compile time here" |

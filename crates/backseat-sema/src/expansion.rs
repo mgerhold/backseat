@@ -77,8 +77,8 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use backseat_ast::{
-    Ast, Expr, ExprId, FunctionId, Ident, ModuleId, NodeId, OperandToken, OperatorId, Provenance,
-    Referent,
+    Ast, Expr, ExprId, FunctionId, Ident, ImportId, ModuleId, NodeId, OperandToken, OperatorId,
+    Provenance, Referent,
 };
 use backseat_base::{ModulePath, Span};
 use backseat_diagnostics::{Diagnostic, PrimaryLabel};
@@ -93,7 +93,7 @@ use crate::ty::Type;
 use crate::walk::{ExprWalk, WalkEvent};
 
 /// The largest number of levels of expansion (decision 0034, §6).
-const MAX_EXPANSION_DEPTH: usize = 256;
+pub(crate) const MAX_EXPANSION_DEPTH: usize = 256;
 
 /// Code of the diagnostic for an expansion nested too deeply.
 const NESTED_TOO_DEEPLY: &str = "E0025";
@@ -1403,8 +1403,31 @@ fn chain_of(ast: &Ast, use_: ExprId) -> Vec<ExprId> {
     chain
 }
 
-/// The declaration of a module-level operator use, for hover and
-/// go-to-definition (decision 0034, §12).
-pub(crate) fn declaration_of_use(db: &Database, use_: ExprId) -> Option<OperatorId> {
-    operator_of(db, use_)
+/// The declarations that the operator import `import` brings, infix
+/// before prefix, for hover and go-to-definition (decision 0034, §12):
+/// the exported declarations of its symbol in the module it names.
+pub(crate) fn imported_operators(db: &Database, import: ImportId) -> Vec<OperatorId> {
+    let ast = db.ast();
+    let Some(import) = ast.import(import).filter(|import| !import.is_erroneous()) else {
+        return Vec::new();
+    };
+    let Some(symbol) = import.operator() else {
+        return Vec::new();
+    };
+    let path = ModulePath::new(import.segments().iter().map(Ident::text));
+    let Some(module) = ast.module_by_path(&path) else {
+        return Vec::new();
+    };
+    [Fixity::Infix, Fixity::Prefix]
+        .into_iter()
+        .filter_map(|fixity| exported(ast, module, symbol, fixity))
+        .collect()
 }
+
+/// The module that declares the operator `operator`.
+pub(crate) fn module_of_operator(db: &Database, operator: OperatorId) -> Option<ModuleId> {
+    operator_module(db.ast(), operator)
+}
+
+#[cfg(test)]
+mod tests;

@@ -13,6 +13,11 @@
 //!   class attributes, which denote what the attribute run resolved. Nothing inside a token-sequence literal is
 //!   a name there (owner D11, decision 0028 §8), its splices included, and neither is injected
 //!   code, which has no text of its own.
+//! - **Operators** (decision 0034, §12): the operator token of a use, the symbol of an operator
+//!   import and the symbol of an operator declaration denote the operator declaration
+//!   ([`Symbol::Operator`]); an import that brings both fixities denotes both. A use stands for
+//!   its expansion: the names of its operands, whose expanded nodes keep their spans at the use,
+//!   keep their answers, and nothing from a transformer's literal is a name at the use.
 //! - **Locations** (§9): a written declaration is located at its name; an injected one at its
 //!   name's tokens in the literal, at the splice that produced the name, or at the `inject`
 //!   call when the name has no source text; a module at the start of its file. A built-in name
@@ -23,8 +28,8 @@
 
 use backseat_ast::{
     AttributeId, BindingId, ClassId, DeclId, Expr, ExprId, ExternFunctionId, FieldId, FunctionId,
-    Ident, ImportId, MemberId, ModuleId, NodeId, Origin, ParamId, ParamListId, PrecedenceId,
-    Provenance, Stmt, TypeExpr, TypeExprId,
+    Ident, ImportId, MemberId, ModuleId, NodeId, OperatorId, Origin, ParamId, ParamListId,
+    PrecedenceId, Provenance, Stmt, TypeExpr, TypeExprId,
 };
 use backseat_base::{FileId, ModulePath, Span, TextRange, TextSize};
 use backseat_ir::Intrinsic;
@@ -60,6 +65,13 @@ pub enum NameNode {
     /// A segment of the path of an attribute before a class (decision 0036-attributes, §17):
     /// the attribute and the index of the segment, counted from 0.
     AttributeSegment(AttributeId, usize),
+    /// The operator token of an operator use (decision 0034, §12).
+    OperatorUse(ExprId),
+    /// The symbol of an operator import, `<>` in `import digits::operator <>;` (decision 0034,
+    /// §12).
+    OperatorImport(ImportId),
+    /// The symbol of an operator declaration (decision 0034, §12).
+    OperatorDeclaration(OperatorId),
 }
 
 /// A name at a position, with the span of its text.
@@ -108,6 +120,14 @@ pub enum Symbol {
     Intrinsic(Intrinsic),
     /// A precedence group (decision 0032, §6).
     Group(PrecedenceId),
+    /// An operator declaration (decision 0034, §12); an operator import that brings both
+    /// fixities denotes the infix declaration with the prefix one as `other`.
+    Operator {
+        /// The declaration.
+        declaration: OperatorId,
+        /// The declaration of the other fixity that the same import brings, if any.
+        other: Option<OperatorId>,
+    },
 }
 
 impl Symbol {
@@ -134,7 +154,11 @@ impl Symbol {
             Self::Field(field) => Some((*field).into()),
             Self::Param(param) => Some((*param).into()),
             Self::Binding(binding) => Some((*binding).into()),
-            Self::Module(_) | Self::BuiltinType(_) | Self::Intrinsic(_) | Self::Group(_) => None,
+            Self::Module(_)
+            | Self::BuiltinType(_)
+            | Self::Intrinsic(_)
+            | Self::Group(_)
+            | Self::Operator { .. } => None,
         }
     }
 }
@@ -246,6 +270,25 @@ impl Database {
             NameNode::AttributeSegment(attribute, segment) => {
                 self.attribute_symbol(attribute, segment)
             }
+            NameNode::OperatorUse(use_) => {
+                crate::expansion::operator_of(self, use_).map(|declaration| Symbol::Operator {
+                    declaration,
+                    other: None,
+                })
+            }
+            NameNode::OperatorImport(import) => {
+                match crate::expansion::imported_operators(self, import).as_slice() {
+                    [] => None,
+                    [declaration, rest @ ..] => Some(Symbol::Operator {
+                        declaration: *declaration,
+                        other: rest.first().copied(),
+                    }),
+                }
+            }
+            NameNode::OperatorDeclaration(declaration) => Some(Symbol::Operator {
+                declaration,
+                other: None,
+            }),
         })
     }
 
@@ -262,6 +305,17 @@ impl Database {
         // 0033-core-library-and-prelude, §13).
         if let Some(Symbol::Class(_) | Symbol::Function(_)) = self.core_symbol(symbol) {
             return Ok(Some(crate::library::core_path()));
+        }
+        if let Symbol::Operator { declaration, .. } = symbol {
+            let module = crate::expansion::module_of_operator(self, *declaration);
+            if module.is_some() && module == self.core_module() {
+                return Ok(Some(crate::library::core_path()));
+            }
+            if self.tree().is_single_file() {
+                return Ok(None);
+            }
+            let ast = self.program_now();
+            return Ok(module.and_then(|module| ast.module_path(module)).cloned());
         }
         if self.tree().is_single_file() {
             return Ok(None);
@@ -315,6 +369,9 @@ impl Database {
             Symbol::Group(group) => ast
                 .precedence(*group)
                 .map(|group| group.name().text().to_owned()),
+            Symbol::Operator { declaration, .. } => ast
+                .operator(*declaration)
+                .map(|declaration| declaration.symbol().to_owned()),
         })
     }
 
@@ -349,7 +406,8 @@ impl Database {
             | Symbol::Module(_)
             | Symbol::BuiltinType(_)
             | Symbol::Intrinsic(_)
-            | Symbol::Group(_) => None,
+            | Symbol::Group(_)
+            | Symbol::Operator { .. } => None,
         })
     }
 
@@ -473,6 +531,13 @@ impl Database {
                 let export = if group.is_exported() { "export " } else { "" };
                 format!("{export}precedence {}", group.name().text())
             }),
+            Symbol::Operator { declaration, other } => {
+                let lines: Vec<String> = std::iter::once(*declaration)
+                    .chain(*other)
+                    .filter_map(|id| ast.operator(id).map(operator_signature))
+                    .collect();
+                (!lines.is_empty()).then(|| lines.join("\n"))
+            }
         })
     }
 
@@ -489,12 +554,12 @@ impl Database {
     pub fn symbol_documentation(&self, symbol: &Symbol) -> Result<Option<String>, Canceled> {
         self.construct()?;
         let symbol = self.core_symbol(symbol).unwrap_or_else(|| symbol.clone());
-        let Some(node) = symbol.node() else {
-            return Ok(None);
+        let ast = self.program_now();
+        let provenance = match &symbol {
+            Symbol::Operator { declaration, .. } => ast.operator_provenance(*declaration),
+            _ => symbol.node().and_then(|node| ast.provenance(node)),
         };
-        let Some(span) = self
-            .program_now()
-            .provenance(node)
+        let Some(span) = provenance
             .filter(|provenance| provenance.injection().is_none())
             .and_then(Provenance::span)
         else {
@@ -592,6 +657,12 @@ impl Database {
                 .module_file(path)
                 .map(|file| Span::new(file, TextRange::empty(TextSize::new(0)))));
         }
+        if let Symbol::Operator { declaration, .. } = symbol {
+            return Ok(self
+                .program_now()
+                .operator(*declaration)
+                .and_then(backseat_ast::OperatorDecl::symbol_span));
+        }
         let Some(name) = self.symbol_ident(symbol) else {
             return Ok(None);
         };
@@ -653,7 +724,8 @@ impl Database {
             | Symbol::Param(_)
             | Symbol::Binding(_)
             | Symbol::Module(_)
-            | Symbol::Group(_) => return None,
+            | Symbol::Group(_)
+            | Symbol::Operator { .. } => return None,
         };
         match crate::library::declaration_of(self.program_now(), &definition)? {
             DeclId::Class(class) => Some(Symbol::Class(class)),
@@ -677,7 +749,10 @@ impl Database {
             Symbol::Param(param) => ast.param(*param)?.name(),
             Symbol::Binding(binding) => ast.binding(*binding)?.name(),
             Symbol::Group(group) => Some(ast.precedence(*group)?.name()),
-            Symbol::Module(_) | Symbol::BuiltinType(_) | Symbol::Intrinsic(_) => None,
+            Symbol::Module(_)
+            | Symbol::BuiltinType(_)
+            | Symbol::Intrinsic(_)
+            | Symbol::Operator { .. } => None,
         }
     }
 
@@ -956,6 +1031,10 @@ impl<'db> Names<'db> {
             for (index, segment) in node.segments().iter().enumerate() {
                 names.ident(Some(segment), NameNode::ImportSegment(import, index));
             }
+            names.span(node.operator_span(), NameNode::OperatorImport(import));
+        }
+        for (operator, node) in ast.operators(module) {
+            names.span(node.symbol_span(), NameNode::OperatorDeclaration(operator));
         }
         for (_, init) in ast.inits(module) {
             names.pending.push(Visit::Block(init.body()));
@@ -977,30 +1056,76 @@ impl<'db> Names<'db> {
         names.found
     }
 
-    /// Whether `node` was written in the file: injected code has no text of its own.
+    /// Whether `node` was written in the file, or belongs to the expansion of an operator use
+    /// written in the file (decision 0034, §12): injected code has no text of its own.
     fn written(&self, node: impl Into<NodeId>) -> bool {
-        matches!(self.db.program_now().provenance(node),
-            Some(Provenance::Source(span)) if span.file() == self.file)
+        match self.db.program_now().provenance(node) {
+            Some(Provenance::Source(span)) => span.file() == self.file,
+            Some(provenance @ Provenance::Expanded { .. }) => {
+                self.written_use(provenance).is_some()
+            }
+            _ => false,
+        }
+    }
+
+    /// The span of the outermost operator use written in the file whose expansion the node of
+    /// `provenance` belongs to, if any.
+    fn written_use(&self, provenance: &Provenance) -> Option<Span> {
+        let ast = self.db.program_now();
+        let mut current = provenance;
+        // Each step leaves an expansion for its use, one level out.
+        for _ in 0..=crate::expansion::MAX_EXPANSION_DEPTH + 1 {
+            match current {
+                Provenance::Source(span) => {
+                    return Some(*span).filter(|span| span.file() == self.file);
+                }
+                Provenance::Expanded { use_, .. } => current = ast.provenance(*use_)?,
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// The span of the text of the node of `provenance` if it is written in the file: in
+    /// source, or in an expansion from the tokens of an operand of a use written in the file,
+    /// whose spans lie inside the use; a token of a transformer's literal lies outside.
+    fn text_span(&self, provenance: &Provenance) -> Option<Span> {
+        match provenance {
+            Provenance::Source(span) => Some(*span).filter(|span| span.file() == self.file),
+            Provenance::Expanded {
+                span: Some(span), ..
+            } => {
+                let used = self.written_use(provenance)?;
+                (span.file() == used.file() && used.range().contains_range(span.range()))
+                    .then_some(*span)
+            }
+            _ => None,
+        }
     }
 
     /// Records `ident` as the name `node`, if it is written in the file.
     fn ident(&mut self, ident: Option<&Ident>, node: NameNode) {
-        if let Some(Provenance::Source(span)) = ident.map(Ident::provenance)
-            && span.file() == self.file
-        {
-            self.found.push(NameAt { node, span: *span });
+        if let Some(span) = ident.and_then(|ident| self.text_span(ident.provenance())) {
+            self.found.push(NameAt { node, span });
+        }
+    }
+
+    /// Records the text at `span` as the name `node`, if it lies in the file.
+    fn span(&mut self, span: Option<Span>, node: NameNode) {
+        if let Some(span) = span.filter(|span| span.file() == self.file) {
+            self.found.push(NameAt { node, span });
         }
     }
 
     /// Records the node `node` as the name `name` at the span of its text.
     fn node(&mut self, node: impl Into<NodeId>, name: NameNode) {
-        if let Some(Provenance::Source(span)) = self.db.program_now().provenance(node)
-            && span.file() == self.file
+        if let Some(span) = self
+            .db
+            .program_now()
+            .provenance(node)
+            .and_then(|provenance| self.text_span(provenance))
         {
-            self.found.push(NameAt {
-                node: name,
-                span: *span,
-            });
+            self.found.push(NameAt { node: name, span });
         }
     }
 
@@ -1129,7 +1254,8 @@ impl<'db> Names<'db> {
             }
             // An operator use stands for its expansion, whose nodes from the
             // operands keep their spans at the use (decision 0034, §12).
-            Some(Expr::Operator { .. }) => {
+            Some(Expr::Operator { symbol, .. }) => {
+                self.ident(Some(symbol), NameNode::OperatorUse(id));
                 if let Some(root) = ast.expansion(id) {
                     self.pending.push(Visit::Expr(root));
                 }
@@ -1137,6 +1263,30 @@ impl<'db> Names<'db> {
             Some(Expr::IntLiteral(_) | Expr::Unit | Expr::Error) | None => {}
         }
     }
+}
+
+/// The signature of the operator declaration `declaration` as written (decision 0034, §12):
+/// `export infix operator <> (Joining, left) = join`.
+fn operator_signature(declaration: &backseat_ast::OperatorDecl) -> String {
+    let path = |names: &[Ident]| names.iter().map(Ident::text).collect::<Vec<_>>().join("::");
+    let export = if declaration.is_exported() {
+        "export "
+    } else {
+        ""
+    };
+    let fixity = match declaration.fixity() {
+        backseat_syntax::Fixity::Infix => "infix",
+        backseat_syntax::Fixity::Prefix => "prefix",
+    };
+    let associativity = declaration
+        .associativity()
+        .map_or_else(String::new, |word| format!(", {}", word.text()));
+    format!(
+        "{export}{fixity} operator {} ({}{associativity}) = {}",
+        declaration.symbol(),
+        path(declaration.group()),
+        path(declaration.transformer()),
+    )
 }
 
 /// The `///` documentation comments directly above the line of `text` that starts at or before
