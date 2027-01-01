@@ -1,15 +1,17 @@
-//! The layout of the grammar declarations (decision 0032, §17, "Declarations"): an operator or
-//! precedence declaration on one line as written in §5 and §6, never split for the width. The
-//! prelude directive and operator imports (decision 0033, §8, §10) are kept as written until
-//! their layout is decided by task 10 (#499).
+//! The layout of the grammar declarations (decision 0032, §17, "Declarations"; decision 0033,
+//! §15): an operator or precedence declaration, the prelude directive and an operator import on
+//! one line as written, never split for the width: `export infix operator <> (Joining, left) =
+//! join;`, `prelude = false;` with one space on each side of `=`, and
+//! `import digits::operator <>;` with one space between `operator` and the symbol and none
+//! around `::` or before `;`.
 
 use backseat_syntax::SyntaxKind;
 
 use crate::plan::Declaration;
 use crate::writer::{Gap, GapItem, Layout, Writer};
 
-/// Whether `declaration` is laid out by this module: an operator or precedence declaration, or a
-/// prelude directive or operator import, which are kept as written.
+/// Whether `declaration` is laid out by this module: an operator or precedence declaration, the
+/// prelude directive or an operator import.
 pub(crate) fn handles(declaration: &Declaration) -> bool {
     matches!(
         declaration.node.kind(),
@@ -29,21 +31,6 @@ pub(crate) fn is_operator_import(declaration: &Declaration) -> bool {
 /// Writes `declaration`, for which [`handles`] is true.
 pub(crate) fn write(writer: &mut Writer<'_, '_>, declaration: &Declaration) {
     let input = writer.input();
-    if !matches!(
-        declaration.node.kind(),
-        SyntaxKind::OperatorDecl | SyntaxKind::PrecedenceDecl
-    ) {
-        // Kept as written, from its first to its last token.
-        let (Some(first), Some(last)) = (
-            input.element(*declaration.elements.start()),
-            input.element(*declaration.elements.end()),
-        ) else {
-            return;
-        };
-        let range = backseat_base::TextRange::new(first.range.start(), last.range.end());
-        writer.lines(input.slice(range));
-        return;
-    }
     let mut previous: Option<&str> = None;
     let mut comments: Vec<GapItem> = Vec::new();
     for index in declaration.elements.clone() {

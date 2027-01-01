@@ -11,6 +11,9 @@ publish.workspace = true
 [dependencies]
 backseat-base = { path = "../backseat-base" }
 backseat-diagnostics = { path = "../backseat-diagnostics" }
+# The operator-set builder and the embedded `core` library, for the operator sets of a project
+# and of a single file (decision 0033-core-library-and-prelude, §11, §12); it executes no code.
+backseat-library = { path = "../backseat-library" }
 backseat-syntax = { path = "../backseat-syntax" }
 
 [lints]

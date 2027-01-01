@@ -463,6 +463,64 @@ fn syntax_services_are_answered_during_a_paused_analysis() {
 }
 
 #[test]
+fn syntax_services_use_the_operator_sets_of_the_project() {
+    let root = demo();
+    let digits = write(
+        &root,
+        "demo/src/digits.bs",
+        "export precedence Joining;\n\nexport infix operator <> (Joining, left) = join;\n\n\
+         export function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {\n    \
+         lhs\n}\n",
+    );
+    let main = root.path().join("demo/src/main.bs");
+    let mut client = Client::initialized(&json!({}));
+    client.open(
+        &main,
+        "import digits::operator <>;\n\nfunction main() ~> I32 {\n    1<>2\n}\n",
+        1,
+    );
+    // The module is formatted with the project's set, read from disk.
+    let formatting = client.request(
+        "textDocument/formatting",
+        json!({ "textDocument": { "uri": file_uri(&main) }, "options": { "tabSize": 4, "insertSpaces": true } }),
+    );
+    assert_eq!(
+        formatting.response_result.unwrap()[0]["newText"],
+        "import digits::operator <>;\n\nfunction main() ~> I32 {\n    1 <> 2\n}\n"
+    );
+    // Operators and groups are symbols of kind `Operator` (25); a group has a detail.
+    client.open(&digits, &std::fs::read_to_string(&digits).unwrap(), 1);
+    let symbols = client
+        .request(
+            "textDocument/documentSymbol",
+            json!({ "textDocument": { "uri": file_uri(&digits) } }),
+        )
+        .response_result
+        .unwrap();
+    let listed: Vec<(Value, Value, Value)> = symbols
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|symbol| {
+            (
+                symbol["name"].clone(),
+                symbol["kind"].clone(),
+                symbol.get("detail").cloned().unwrap_or(Value::Null),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (json!("Joining"), json!(25), json!("precedence group")),
+            (json!("infix <>"), json!(25), Value::Null),
+            (json!("join"), json!(12), Value::Null),
+        ]
+    );
+    assert_eq!(client.shutdown_and_exit(), ExitStatus::Success);
+}
+
+#[test]
 fn backseat_project_answers_the_project_of_a_document() {
     let root = demo();
     let mut client = Client::initialized(&json!({}));

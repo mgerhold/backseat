@@ -439,3 +439,37 @@ fn single_files_import_operators_only_from_core() {
     assert_eq!(built.diagnostics(), "");
     assert!(built.environment("").is_active("+", Fixity::Infix));
 }
+
+#[test]
+fn build_with_core_mounts_core_and_returns_the_sets_of_the_given_modules() {
+    let mut sources = SourceMap::new();
+    let text = "import core::operator <>;\n\nprecedence Joining;\n\ninfix operator <> (Joining, \
+                left) = join;\n";
+    let file = sources.add("main.bs", text).unwrap();
+    let core = backseat_library::add_core(&mut sources).unwrap();
+    let structure = parse_structure(file, text).unwrap();
+    let modules = vec![ModuleSource::new(
+        ModulePath::empty(),
+        file,
+        text,
+        structure.source_file(),
+    )];
+    let sets = backseat_library::build_with_core(modules, Mode::SingleFile, core).unwrap();
+    // One environment, the module's; `core`'s is not returned.
+    assert!(sets.environment(1).is_none());
+    let environment = sets.environment(0).unwrap();
+    assert!(environment.infix("<>").is_some());
+    // The import resolves against the mounted `core`, which declares no `<>`: `E0066` (a path
+    // that names no module or declaration), not `E0065` (an import in a single file).
+    let codes: Vec<&str> = sets
+        .diagnostics()
+        .iter()
+        .filter_map(|diagnostic| {
+            diagnostic
+                .code()
+                .map(backseat_diagnostics::DiagnosticCode::as_str)
+        })
+        .collect();
+    assert!(codes.contains(&"E0066"), "{codes:?}");
+    assert!(!codes.contains(&"E0065"), "{codes:?}");
+}

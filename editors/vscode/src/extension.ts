@@ -1,7 +1,8 @@
 /**
  * The entry point of the Backseat extension: starts the Backseat language server
- * (`backseat lsp`) for Backseat files, restarts it on request or when its path changes, and
- * builds and runs the project of the active Backseat file, or the file alone, in a terminal.
+ * (`backseat lsp`) for Backseat files, restarts it on request or when its path changes, shows the
+ * read-only virtual document of the core library, and builds and runs the project of the active
+ * Backseat file, or the file alone, in a terminal.
  */
 
 import * as vscode from "vscode";
@@ -25,6 +26,7 @@ import {
     ServerNotRunning,
     TERMINAL_NAME,
 } from "./buildAndRun";
+import { CORE_SCHEME, coreDocumentText, DOCUMENT_SELECTOR, LANGUAGE_ID } from "./coreDocument";
 import {
     CONFIGURATION_SECTION,
     resolveServerPath,
@@ -34,9 +36,6 @@ import {
     serverPath,
     startFailureMessage,
 } from "./server";
-
-/** The language ID of Backseat files. */
-const LANGUAGE_ID = "backseat";
 
 /** The running language client, if the server was started successfully. */
 let client: LanguageClient | undefined;
@@ -88,7 +87,7 @@ async function startClient(): Promise<void> {
     const executable: Executable = { command, args: [...args], transport: TransportKind.stdio };
     const serverOptions: ServerOptions = { run: executable, debug: executable };
     const clientOptions: LanguageClientOptions = {
-        documentSelector: [{ language: LANGUAGE_ID }],
+        documentSelector: [...DOCUMENT_SELECTOR],
     };
     const candidate = new LanguageClient(LANGUAGE_ID, "Backseat Language Server", serverOptions, clientOptions);
     try {
@@ -177,6 +176,21 @@ async function requestProject(document: vscode.TextDocument, signal: AbortSignal
 }
 
 /**
+ * Provides the text of the read-only virtual document of `core` (`backseat-core:/core.bs`) from
+ * the language server, after the queued starts and restarts (decision 0033 §13).
+ */
+const coreDocumentProvider: vscode.TextDocumentContentProvider = {
+    async provideTextDocumentContent(uri: vscode.Uri, token: vscode.CancellationToken): Promise<string> {
+        await pending.catch(() => undefined);
+        const running = client;
+        if (running?.isRunning() !== true) {
+            throw new ServerNotRunning();
+        }
+        return coreDocumentText(uri.toString(), (method, params) => running.sendRequest(method, params, token));
+    },
+};
+
+/**
  * Sends the plan's command line to the terminal "Backseat", which is opened in the plan's folder
  * or reused.
  */
@@ -232,6 +246,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     context.subscriptions.push(
         vscode.commands.registerCommand("backseat.restartServer", restartClient),
         vscode.commands.registerCommand("backseat.buildAndRun", buildAndRun),
+        vscode.workspace.registerTextDocumentContentProvider(CORE_SCHEME, coreDocumentProvider),
         vscode.workspace.onDidChangeConfiguration((event) => {
             if (event.affectsConfiguration(SERVER_PATH_SETTING)) {
                 void restartClient();

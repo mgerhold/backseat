@@ -62,18 +62,7 @@ pub(crate) struct FilePlan {
 /// imports, and the `project` declaration of a project file (decision 0025, §1).
 pub(crate) fn plan(input: &Input<'_>, root: &SyntaxNode, diagnostics: &[Diagnostic]) -> FilePlan {
     let mut labels = label_ranges(diagnostics);
-    // A body in which the expression parser stopped silently, at an operator of an error group
-    // (decision 0032, §7), is erroneous without a diagnostic: its error node counts as a label.
-    labels.extend(
-        root.descendants()
-            .filter(|node| {
-                node.kind() == SyntaxKind::ErrorNode
-                    && node
-                        .ancestors()
-                        .any(|ancestor| ancestor.kind() == SyntaxKind::TokenGroup)
-            })
-            .map(|node| node.text_range()),
-    );
+    labels.extend(silent_stops(root));
     let project_file = root.kind() == SyntaxKind::ProjectFile;
     let nodes: Vec<SyntaxNode> = root
         .children()
@@ -101,15 +90,25 @@ pub(crate) fn plan(input: &Input<'_>, root: &SyntaxNode, diagnostics: &[Diagnost
         .iter()
         .filter(|item| matches!(item, Item::Declaration(declaration) if declaration.is_import()))
         .count();
-    // Operator imports are kept as written, also in their place, until their layout is
-    // decided (task 10, #499).
-    let operator_imports = items.iter().any(
-        |item| matches!(item, Item::Declaration(declaration) if crate::grammar::is_operator_import(declaration)),
-    );
     FilePlan {
         items,
-        sort_imports: valid_imports == imports && !operator_imports,
+        sort_imports: valid_imports == imports,
     }
+}
+
+/// The ranges of the bodies below `root` in which the expression parser stopped silently, at an
+/// operator of an error group (decision 0032, §7) or at a known but unresolved operator (decision
+/// 0033, §11): such a body is erroneous without a diagnostic, so its error node counts as a
+/// label.
+pub(crate) fn silent_stops(root: &SyntaxNode) -> impl Iterator<Item = TextRange> {
+    root.descendants()
+        .filter(|node| {
+            node.kind() == SyntaxKind::ErrorNode
+                && node
+                    .ancestors()
+                    .any(|ancestor| ancestor.kind() == SyntaxKind::TokenGroup)
+        })
+        .map(|node| node.text_range())
 }
 
 /// Plans the members of the class body `body` of `input` (a [`SyntaxKind::ClassBody`], with or

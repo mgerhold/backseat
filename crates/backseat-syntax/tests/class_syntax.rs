@@ -11,7 +11,9 @@ use std::fmt::Write as _;
 use backseat_base::{FileId, SourceMap, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_syntax::cst::{self, ArgumentList, AstNode as _, Expr, Member, TokenSequence, Type};
-use backseat_syntax::{Fragment, Parse, SyntaxKind, lex, parse, parse_members, parse_with_splices};
+use backseat_syntax::{
+    Fragment, OperatorEnvironment, Parse, SyntaxKind, lex, parse, parse_members, parse_with_splices,
+};
 
 /// The reference program of Milestone 3b, `examples/reflect.bs` (decision
 /// 0021 §15).
@@ -877,7 +879,7 @@ fn missing_parts_in_an_anonymous_class_are_labeled_after_the_member() {
 fn render_spliced(text: &str, fragment: Fragment) -> String {
     let mut sources = SourceMap::new();
     let file = sources.add("test.bs", text).unwrap();
-    let parse = parse_with_splices(file, text, fragment).unwrap();
+    let parse = parse_with_splices(file, text, fragment, &OperatorEnvironment::new()).unwrap();
     assert_eq!(parse.syntax().to_string(), text, "not lossless");
     render_parse(&sources, &parse)
 }
@@ -886,7 +888,7 @@ fn render_spliced(text: &str, fragment: Fragment) -> String {
 /// parse mode with splices.
 fn spliced_messages(text: &str, fragment: Fragment) -> Vec<String> {
     let file = SourceMap::new().add("test.bs", text).unwrap();
-    let parse = parse_with_splices(file, text, fragment).unwrap();
+    let parse = parse_with_splices(file, text, fragment, &OperatorEnvironment::new()).unwrap();
     assert_eq!(parse.syntax().to_string(), text, "not lossless");
     parse
         .diagnostics()
@@ -961,7 +963,8 @@ fn splices_elsewhere_are_errors_in_the_parse_mode_with_splices() {
     // diagnostic about a `$(` is ``unexpected `$(` ``.
     let text = "x: I32 $(y): I32;";
     let file = SourceMap::new().add("test.bs", text).unwrap();
-    let parse = parse_with_splices(file, text, Fragment::Members).unwrap();
+    let parse =
+        parse_with_splices(file, text, Fragment::Members, &OperatorEnvironment::new()).unwrap();
     let [diagnostic] = parse.diagnostics().as_slice() else {
         panic!("expected one diagnostic: {:?}", parse.diagnostics());
     };

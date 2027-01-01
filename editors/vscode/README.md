@@ -1,6 +1,6 @@
 # Backseat for Visual Studio Code
 
-Language support for [Backseat](https://github.com/mgerhold/backseat) source files (`*.bs`). The extension starts the Backseat language server (`backseat lsp`), which shows syntax diagnostics and lists functions, extern declarations and classes in the outline.
+Language support for [Backseat](https://github.com/mgerhold/backseat) source files (`*.bs`). The extension starts the Backseat language server (`backseat lsp`), which shows syntax diagnostics and lists functions, extern declarations, classes, operators and precedence groups in the outline.
 
 The extension is a preview. Its design is recorded in [decision 0018](https://github.com/mgerhold/backseat/blob/main/docs/decisions/0018-editor-integration.md), its changes in the [changelog](CHANGELOG.md).
 
@@ -15,8 +15,9 @@ If the extension cannot find the executable, it shows an error message that name
 ## Features
 
 - The language "Backseat" (ID `backseat`) for files ending in `.bs`, with line comments `//`, block comments `/* */`, the brackets `{}` and `()`, and auto-closing and surrounding pairs for them and for the token-sequence delimiters `` `{ `` and `` }` ``.
-- Syntax diagnostics and document symbols (the outline) from the language server. A class is shown with its fields and static functions nested below it; compile-time blocks, initializations (`init { … }`) and their registrations, anonymous classes, members injected by compile-time code, imports and the `project` declaration are not listed. Exported declarations are listed like the others. A file named `project.bs` is checked and formatted as a project file, unless it lies below the `src/` directory of a project, where it is the module `project`.
-- Formatting (**Format Document**) with the rules of `backseat fmt`, which sorts the imports of a file by their paths.
+- Syntax diagnostics and document symbols (the outline) from the language server. A class is shown with its fields and static functions nested below it; an operator declaration is shown as `infix <>` or `prefix -`, a precedence group by its name with the detail "precedence group"; compile-time blocks, initializations (`init { … }`) and their registrations, anonymous classes, members injected by compile-time code, the prelude directive, imports, attributes and the `project` declaration are not listed. Exported declarations are listed like the others. A file named `project.bs` is checked and formatted as a project file, unless it lies below the `src/` directory of a project, where it is the module `project`.
+- Formatting (**Format Document**) with the rules of `backseat fmt`, which sorts the imports of a file by their paths, after the prelude directive. The language server parses and formats each module with the operators of its project: its own, those it imports from other modules (read from open editors first, then from disk, also when they are not saved yet) and `core`'s prelude. A file in no project has its own operators and `core`'s.
+- The core library `core`, which is built into the compiler, opens as the read-only document `backseat-core:/core.bs`, for example by go-to-definition on `I32`; the extension asks the language server for its text (the request `backseat/coreDocument`), and the outline lists its declarations.
 - Syntax highlighting with a TextMate grammar (`syntaxes/backseat.tmLanguage.json`):
   - the keywords `function`, `class`, `comptime`, `init`, `let`, `unsafe`, `extern`, `import` and `export`, the reserved access keywords `public`, `private` and `protected`, the unit value `unit`, the return arrow `~>` and the path operator `::`; the module segments of a qualified name such as `shapes::Point` are not colored;
   - `project` in the declaration `project shapes_demo;` of `project.bs`: the grammar cannot see the file name, so it recognizes this shape at the start of a line in every file (elsewhere the language server reports the declaration as an error); `project` as an ordinary name, such as `function project()`, is not colored;
@@ -26,7 +27,12 @@ If the extension cannot find the executable, it shows an error message that name
   - `Self`, the enclosing class;
   - function names in declarations, such as `answer` in `function answer()`, also in extern declarations and classes, and class names in declarations, such as `Point` in `class Point`;
   - token sequences: the delimiters `` `{ `` and `` }` ``, and their contents as Backseat code, so nested token sequences are highlighted too;
-  - splices `$(…)` inside token sequences, as embedded Backseat code with the delimiters `$(` and `)`; the `)` of a call inside the splice does not end it, an unclosed splice ends at the `` }` `` of its token sequence, and `$(` outside a token sequence or `$ (` with a space is not a splice.
+  - splices `$(…)` inside token sequences, as embedded Backseat code with the delimiters `$(` and `)`; the `)` of a call inside the splice does not end it, an unclosed splice ends at the `` }` `` of its token sequence, and `$(` outside a token sequence or `$ (` with a space is not a splice;
+  - bound names such as `#add_i32` and `#core::I32` inside token sequences, each one token; `#` outside a token sequence is not colored;
+  - operators: every run of the characters `+ - * / % < > = & | ^ ~ :`, such as `<>`, `|>`, `==` or the `:` of a field, as the lexer reads it: a run ends where `//`, `/*`, `~>` or `::` begin, so `~~>` is `~` followed by the arrow `~>`;
+  - operator declarations such as `export infix operator <> (Joining, left) = join;` and precedence declarations such as `precedence Joining above Additive below Multiplicative;` at the start of a line: the words `infix`, `prefix`, `postfix`, `operator`, `precedence`, `left`, `right`, `above` and `below` are keywords only there, and the group names are colored as type names; elsewhere, such as in `function infix()` or a field `precedence: I32;`, they are ordinary names;
+  - `true` and `false`; `prelude` in the directive `prelude = false;` at the start of a line, and `operator` in an operator import such as `import digits::operator <>;`;
+  - attributes such as `[[derive::add_fields]]` on a line of their own: the brackets, also with whitespace or comments between them, and the path.
 
   The grammar does not resolve names: a function that the program itself declares with a built-in name, such as `inject`, is still colored as a built-in. A declaration whose keyword and name are on different lines does not get the name's color.
 - The command **Backseat: Restart Language Server** (`backseat.restartServer`), for example after rebuilding the compiler.

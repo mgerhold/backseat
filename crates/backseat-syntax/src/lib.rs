@@ -1154,7 +1154,9 @@
 //! class members ([`Fragment`]) with each splice `$(…)` accepted as one
 //! unit where an expression, a type or a name may stand (decision 0021,
 //! §15; owner, #339). The formatter parses the contents of a token-sequence
-//! literal with it to decide whether they are formatted. Outside this mode,
+//! literal with it to decide whether they are formatted, with the operator
+//! environment of the module in which the literal is written (decision
+//! 0032, §17, "Literal contents"). Outside this mode,
 //! `$(` outside a literal stays ``unexpected `$(` `` (`E0021`).
 //!
 //! - **Names:** the name of a field, a function (also a static function and
@@ -1181,17 +1183,18 @@
 //!
 //! ```
 //! use backseat_base::SourceMap;
-//! use backseat_syntax::{Fragment, parse_with_splices};
+//! use backseat_syntax::{Fragment, OperatorEnvironment, parse_with_splices};
 //!
 //! let mut sources = SourceMap::new();
 //! let text = "$(field_name(T, 0)): I32; function $(field_name(T, 0))() ~> I32 { 0 }";
 //! let file = sources.add("mirror.bs", text)?;
 //!
-//! let parse = parse_with_splices(file, text, Fragment::Members)?;
+//! let operators = OperatorEnvironment::new();
+//! let parse = parse_with_splices(file, text, Fragment::Members, &operators)?;
 //! assert!(parse.diagnostics().is_empty());
 //! assert_eq!(parse.members().ok_or("no members")?.members().count(), 2);
 //! // As declarations, the field is a stray token.
-//! let parse = parse_with_splices(file, text, Fragment::Declarations)?;
+//! let parse = parse_with_splices(file, text, Fragment::Declarations, &operators)?;
 //! assert!(!parse.diagnostics().is_empty());
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```

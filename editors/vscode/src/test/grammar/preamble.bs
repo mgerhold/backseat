@@ -1,0 +1,38 @@
+// SYNTAX TEST "source.backseat" "the prelude directive and operator imports"
+
+prelude = false;
+// <------- keyword.other.backseat
+//      ^ keyword.operator.backseat
+//        ^^^^^ constant.language.boolean.backseat
+
+import digits::operator <>;
+// <------ keyword.control.import.backseat
+//           ^^ keyword.operator.path.backseat
+//             ^^^^^^^^ keyword.other.backseat
+//                      ^^ keyword.operator.backseat
+import core::operator -;
+//           ^^^^^^^^ keyword.other.backseat
+//                    ^ keyword.operator.backseat
+import m::operator *;
+//        ^^^^^^^^ keyword.other.backseat
+//                 ^ keyword.operator.backseat
+
+// `operator` names a declaration or a module when no run follows it.
+import a::operator;
+//        ^^^^^^^^ - keyword
+import a::operator::b;
+//        ^^^^^^^^ - keyword
+//                ^^ keyword.operator.path.backseat
+
+// `prelude` is a keyword only in the directive's shape at the start of a line.
+function prelude() ~> I32 {
+//       ^^^^^^^ entity.name.function.backseat
+    prelude == 1;
+//  ^^^^^^^ - keyword
+//          ^^ keyword.operator.backseat
+    f(prelude, operator)
+//    ^^^^^^^ - keyword
+//             ^^^^^^^^ - keyword
+}
+prelude == x;
+// <------- - keyword

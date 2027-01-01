@@ -4,7 +4,9 @@
 //! The contents of a literal are unparsed tokens (decision 0016, §1). The formatter parses them
 //! on their own with the shared parser, in the parse mode in which each splice `$(…)` of the
 //! literal is a unit where an expression, a type or a name may stand
-//! ([`backseat_syntax::parse_with_splices`]). If they parse as a source file without
+//! ([`backseat_syntax::parse_with_splices`]), with the operator set of the module in which the
+//! literal is written (decision 0032, §17, "Literal contents"), the environment of the
+//! enclosing text. If they parse as a source file without
 //! diagnostics, they are declarations, and they are formatted by the rules of a file, one level
 //! deeper than the line that opens the literal, with the `` }` `` on its own line at that
 //! line's level; contents without any element give `` `{ }` ``. Imports among them are formatted
@@ -18,7 +20,7 @@
 use backseat_syntax::{Fragment, SyntaxNode};
 
 use crate::class;
-use crate::input::{Element, Input, NO_OPERATORS};
+use crate::input::{Element, Input};
 use crate::plan;
 use crate::writer::Writer;
 
@@ -63,8 +65,16 @@ impl<'a> Literal<'a> {
     /// contents that parse both ways are declarations.
     pub(crate) fn new(input: &Input<'a>, element: &Element<'a>, depth: usize) -> Self {
         let parse = |text: &str, fragment: Fragment| {
-            let parse = backseat_syntax::parse_with_splices(input.file(), text, fragment).ok()?;
-            parse.diagnostics().is_empty().then(|| parse.syntax())
+            let parse = backseat_syntax::parse_with_splices(
+                input.file(),
+                text,
+                fragment,
+                input.environment(),
+            )
+            .ok()?;
+            let root = parse.syntax();
+            (parse.diagnostics().is_empty() && plan::silent_stops(&root).next().is_none())
+                .then_some(root)
         };
         let parsed = element
             .text
@@ -125,7 +135,7 @@ impl<'a> Literal<'a> {
                     text,
                     root,
                     *first_column,
-                    &NO_OPERATORS,
+                    writer.input().environment(),
                 );
                 let mut nested = Writer::nested(&input, writer);
                 if *members {

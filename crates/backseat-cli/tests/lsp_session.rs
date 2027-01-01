@@ -775,9 +775,37 @@ fn the_core_document_is_served_by_request_and_never_analyzed() {
             .is_some()
     );
 
+    // Its document symbols are `core`'s declarations (decision 0033 §15), also before it is
+    // opened; formatting the read-only document changes nothing.
+    let symbols = session.result(
+        "textDocument/documentSymbol",
+        json!({ "textDocument": { "uri": core } }),
+    );
+    let i32 = symbols
+        .as_array()
+        .and_then(|symbols| symbols.iter().find(|symbol| symbol["name"] == "I32"))
+        .cloned();
+    assert_eq!(
+        i32.as_ref().map(|symbol| symbol["kind"].clone()),
+        Some(json!(5)),
+        "{symbols}"
+    );
+    assert_eq!(
+        session.result(
+            "textDocument/formatting",
+            json!({ "textDocument": { "uri": core }, "options": { "tabSize": 4, "insertSpaces": true } }),
+        ),
+        json!([])
+    );
+
     // Opening, changing and closing the virtual document publishes nothing.
     session.open_uri(core, text.as_str().unwrap(), 1);
     assert!(session.quiet(), "no diagnostics for the virtual document");
+    let opened = session.result(
+        "textDocument/documentSymbol",
+        json!({ "textDocument": { "uri": core } }),
+    );
+    assert_eq!(opened, symbols);
     session.notify(
         "textDocument/didChange",
         json!({

@@ -22,19 +22,25 @@
 //! and the document symbols list functions, extern declarations and classes
 //! with their fields and static functions as children, not compile-time
 //! blocks and not imports. Formatting was added in Milestone 3a.2 (decision
-//! 0018, §4):
+//! 0018, §4). Since Milestone 4, the services parse each document with its
+//! operator set (see [Operator sets](#operator-sets)), and the symbols list
+//! operator declarations and precedence groups (decision 0032, §18):
 //!
 //! - the **document store** ([`DocumentStore`]): open a document with an
 //!   identifier, a text and a version, replace its full text with a newer
 //!   version, and close it;
 //! - **syntax diagnostics** ([`Document::diagnostics`]): the lexical,
-//!   structural and expression diagnostics of [`backseat_syntax::parse`], as
-//!   structured [`Diagnostic`](backseat_diagnostics::Diagnostic)s;
+//!   structural and expression diagnostics of
+//!   [`backseat_syntax::parse_with_environment`] with the document's
+//!   [operator set](Document::operators), as structured
+//!   [`Diagnostic`](backseat_diagnostics::Diagnostic)s;
 //! - **document symbols** ([`Document::symbols`]): the functions, extern
-//!   declarations and classes of the document with their names, full ranges
-//!   and name ranges, and the members of each class as its children;
+//!   declarations, classes, operator declarations and precedence groups of
+//!   the document with their names, full ranges and name ranges, and the
+//!   members of each class as its children;
 //! - **formatting** ([`Document::format`]): the whole text as `backseat fmt`
-//!   formats it, or [`Formatting::Unchanged`] if it is already formatted.
+//!   formats it with the document's operator set, or
+//!   [`Formatting::Unchanged`] if it is already formatted.
 //!
 //! # Documents
 //!
@@ -67,6 +73,38 @@
 //!   non-increasing version, and a text longer than `u32::MAX` bytes, the
 //!   maximum size of a source file. A failed operation leaves the store
 //!   unchanged.
+//!
+//! # Operator sets
+//!
+//! The syntax services parse the bodies of a source file with an operator
+//! set (decision 0033-core-library-and-prelude, §11, "The language server",
+//! amending decision 0028, §3), built from stage-1 parses without executing
+//! code ([`Document::operators`]):
+//!
+//! - **Single files**: a document that the [`DocumentStore`] opens on its
+//!   own, a document outside every project, one without a path and one
+//!   inside a project directory but outside `src/` has its own set: the
+//!   prelude, its own operators and its imports from `core`
+//!   ([`backseat_fmt::single_file_operator_set`]). An operator import from
+//!   another module makes its symbol known but unresolved, so a body that
+//!   uses it stops silently and is formatted as written.
+//! - **Projects**: the [`Workspace`] keeps, on the main loop, the stage-1
+//!   parse (`backseat_syntax::parse_structure`) of every module of each
+//!   analyzed project directory and the operator sets that the builder of
+//!   `backseat-library` makes from them. The modules are read from the open
+//!   documents first, then from disk (decision 0028, §2), so an unsaved
+//!   module counts. A change of an open document replaces its module's parse;
+//!   opening or closing a document of the project and a watched change below
+//!   its directory find and read the modules again (decision 0028, §5).
+//!   After each refresh, every open document of the project whose set
+//!   changed is parsed again with it. A document that is no module of the
+//!   project (a `project.bs`, a file with an invalid module name) keeps its
+//!   own set.
+//!
+//! The builder's diagnostics are not syntax diagnostics: the worker's
+//! analysis loads the project as the CLI does and publishes them with the
+//! semantic diagnostics. A change of another module's operators is shown in
+//! a document's diagnostics when the next analysis publishes them.
 //!
 //! # Source maps
 //!
@@ -211,9 +249,9 @@
 //!
 //! # Document symbols
 //!
-//! Every function, extern declaration and class of the CST with a name
-//! becomes a [`DocumentSymbol`], in source order, so the declarations are
-//! interleaved as in the file. Functions and extern declarations have the
+//! Every function, extern declaration, class, operator declaration and
+//! precedence group of the CST with a name becomes a [`DocumentSymbol`], in
+//! source order, so the declarations are interleaved as in the file. Functions and extern declarations have the
 //! kind [`SymbolKind::Function`] (decision 0017, §10) and no children:
 //! parameters are not symbols. Symbols are **nested** (decision 0020, §14):
 //!
@@ -241,6 +279,17 @@
 //!   its full span starts at `export`.
 //! - **Attributes** (decision 0036, §17): attributes `[[…]]` are not
 //!   symbols, and a declaration's or member's full span leaves them out.
+//! - **Operators and groups** (decision 0032, §18): an operator declaration
+//!   has the kind [`SymbolKind::Operator`] and the name of its fixity and
+//!   symbol, `infix <>` or `prefix -`, whose name span is the symbol; a
+//!   precedence group has the kind [`SymbolKind::Operator`], its name and the
+//!   [detail](DocumentSymbol::detail) "precedence group", since LSP has no
+//!   kind for groups. A `postfix` declaration (not supported yet, `E0023`)
+//!   and one with an invalid symbol (`E0076`) declare nothing and are not
+//!   symbols. The prelude directive and operator imports are not symbols
+//!   (decision 0033, §15).
+//! - **`core`** (decision 0033, §15): [`core_document`] is the read-only
+//!   virtual document of `core`, whose symbols are `core`'s declarations.
 //!
 //! The spans of a symbol refer to the document's file:
 //!
@@ -279,10 +328,11 @@
 //! # Formatting
 //!
 //! [`Document::format`] formats the current text of a document with
-//! [`backseat_fmt::format`] (a project file with
-//! [`backseat_fmt::format_project_file`]), so the result is exactly the
-//! output of `backseat fmt` for the same text (decision 0008, amended by
-//! decision 0025, §18: imports are sorted). There is one style and
+//! [`backseat_fmt::format`] and the document's operator set (a project file
+//! with [`backseat_fmt::format_project_file`]), so the result is exactly
+//! the output of `backseat fmt` for the same text in its project, or on its
+//! own outside one (decision 0008, amended by decision 0025, §18: imports
+//! are sorted; decision 0033, §15: the preamble). There is one style and
 //! nothing to configure. A document with syntax errors is formatted as well:
 //! the parts with errors are kept verbatim (decision 0008, §7). The result
 //! is either the whole new text ([`Formatting::Changed`]) or
@@ -333,6 +383,7 @@ mod project;
 mod publish;
 mod quick_fix;
 mod symbols;
+mod syntax;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod testing;
 mod worker;
@@ -342,7 +393,7 @@ pub use document::{
     Document, DocumentError, DocumentId, DocumentKind, DocumentStore, DocumentVersion,
 };
 pub use format::Formatting;
-pub use library::{CORE_DOCUMENT_URI, core_document_text, is_core_document};
+pub use library::{CORE_DOCUMENT_URI, core_document, core_document_text, is_core_document};
 pub use navigate::{Hover, Location};
 pub use project::{Membership, ProjectId, ProjectInfo};
 pub use publish::{FileDiagnostic, FileName, Publication, Related};

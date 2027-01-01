@@ -11,6 +11,13 @@
 //! Files that the walk leaves out are not formatted; `E0062` and `E0064` are reported and fail
 //! the command.
 //!
+//! The bodies of each module are parsed with its operator set, which `backseat-fmt` builds from
+//! the texts of the project's modules without executing code (decision 0033, §11, "The
+//! formatter"): `backseat fmt` on a project reads every module first and formats each with the
+//! set of the project. A `.bs` file named directly is a single file (decision 0025, Q4), also a
+//! module of a project: its set holds the prelude, its own operators and its imports from
+//! `core`, so a body that uses an operator imported from another module is kept as written.
+//!
 //! Each file is processed on its own, in the order given; a problem with one file does not stop
 //! the others. Everything is reported to a writer (stderr in the executable) in the format of
 //! the other commands:
@@ -33,7 +40,7 @@ use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use backseat_base::SourceMap;
+use backseat_base::{ModulePath, SourceMap};
 use backseat_diagnostics::{ColorMode, Diagnostic, DiagnosticCode, Renderer, Severity};
 use backseat_driver::DriverError;
 use backseat_fmt::OperatorEnvironment;
@@ -44,13 +51,18 @@ use crate::codes;
 use crate::commands::{Outcome, report_error};
 
 /// How a file is formatted.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 enum FileKind {
-    /// A module or a single source file.
+    /// A single source file, also a module named directly.
     Source,
+    /// A module of a project, with its path, formatted with the project's operator sets.
+    Module(ModulePath),
     /// The project file `project.bs`.
     ProjectFile,
 }
+
+/// A file to format: its path, its kind and its text, or the error of reading it.
+type FileText = (PathBuf, FileKind, Result<String, DriverError>);
 
 /// Runs `backseat fmt`: formats (or with `--check`, checks) every file of every argument and
 /// reports to `out`.
@@ -75,12 +87,21 @@ pub(crate) fn fmt(args: &FmtArgs, color: ColorMode, out: &mut impl Write) -> Out
                 continue;
             }
         };
-        for (path, kind) in files {
+        let files: Vec<FileText> = files
+            .into_iter()
+            .map(|(path, kind)| {
+                let text = read_source(&path);
+                (path, kind, text)
+            })
+            .collect();
+        let environments = operator_sets(&files);
+        for ((path, kind, text), environment) in files.into_iter().zip(environments) {
             let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
             if !formatted.insert(key) {
                 continue;
             }
-            if format_file(&path, kind, args.check, color, out) == Outcome::Failure {
+            let file = (path.as_path(), &kind, text);
+            if format_file(file, &environment, args.check, color, out) == Outcome::Failure {
                 outcome = Outcome::Failure;
             }
         }
@@ -111,27 +132,71 @@ fn files_of(
         let _ = renderer.render(diagnostic, out);
     }
     let files = std::iter::once((discovery.project_file(), FileKind::ProjectFile))
-        .chain(
-            discovery
-                .modules()
-                .iter()
-                .map(|module| (module.file().to_owned(), FileKind::Source)),
-        )
+        .chain(discovery.modules().iter().map(|module| {
+            (
+                module.file().to_owned(),
+                FileKind::Module(module.path().clone()),
+            )
+        }))
         .collect();
     Ok((files, !discovery.diagnostics().is_empty()))
 }
 
-/// Formats (or with `check`, checks) the file at `path` of the kind `kind` and reports its
-/// problems to `out`.
+/// The operator set of each of `files`, in their order (decision 0033, §11): the modules of a
+/// project get the sets that the builder makes from all of them that could be read, a single
+/// source file its own set, and a project file, or a file that cannot be read or is too large,
+/// the empty set.
+fn operator_sets(files: &[FileText]) -> Vec<OperatorEnvironment> {
+    let mut sources = SourceMap::new();
+    let mut modules = Vec::new();
+    let mut indices = Vec::new();
+    let mut environments = vec![OperatorEnvironment::new(); files.len()];
+    for (index, (path, kind, text)) in files.iter().enumerate() {
+        let Ok(text) = text else {
+            continue;
+        };
+        let Ok(file) = sources.add(path.display().to_string(), text.as_str()) else {
+            continue;
+        };
+        match kind {
+            FileKind::Module(module) => {
+                modules.push((module.clone(), file, text.as_str()));
+                indices.push(index);
+            }
+            FileKind::Source => {
+                if let (Some(slot), Ok(environment)) = (
+                    environments.get_mut(index),
+                    backseat_fmt::single_file_operator_set(file, text),
+                ) {
+                    *slot = environment;
+                }
+            }
+            FileKind::ProjectFile => {}
+        }
+    }
+    // A text too large to parse is reported when its file is formatted.
+    if let Ok(sets) = backseat_fmt::project_operator_sets(&modules) {
+        for (index, environment) in indices.into_iter().zip(sets) {
+            if let Some(slot) = environments.get_mut(index) {
+                *slot = environment;
+            }
+        }
+    }
+    environments
+}
+
+/// Formats (or with `check`, checks) `file`, a path, its kind and its text or the error of reading
+/// it, with the operator set `environment`, and reports its problems to `out`.
 fn format_file(
-    path: &Path,
-    kind: FileKind,
+    file: (&Path, &FileKind, Result<String, DriverError>),
+    environment: &OperatorEnvironment,
     check: bool,
     color: ColorMode,
     out: &mut impl Write,
 ) -> Outcome {
+    let (path, kind, text) = file;
     let name = path.display().to_string();
-    let text = match read_source(path) {
+    let text = match text {
         Ok(text) => text,
         Err(error) => return report(&error.to_string(), error.code(), color, out),
     };
@@ -144,7 +209,7 @@ fn format_file(
         }
     };
     let formatted = match kind {
-        FileKind::Source => backseat_fmt::format(file, &text, &OperatorEnvironment::new()),
+        FileKind::Source | FileKind::Module(_) => backseat_fmt::format(file, &text, environment),
         FileKind::ProjectFile => backseat_fmt::format_project_file(file, &text),
     };
     let formatted = match formatted {

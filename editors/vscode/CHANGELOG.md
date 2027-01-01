@@ -2,6 +2,12 @@
 
 All notable changes to the Backseat extension for Visual Studio Code. The extension has its own version, independent of the version of the Backseat compiler. Releases are tagged `vscode-v<version>` in the [repository](https://github.com/mgerhold/backseat).
 
+## Unreleased
+
+- **The core library** opens as a read-only document: locations inside `core`, such as go-to-definition on `I32` or the related information of a diagnostic, carry the URI `backseat-core:/core.bs`, whose text the extension asks the language server for (the request `backseat/coreDocument`). The language client's document selector includes the scheme `backseat-core`, so the outline lists `core`'s declarations.
+- The outline lists operator declarations as `infix <>` or `prefix -` and precedence groups by their names with the detail "precedence group"; the prelude directive, imports and attributes are not listed. **Format Document** and the syntax diagnostics parse each module with the operators of its project, including operators imported from other modules, also unsaved ones.
+- Syntax highlighting of the operator syntax of Milestone 4: operator runs such as `<>`, `|>` and `==` as operators, ending where `//`, `/*`, `~>` or `::` begin (`~~>` is `~` followed by the arrow `~>`); the words of operator and precedence declarations (`infix`, `prefix`, `postfix`, `operator`, `precedence`, `left`, `right`, `above`, `below`) only inside those declarations, and the group names there as type names; `true` and `false`; `prelude` in the directive `prelude = false;` and `operator` in an operator import `import digits::operator <>;`; the bound name `#add_i32` inside a token sequence; and attributes `[[derive::add_fields]]`.
+
 ## 0.2.0 — preview
 
 - **Backseat: Build and Run** builds and runs with `backseat run` and works for projects. It asks the language server for the project of the file (the request `backseat/project`); for a module of a project it saves every modified Backseat file below the project directory and runs `backseat run <project directory>` in the project directory, and for a file in no project it saves the file and runs `backseat run <file name>` in the file's folder. It no longer sends `backseat build <file> && ./<name>`. It needs a `backseat` with `backseat run` (Milestone 3c.3); an older one gets an error with an **Open Settings** action. If the language server is not running or does not answer within 5 seconds, it shows an error with a **Restart Language Server** action and runs nothing.
