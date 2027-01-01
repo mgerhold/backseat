@@ -3,7 +3,7 @@ precedence Joining;
 infix operator <> (Joining, left) = join;
 
 function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
-    `{ $(lhs) <> $(rhs) }`
+    `{ 1 <> 2 }`
 }
 
 function main() ~> I32 {

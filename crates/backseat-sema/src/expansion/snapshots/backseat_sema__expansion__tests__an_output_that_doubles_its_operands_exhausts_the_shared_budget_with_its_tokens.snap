@@ -2,7 +2,7 @@
 source: crates/backseat-sema/src/expansion/tests.rs
 expression: rendered
 ---
-[E0042] Error: compile-time evaluation exceeded its budget of 1000 steps
+[E0042] Error: compile-time evaluation exceeded its budget of 100000 steps
     ╭─[ test.bs:6:27 ]
     │
   3 │ infix operator <> (Joining, left) = twice;
@@ -25,7 +25,7 @@ expression: rendered
     │       ─┬  
     │        ╰── expanded from this use of `<>`
     │ 
-    │ Help: each token of a transformer's output counts as a step; an output that grows with each level of expansion exhausts the budget
+    │ Help: each token of a transformer's output costs 100 steps; an output that grows with each level of expansion exhausts the budget
     │ 
-    │ Note: all expansions of this use share one budget of 1000 steps
+    │ Note: all expansions of this use share one budget of 100000 steps
 ────╯

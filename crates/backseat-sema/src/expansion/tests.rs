@@ -228,7 +228,7 @@ function main() ~> I32 {
 ";
     let mut analyzed = Analyzed::new(text, "");
     analyzed.db.set_execution_policy(ExecutionPolicy {
-        max_steps: 1000,
+        max_steps: 100_000,
         ..ExecutionPolicy::default()
     });
     let rendered = analyzed.rendered();
@@ -246,7 +246,7 @@ function main() ~> I32 {
         diagnostic
             .notes()
             .iter()
-            .any(|note| note == "all expansions of this use share one budget of 1000 steps"),
+            .any(|note| note == "all expansions of this use share one budget of 100000 steps"),
         "{rendered}"
     );
     insta::assert_snapshot!(rendered);
@@ -576,7 +576,7 @@ fn an_output_that_doubles_its_operands_exhausts_the_shared_budget_with_its_token
     // instead of growing until memory runs out.
     let mut analyzed = Analyzed::new(TWICE, "");
     analyzed.db.set_execution_policy(ExecutionPolicy {
-        max_steps: 1000,
+        max_steps: 100_000,
         ..ExecutionPolicy::default()
     });
     let rendered = analyzed.rendered();
@@ -596,7 +596,7 @@ fn an_output_that_doubles_its_operands_exhausts_the_shared_budget_with_its_token
 #[test]
 fn the_tokens_of_an_output_are_charged_without_whitespace() {
     // Decision 0034, §6 (amended): every token of the output but whitespace and comments costs
-    // one step; an output that costs more than what remains uses the rest up and fails.
+    // 100 steps; an output that costs more than what remains uses the rest up and fails.
     let output = Sequence {
         tokens: ["(", " ", "x", ")"]
             .iter()
@@ -616,15 +616,15 @@ fn the_tokens_of_an_output_are_charged_without_whitespace() {
             .into(),
         end: None,
     };
-    assert_eq!(output_cost(&output), 3);
+    assert_eq!(output_cost(&output), 3 * STEPS_PER_OUTPUT_TOKEN);
     let mut tree = Tree {
-        steps: 3,
+        steps: 300,
         diagnostics: Vec::new(),
     };
     assert!(charge_output(&mut tree, &output));
     assert_eq!(tree.steps, 0);
     let mut tree = Tree {
-        steps: 2,
+        steps: 299,
         diagnostics: Vec::new(),
     };
     assert!(!charge_output(&mut tree, &output));

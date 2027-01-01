@@ -54,7 +54,7 @@
 //! All runs of an outermost use share one step budget of the execution
 //! policy's `max_steps` (`E0042`, the step budget exceeded), to which each
 //! token of a run's output that is not whitespace or a comment is charged
-//! as one step (§6 as amended, [`output_cost`]); each run has
+//! as 100 steps (§6 as amended, [`STEPS_PER_OUTPUT_TOKEN`]); each run has
 //! its own call-depth limit (`E0043`); more than 256 levels of expansion are
 //! `E0025` (an expression nested too deeply) (§6). A run is granted no
 //! capability (`E0045`, a capability not granted, with the note
@@ -1214,18 +1214,31 @@ fn run(
     }
 }
 
+/// The steps that each token of a run's output costs (decision 0034, §6,
+/// amended by the owner on #495).
+///
+/// A token of an output lives on in several copies while its tree expands:
+/// the output sequence, its parse tree, its AST nodes, the operand tokens
+/// of the uses in it and the operand sequences of their runs, about 1.5 KB
+/// in all. At one step per token, the default budget of 10 000 000 steps
+/// would let one outermost use hold some 15 GB; at 100, it produces at most
+/// 100 000 output tokens, about 150 MB.
+pub(crate) const STEPS_PER_OUTPUT_TOKEN: u64 = 100;
+
 /// The number of steps that the output `output` of a run costs (decision
-/// 0034, §6, amended): one per token of the returned sequence that is not
-/// whitespace or a comment, whether written in the transformer's literal or
-/// spliced in (an operand's tokens with the invisible group around them, a
-/// spliced value).
+/// 0034, §6, amended): [`STEPS_PER_OUTPUT_TOKEN`] per token of the returned
+/// sequence that is not whitespace or a comment, whether written in the
+/// transformer's literal or spliced in (an operand's tokens with the
+/// invisible group around them, a spliced value).
 fn output_cost(output: &Sequence) -> u64 {
     let tokens = output
         .tokens
         .iter()
         .filter(|token| !token.kind().is_trivia())
         .count();
-    u64::try_from(tokens).unwrap_or(u64::MAX)
+    u64::try_from(tokens)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(STEPS_PER_OUTPUT_TOKEN)
 }
 
 /// Charges the tokens of the output `output` to the shared budget of
@@ -1249,10 +1262,10 @@ fn output_exhausted_budget(db: &Database) -> Diagnostic {
         db.execution_policy().max_steps
     ))
     .with_code(STEP_BUDGET_EXHAUSTED)
-    .with_help(
-        "each token of a transformer's output counts as a step; an output that grows with each \
-         level of expansion exhausts the budget",
-    )
+    .with_help(format!(
+        "each token of a transformer's output costs {STEPS_PER_OUTPUT_TOKEN} steps; an output \
+         that grows with each level of expansion exhausts the budget"
+    ))
 }
 
 /// The sequence of an operand's tokens wrapped in an invisible group of the

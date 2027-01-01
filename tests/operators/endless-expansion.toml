@@ -1,6 +1,9 @@
 # Endless expansion (decision 0034, §6, Examples): `join`'s output contains its own operator, so
 # each level adds one; the 257th level is `E0025` (an expression nested too deeply) on the
-# outermost use, with the chain note `expansion: <> → <> → <> → … → <> (257 levels)`.
+# outermost use, with the chain note `expansion: <> → <> → <> → … → <> (257 levels)`. The output
+# has a constant size: the Examples' `$(lhs) <> $(rhs)` grows by four tokens per level, and at
+# 100 steps per output token (§6 as amended on #495) it exhausts the shared budget (`E0042`,
+# the step budget exceeded) before the depth limit.
 [compile]
 outcome = "failure"
 
