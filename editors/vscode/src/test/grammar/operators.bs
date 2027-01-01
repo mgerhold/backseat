@@ -1,0 +1,102 @@
+// SYNTAX TEST "source.backseat" "operator runs, operator and precedence declarations, and Boolean values"
+
+export precedence Joining above Additive, core::Multiplicative below Low;
+// <------ keyword.control.export.backseat
+//     ^^^^^^^^^^ keyword.other.backseat
+//                ^^^^^^^ entity.name.type.precedence.backseat
+//                        ^^^^^ keyword.other.backseat
+//                              ^^^^^^^^ entity.name.type.precedence.backseat
+//                                        ^^^^ - entity.name.type
+//                                            ^^ keyword.operator.path.backseat
+//                                              ^^^^^^^^^^^^^^ entity.name.type.precedence.backseat
+//                                                             ^^^^^ keyword.other.backseat
+//                                                                   ^^^ entity.name.type.precedence.backseat
+
+precedence Left above Right;
+// <---------- keyword.other.backseat
+//         ^^^^ entity.name.type.precedence.backseat
+//              ^^^^^ keyword.other.backseat
+//                    ^^^^^ entity.name.type.precedence.backseat
+
+export infix operator <> (Joining, left) = join;
+// <------ keyword.control.export.backseat
+//     ^^^^^ keyword.other.backseat
+//           ^^^^^^^^ keyword.other.backseat
+//                    ^^ keyword.operator.backseat
+//                        ^^^^^^^ entity.name.type.precedence.backseat
+//                                 ^^^^ keyword.other.backseat
+//                                       ^ keyword.operator.backseat
+//                                         ^^^^ - keyword
+
+prefix operator - (core::Negation) = digits::negate;
+// <------ keyword.other.backseat
+//     ^^^^^^^^ keyword.other.backseat
+//              ^ keyword.operator.backseat
+//                 ^^^^ - entity.name.type
+//                       ^^^^^^^^ entity.name.type.precedence.backseat
+
+postfix operator ! (G, right) = f;
+// <------- keyword.other.backseat
+//      ^^^^^^^^ keyword.other.backseat
+//                     ^^^^^ keyword.other.backseat
+
+// The contextual words are ordinary names everywhere else.
+function infix(left: I32, right: I32, precedence: I32) ~> I32 {
+//       ^^^^^ entity.name.function.backseat
+//             ^^^^ - keyword
+//                        ^^^^^ - keyword
+//                                    ^^^^^^^^^^ - keyword
+    prefix(operator, above, below, postfix)
+//  ^^^^^^ - keyword
+//         ^^^^^^^^ - keyword
+//                   ^^^^^ - keyword
+//                          ^^^^^ - keyword
+//                                 ^^^^^^^ - keyword
+}
+
+class Shape {
+    infix operator <> (G) = f;
+//  ^^^^^ - keyword
+//        ^^^^^^^^ - keyword
+    precedence: I32;
+//  ^^^^^^^^^^ - keyword
+}
+
+// Runs are maximal, but end where `//`, `/*`, `~>` or `::` would begin.
+function runs() ~> I32 {
+    a <> b |> -c * d == e;
+//    ^^ keyword.operator.backseat
+//         ^^ keyword.operator.backseat
+//            ^ keyword.operator.backseat
+//               ^ keyword.operator.backseat
+//                   ^^ keyword.operator.backseat
+    x ~~> y;
+//    ^ keyword.operator.backseat
+//     ^^ keyword.operator.arrow.backseat
+    x -> y => z */ w;
+//    ^^ keyword.operator.backseat
+//         ^^ keyword.operator.backseat
+//              ^^ keyword.operator.backseat
+    a::-b :::c;
+//   ^^ keyword.operator.path.backseat
+//     ^ keyword.operator.backseat
+//        ^^ keyword.operator.path.backseat
+//          ^ keyword.operator.backseat
+    x +//comment
+//    ^ keyword.operator.backseat
+//     ^^^^^^^^^ comment.line.double-slash.backseat
+    x +/* c */ y;
+//    ^ keyword.operator.backseat
+//     ^^^^^^^ comment.block.backseat
+    x: I32;
+//   ^ keyword.operator.backseat
+}
+
+// `true` and `false` are keywords everywhere; names that contain them are not.
+function flags() ~> I32 {
+    f(true, false, trueish, falsey)
+//    ^^^^ constant.language.boolean.backseat
+//          ^^^^^ constant.language.boolean.backseat
+//                 ^^^^^^^ - constant
+//                          ^^^^^^ - constant
+}

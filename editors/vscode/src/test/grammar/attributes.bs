@@ -1,0 +1,47 @@
+// SYNTAX TEST "source.backseat" "attributes and bound names"
+
+[[derive::add_fields]]
+// <-- meta.attribute.backseat punctuation.definition.attribute.backseat
+//^^^^^^ meta.attribute.backseat entity.name.function.attribute.backseat
+//      ^^ meta.attribute.backseat keyword.operator.path.backseat
+//        ^^^^^^^^^^ meta.attribute.backseat entity.name.function.attribute.backseat
+//                  ^^ meta.attribute.backseat punctuation.definition.attribute.backseat
+class Point {
+    [[hook]]
+//  ^^ punctuation.definition.attribute.backseat
+//    ^^^^ entity.name.function.attribute.backseat
+//        ^^ punctuation.definition.attribute.backseat
+    x: I32;
+//  ^^^^^^^ - meta.attribute
+}
+
+// Whitespace and comments may stand between the brackets.
+[ /* c */ [a] ]
+// <- punctuation.definition.attribute.backseat
+//^^^^^^^ meta.attribute.backseat comment.block.backseat
+//        ^ punctuation.definition.attribute.backseat
+//         ^ entity.name.function.attribute.backseat
+//          ^ punctuation.definition.attribute.backseat
+//            ^ meta.attribute.backseat punctuation.definition.attribute.backseat
+[ // why
+// <- punctuation.definition.attribute.backseat
+//^^^^^^ meta.attribute.backseat comment.line.double-slash.backseat
+  [b]]
+//^ punctuation.definition.attribute.backseat
+// ^ entity.name.function.attribute.backseat
+//  ^^ punctuation.definition.attribute.backseat
+function f() ~> I32 {
+// <-------- - meta.attribute
+    0
+}
+
+// Inside a literal, `#` and the path after it are one bound-name token; outside, `#` has no
+// scope.
+function code() ~> TokenSequence {
+    `{ #add_i32($(lhs), #core::I32) }`
+//     ^^^^^^^^ entity.other.bound-name.backseat
+//                      ^^^^^^^^^^ entity.other.bound-name.backseat
+}
+#outside;
+// <- - entity.other.bound-name
+//^^^^^^ - entity.other.bound-name
