@@ -6,6 +6,8 @@
 
 Updated 2026-12-22 ([#309](https://github.com/mgerhold/backseat/issues/309)): the Dependabot nixpkgs update [#305](https://github.com/mgerhold/backseat/pull/305) moved the pin from `113c616` to `d33083e` on the same branch. The [Decision](#decision) table lists the new revision and versions: LLVM, Clang and LLD 23.1.5 → 23.1.6 (also the LLVM of the pinned `rustc`), Node.js 26.13.1 → 26.15.1 and npm 11.20.0 → 11.21.3. Rust, rustfmt, Clippy and rust-analyzer are unchanged. The [Context](#context) section still records the facts as of 2026-11-29.
 
+Updated 2027-01-01 ([#520](https://github.com/mgerhold/backseat/issues/520)): the Dependabot nixpkgs update [#516](https://github.com/mgerhold/backseat/pull/516) moved the pin from `d33083e` to `c0e0185` on the same branch. The [Decision](#decision) table lists the new revision. Every version in it is unchanged: Rust 1.99.1, cargo 1.99.0, rustfmt, Clippy, LLVM, Clang and LLD 23.1.6, Node.js 26.15.1, npm 11.21.3 and util-linux 2.42.4.
+
 Amended 2026-12-27 (by [decision 0030](0030-distributable-compiler.md), [#361](https://github.com/mgerhold/backseat/issues/361), *accepted* 2026-12-27): the linking mode below stays dynamic for every development build. The release build of a distributable compiler, a separate flake output built with `pkgsStatic`, links LLVM 23.1.6 statically with Inkwell's `llvm23-1-force-static`, selected by a Cargo feature of `backseat-codegen-llvm` (illustratively `llvm-static`; `llvm-dynamic` is the default), with every library static or disabled ([decision 0030 §2](0030-distributable-compiler.md#2-a-fully-static-compiler)). The update procedure renames that feature too, and the release output builds static LLVM unless the project's binary cache has it ([decision 0030 §7](0030-distributable-compiler.md#7-the-build)).
 
 ## Context
@@ -30,7 +32,7 @@ Relevant upstream facts as of 2026-11-29:
 
 | Item | Choice |
 | --- | --- |
-| nixpkgs | branch `nixos-26.11`, pinned in `flake.lock` to revision `d33083e70a19ddc785e800fe616d5458c4651efb` (`lib.version` 26.11.20261217.d33083e) |
+| nixpkgs | branch `nixos-26.11`, pinned in `flake.lock` to revision `c0e0185d28c3e3e945c9a937dc59cc1f7ea5c684` (`lib.version` 26.11.20261228.c0e0185) |
 | Rust toolchain | nixpkgs `rustc` 1.99.1 and `cargo` 1.99.0 from the pinned revision; no overlay, no `rust-toolchain.toml`, no rustup |
 | rustfmt / Clippy / rust-analyzer | nixpkgs `rustfmt` 1.99.1 (reports `rustfmt 1.10.0`), `clippy` 1.99.1, `rust-analyzer` 2026-11-16 from the same revision. rust-analyzer is built with the same `rustc-wrapper-1.99.1` and its wrapper sets `RUST_SRC_PATH` to the same `rust-lib-src` |
 | LLVM | `llvmPackages_23.llvm` 23.1.6 (the pinned `rustc` also uses LLVM 23.1.6) |
