@@ -1,0 +1,7 @@
+prelude = false;
+
+import core::I32;
+
+function main() ~> I32 {
+    comptime core::same_type(I32, core::I32)
+}

@@ -638,7 +638,11 @@
 //! allowed in a single file. A built-in type prints plain where the
 //! prelude's name is visible and as `core::I32` where it is shadowed or not
 //! visible. `core` itself has no prelude: its own declarations are its
-//! names. A function named `I32`, `Unit` or `TokenSequence` (which returns
+//! names. Neither has a module whose file begins with `prelude = false;`
+//! (§8): it loses all prelude names, `I32` included, they are no names of
+//! the file for the first-segment rule, `core`'s names print with their
+//! paths there, and the import help of `E0005` and `E0006` (an undeclared
+//! name or type name) offers ``import it: `import core::I32;` ``. A function named `I32`, `Unit` or `TokenSequence` (which returns
 //! `Type`, by the [naming convention](#naming-convention)) shadows the
 //! built-in type, and `~> I32` then reports that the name is not a type; a
 //! function named `read_env`, `inject` or `on_class_complete` shadows the

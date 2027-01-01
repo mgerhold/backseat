@@ -1,0 +1,13 @@
+# An operator import from the mounted `core` in a single file is no `E0065` (an import in a single
+# file; decision 0033 §10). Until `core` declares `+` (#496), it is `E0066` (a path that names no
+# module or declaration).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0066"
+message = "no operator `+` in module `core`"
+line = 1
+column = 23

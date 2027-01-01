@@ -49,7 +49,10 @@
 //!   cycle among precedence groups); then the expressions of each module are parsed with the
 //!   operator environment of that module (`backseat_syntax::parse_expression_stage`). The
 //!   builder's diagnostics are joined into the syntax diagnostics of the module they are
-//!   about. A single file goes through the same stages on its own ([`parse_single_file`]).
+//!   about. The embedded `core` library takes part in the builder as the mounted module `core`,
+//!   so its exported operators form the prelude and an operator import from `core` resolves
+//!   against it, also in a single file (no `E0065`, an import in a single file). A single file
+//!   goes through the same stages on its own ([`parse_single_file`]).
 //! - **Loading for the language server** ([`load_with`], [`discover_with`]; decision 0028 §2,
 //!   §4): the caller passes an [`Overlay`], the texts of open documents by absolute path, which
 //!   take the place of the files on disk; an overlay file below `src/` that does not exist on

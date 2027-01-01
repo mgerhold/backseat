@@ -2277,10 +2277,18 @@ impl Database {
     /// What `name` denotes in the prelude of the module `module`: an
     /// exported declaration of `core` with that name (decision
     /// 0033-core-library-and-prelude, §4, §9), with the lowest priority of
-    /// a module's names. `core` itself has no prelude.
+    /// a module's names. `core` itself has no prelude, and neither has a
+    /// module whose file begins with `prelude = false;` (§8): it loses all
+    /// prelude names, `I32` included.
     pub(crate) fn prelude_now(&self, module: ModuleId, name: &str) -> Option<Definition> {
         let ast = self.program_now();
         let core = crate::library::core_module(ast).filter(|&core| core != module)?;
+        if ast
+            .prelude(module)
+            .is_some_and(backseat_ast::PreludeDirective::opts_out)
+        {
+            return None;
+        }
         let decl = self.scope().declaration_decl(core, name)?;
         if !crate::imports::is_exported(ast, decl) {
             return None;

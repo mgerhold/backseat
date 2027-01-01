@@ -1,0 +1,9 @@
+# Under `prelude = false;` the prelude names are no names of the file for the first-segment rule
+# (decision 0033 §9): `inject::x` names the module `inject` without `E0068` (an ambiguous first
+# segment).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 7

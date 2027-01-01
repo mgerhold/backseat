@@ -1,0 +1,13 @@
+# Under `prelude = false;` the file loses all prelude names, `I32` included (decision 0033 §8,
+# §9): `~> I32` is `E0006` (an undeclared type name), with the help
+# ``import it: `import core::I32;` ``.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0006"
+message = "unknown type `I32`"
+line = 3
+column = 20
