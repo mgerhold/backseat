@@ -294,8 +294,8 @@
 //!   is neither a type (`E0007`) nor a value (`E0008`). Operator imports
 //!   (`import digits::operator <>;`) and operator declarations add no names;
 //!   the operator sets check them before the expressions are parsed. An
-//!   operator application that reaches type checking is still `E0023`
-//!   (``operators are not supported yet``) until operators are lowered.
+//!   operator use is expanded by its transformer (see
+//!   [Transformers and expansion](#transformers-and-expansion)).
 //! - **Qualified paths** (§7): in code and type positions, `a::b::Name`
 //!   names a declaration of another module, `shapes::Point::seen` a static
 //!   function of its class; the path is resolved segment by segment, child
@@ -1070,6 +1070,41 @@
 //!   help ``bind it where the literal is written: `#helper` `` whenever a
 //!   marker at the literal's top level could bind it.
 //!
+//! # Transformers and expansion
+//!
+//! An operator use (decision 0034-transformers-and-expansion) is expanded
+//! by the transformer that its declaration references:
+//!
+//! - **The reference** (§1, §2): the declaration's name or path resolves in
+//!   the declaring module to a function with the signature
+//!   `(TokenSequence, TokenSequence) ~> TokenSequence` (infix) or
+//!   `(TokenSequence) ~> TokenSequence` (prefix); anything else is `E0084`
+//!   (not a transformer), a name that is not found `E0005`, a path
+//!   `E0066`–`E0068`. It is checked once per declaration after
+//!   construction; the uses of a failed reference, or of a transformer with
+//!   errors, are error nodes without diagnostics of their own.
+//! - **Expansion** (§3–§5): when the root expression that holds a use is
+//!   checked, each outermost use is expanded with the uses in its output,
+//!   outside-in and level by level. A run receives the tokens of each
+//!   operand in an invisible group; its output is parsed as one expression
+//!   with the operator set of the insertion site (the module of the written
+//!   use) and linked from the use as a detached subtree with
+//!   [`Provenance::Expanded`](backseat_ast::Provenance::Expanded).
+//!   `dump ast` stays unexpanded; the BIR is built from the expansions.
+//! - **Runs** (§5–§7): a run is granted nothing (`E0045`, with the note
+//!   ``transformers are granted nothing``), cannot inject (`E0049`) and
+//!   cannot call extern functions (`E0050`); it counts as one level of
+//!   nesting of evaluations (`E0044`). All runs of an outermost use share
+//!   one step budget (`E0042`, with the note ``all expansions of this use
+//!   share one budget of N steps``); each has its own call-depth limit
+//!   (`E0043`); more than 256 levels are `E0025`. During construction, a run
+//!   is a request into the module of the transformer: a cycle is `E0041`,
+//!   and so is an expansion whose transformer needs it. A canceled run
+//!   memoizes nothing.
+//! - **Caching** (§8): the expansion of an outermost use is a derived
+//!   result with a dependency record, reused while valid.
+//! - **Labels** (§11): see the table in [Diagnostics](#diagnostics).
+//!
 //! # Type values
 //!
 //! A type is a compile-time value of the compile-time-only type `Type`
@@ -1644,6 +1679,20 @@
 //! | `E0007` | A marked path on a function or an intrinsic | as for a written path | the name on the left of `::` | |
 //! | `E0066`, `E0067`, `E0068` | A marked path into another module | as for a written path | as for a written path | as for a written path |
 //! | `E0023` | `#Self` in an anonymous class expression | ``binding `Self` of an anonymous class is not supported yet`` | the marked path: "not supported yet" | |
+//!
+//! Transformers and expansion report (see
+//! [Transformers and expansion](#transformers-and-expansion)):
+//!
+//! | Code | Problem | Message | Primary label | Secondary labels, notes, help |
+//! | --- | --- | --- | --- | --- |
+//! | `E0084` | A transformer reference that names no function with the transformer signature: another signature, an extern function, an intrinsic, an injected function, a class | ``function `main` cannot be the transformer of `<>`: its signature is `() ~> I32`, not `(TokenSequence, TokenSequence) ~> TokenSequence` ``; ``the extern function `putchar` cannot be the transformer of `<>` ``; ``the intrinsic `read_env` …``; ``the function `f` was injected and cannot be …``; ``the transformer of `<>` must be a function, but `Point` is a class`` | the reference: ``expected `(TokenSequence, TokenSequence) ~> TokenSequence` `` | "declared here" on the function's name; for an injected function "injected here" and the note ``it was injected by `comptime@3:1`; a transformer must be written in source`` |
+//! | `E0005`, `E0066`, `E0067`, `E0068` | A transformer reference that does not resolve | as for a written name or path | the reference | as for a written name or path |
+//! | any | A run that fails (a capability, `inject`, an extern call, a limit, a panic) | the failure's message | the use's operator token: ``while expanding this use of `<>` `` | the failure's labels; "operator declared here" |
+//! | `E0042` | The runs of an outermost use exhausted their shared budget | ``compile-time evaluation exceeded its budget of N steps`` | the operator token of the use whose run exhausted it | note ``all expansions of this use share one budget of N steps`` |
+//! | `E0025` | More than 256 levels of expansion | `operator expansions are nested more than 256 levels deep` | the use of the 257th level: "expanding this use exceeds the limit" | note with the chain of operators; help |
+//! | `E0041` | A request of a run that closes a cycle of modules, or an expansion whose transformer needs it | `compile-time evaluation depends on its own result` | the operator token | note with the cycle |
+//! | any | A diagnostic in expanded code (a syntax error of the output, a type error) | the diagnostic's message | the tokens in the transformer's literal | "expanded from this use of `<>`" per level, innermost first; "operator declared here" per declaration; in `core`'s output, the labels move to the use, and a syntax error is `E0034` |
+//! | `E0034` | An operator use whose declaration is missing (a compiler bug) | ``internal compiler error: the operator `<>` of this use has no declaration`` | the operator token: "no declaration of this operator" | |
 //!
 //! Messages quote literals and expressions with their source text, as
 //! written; if a span does not lie within the source text (an AST that was

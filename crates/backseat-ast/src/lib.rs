@@ -370,7 +370,8 @@
 //! [`Provenance::Source`] with the span of the node's source text; the nodes
 //! of an injected declaration have [`Provenance::Injected`] (see
 //! [Injected declarations](#injected-declarations)), whose span is that of
-//! their tokens inside the literal. The name
+//! their tokens inside the literal; the nodes of an operator expansion have
+//! [`Provenance::Expanded`] (see [Expansions](#expansions)). The name
 //! of a function declaration is not a node of its own but an [`Ident`] with
 //! its own provenance, because diagnostics point at it; so are the names of
 //! an extern declaration and of a parameter. The name of a
@@ -488,6 +489,21 @@
 //! caller to attach to the class: after a class-level block, or for a hook
 //! run at the end of its class. Compile-time blocks and the erroneous
 //! members that every class drops are not lowered.
+//!
+//! ## Expansions
+//!
+//! An operator use is lowered as [`Expr::Operator`] with its operands, and
+//! the tokens of each operand are recorded with it ([`Ast::operand_tokens`],
+//! [`OperandToken`]) for the transformer run (decision 0034, §3); an
+//! invisible operand group is lowered like a parenthesized expression.
+//! [`lower_expanded`] lowers the output of a run, as parsed with
+//! [`Fragment::Expression`](backseat_syntax::Fragment::Expression), as one
+//! **detached** expression whose nodes have [`Provenance::Expanded`]: the
+//! use, the operator declaration, the transformer and the span by the rule
+//! of injected tokens (in the transformer's literal, or at the use site for
+//! an operand's tokens). [`Ast::link_expansion`] links the subtree from the
+//! use ([`Ast::expansion`]); the link is no edit. The dump shows the uses,
+//! not their expansions.
 //!
 //! ## Diagnostics
 //!
