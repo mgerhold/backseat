@@ -1060,6 +1060,7 @@ fn injected_declarations_are_lowered_detached_with_injected_provenance() {
             .tokens()
             .iter()
             .map(|token| (token.kind(), token.text())),
+        &OperatorEnvironment::new(),
     )
     .unwrap();
     assert!(injected.diagnostics().is_empty());
@@ -1144,6 +1145,7 @@ fn injected_compile_time_blocks_are_not_lowered() {
             .tokens()
             .iter()
             .map(|token| (token.kind(), token.text())),
+        &OperatorEnvironment::new(),
     )
     .unwrap();
     let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();
@@ -1175,6 +1177,7 @@ fn the_dump_marks_injected_functions_with_their_origin_and_blocks_with_notes() {
             .tokens()
             .iter()
             .map(|token| (token.kind(), token.text())),
+        &OperatorEnvironment::new(),
     )
     .unwrap();
     let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();
@@ -1441,6 +1444,7 @@ fn injected_extern_declarations_are_lowered_with_injected_provenance() {
             .tokens()
             .iter()
             .map(|token| (token.kind(), token.text())),
+        &OperatorEnvironment::new(),
     )
     .unwrap();
     assert!(injected.diagnostics().is_empty());

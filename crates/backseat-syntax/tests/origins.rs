@@ -114,6 +114,7 @@ impl Fixture {
                 .map(|(kind, text, origin)| (*kind, text.as_str(), *origin)),
             Some(self.closer(end)),
             Fragment::Declarations,
+            &backseat_syntax::OperatorEnvironment::new(),
         )
         .unwrap()
     }
@@ -321,6 +322,7 @@ fn tokens_without_spans_have_none() {
         tokens.iter().map(|(k, t, o)| (*k, t.as_str(), *o)),
         None,
         Fragment::Declarations,
+        &backseat_syntax::OperatorEnvironment::new(),
     )
     .unwrap();
     let function = parse.source_file().functions().next().unwrap();
@@ -364,7 +366,14 @@ fn members_are_parsed_as_a_class_body() {
             TokenOrigin::written(span, literal),
         ),
     ];
-    let parse = parse_with_origins(file.file, tokens, None, Fragment::Members).unwrap();
+    let parse = parse_with_origins(
+        file.file,
+        tokens,
+        None,
+        Fragment::Members,
+        &backseat_syntax::OperatorEnvironment::new(),
+    )
+    .unwrap();
     assert!(parse.diagnostics().is_empty(), "{:?}", parse.diagnostics());
     assert_eq!(parse.members().unwrap().members().count(), 1);
 }

@@ -340,6 +340,9 @@ fn declarations_in_generated_code_are_rejected() {
         "export precedence Low above High;",
         "prelude = false;",
         "function f() ~> I32 { 0 }\nprelude = true;",
+        "import a::operator <>;",
+        "export import a::operator <>;",
+        "import a::b;",
     ] {
         let file = sources.add("injected.bs", text).unwrap();
         let lexed = lex(file, text).unwrap();
@@ -350,6 +353,7 @@ fn declarations_in_generated_code_are_rejected() {
                 .tokens()
                 .iter()
                 .map(|token| (token.kind(), lexed.token_text(*token))),
+            &OperatorEnvironment::new(),
         )
         .unwrap();
         insta::assert_snapshot!(render(&sources, &parse));
@@ -360,6 +364,7 @@ fn declarations_in_generated_code_are_rejected() {
                 .tokens()
                 .iter()
                 .map(|token| (token.kind(), lexed.token_text(*token))),
+            &OperatorEnvironment::new(),
         )
         .unwrap();
         insta::assert_snapshot!(render(&sources, &members));

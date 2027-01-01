@@ -34,6 +34,10 @@ pub(super) enum Shape {
     Precedence,
     /// `prelude` directly followed by the run `=`: the prelude directive.
     Prelude,
+    /// An import whose path ends with `::operator` and a run: an operator
+    /// import (decision 0033, §10). Only generated code reports it as a
+    /// shape (decision 0034, §9).
+    OperatorImport,
 }
 
 impl Shape {
@@ -43,18 +47,18 @@ impl Shape {
         match self {
             Self::Operator => Some("operator declarations"),
             Self::Precedence => Some("precedence declarations"),
-            Self::Prelude => None,
+            Self::Prelude | Self::OperatorImport => None,
         }
     }
 
-    /// The message of the diagnostic for the shape in generated code
-    /// (decision 0034, §9), which is `E0023` until task 7 gives it its own
-    /// code.
+    /// The message of `E0083` (a grammar declaration in generated code) for
+    /// the shape (decision 0034, §9).
     const fn generated_message(self) -> &'static str {
         match self {
             Self::Operator => "operator declarations are not allowed in generated code",
             Self::Precedence => "precedence declarations are not allowed in generated code",
             Self::Prelude => "the prelude directive is not allowed in generated code",
+            Self::OperatorImport => "operator imports are not allowed in generated code",
         }
     }
 }
@@ -111,6 +115,22 @@ impl Parser<'_, '_> {
             .filter(|shape| *shape != Shape::Prelude)
     }
 
+    /// The shape of a member whose first token after the modifiers is
+    /// `first` that is reported instead of parsing the member: an operator
+    /// or precedence declaration (decision 0032, §5), and in generated code
+    /// also the prelude directive and an operator import (decision 0034,
+    /// §9).
+    pub(super) fn member_shape(&self, first: Token) -> Option<Shape> {
+        match self.shape_of(first) {
+            Some(shape) if shape.plural().is_some() => Some(shape),
+            Some(Shape::Prelude) if self.tokens == Tokens::Injected => Some(Shape::Prelude),
+            _ if self.tokens == Tokens::Injected && self.operator_import_at(first) => {
+                Some(Shape::OperatorImport)
+            }
+            _ => None,
+        }
+    }
+
     /// Whether the next token starts the prelude directive (decision 0033,
     /// §8).
     pub(super) fn at_prelude(&self) -> bool {
@@ -133,14 +153,15 @@ impl Parser<'_, '_> {
 
     /// Reports the first word of a declaration of `shape`, the next token
     /// after the modifiers, if the declaration is in generated code
-    /// (`E0023` until task 7, decision 0034, §9), and suppresses the
-    /// further problems of the declaration. Returns whether it reported.
+    /// (`E0083`, a grammar declaration in generated code, decision 0034,
+    /// §9), and suppresses the further problems of the declaration. Returns
+    /// whether it reported.
     fn report_generated(&mut self, shape: Shape) -> bool {
         if self.tokens != Tokens::Injected {
             return false;
         }
         if let [Some(word), _] = self.after_modifiers() {
-            self.diagnostics.push(codes::not_supported_yet(
+            self.diagnostics.push(codes::grammar_in_generated_code(
                 shape.generated_message(),
                 self.span(word.range()),
             ));
@@ -466,8 +487,8 @@ impl Parser<'_, '_> {
     /// A directive after another item of the file (`E0021`, ``the prelude
     /// directive must be the first item of the file``) is still applied; a
     /// second one (`E0021`, ``the prelude directive can appear only
-    /// once``) is not. In generated code it is `E0023` until task 7
-    /// (decision 0034, §9). A value other than `true` or `false`, and a
+    /// once``) is not. In generated code it is `E0083` (a grammar
+    /// declaration in generated code, decision 0034, §9). A value other than `true` or `false`, and a
     /// missing `;`, are reported (`E0021`), and the tokens up to the next
     /// `;` (which is included) or synchronization point are skipped into an
     /// error node.
@@ -547,15 +568,15 @@ impl Parser<'_, '_> {
     /// members of a class (`E0021`, decision 0032, §5), labeled on its first
     /// word after the modifiers, and skips it up to its `;` (which is
     /// included), the next member keyword or the `}` that closes the
-    /// class. In generated code, it is `E0023` instead (decision 0034,
-    /// §9).
+    /// class. In generated code, it is `E0083` instead (a grammar
+    /// declaration in generated code, decision 0034, §9).
     pub(super) fn misplaced_declaration(&mut self, shape: Shape) {
         let [word, _] = self.after_modifiers();
         let plural = shape.plural().unwrap_or("declarations");
         if let Some(word) = word {
             let span = self.span(word.range());
             let diagnostic = if self.tokens == Tokens::Injected {
-                codes::not_supported_yet(shape.generated_message(), span)
+                codes::grammar_in_generated_code(shape.generated_message(), span)
             } else {
                 Diagnostic::error(format!(
                     "{plural} are only allowed at the top level of a file"

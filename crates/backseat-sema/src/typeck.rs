@@ -57,11 +57,6 @@ const MISSING_TAIL_EXPRESSION: &str = "E0013";
 const INELIGIBLE_TRANSFER: &str = "E0039";
 /// Code of the diagnostic for a call through a compile-time-only binding.
 const CALL_THROUGH_BINDING: &str = "E0040";
-
-/// Code of the diagnostic for syntax that is not supported yet: an
-/// operator node (decision 0032-operator-syntax, §12) until operator sets
-/// exist.
-const NOT_SUPPORTED: &str = "E0023";
 /// Code of the diagnostic for a call of an extern function outside an
 /// unsafe context.
 const UNSAFE_CALL: &str = "E0051";
@@ -179,9 +174,12 @@ fn infer_expr(db: &Database, root: ExprId, types: &mut ExprTypes) {
             // A group has the type of its contents (decision
             // 0032-operator-syntax, §11).
             Some(Expr::Group { inner }) => types.get(inner).cloned().unwrap_or(Type::Error),
-            // An operator is not supported yet (`E0023`, reported by
-            // `check_expr`).
-            Some(Expr::Operator { .. } | Expr::Error) | None => Type::Error,
+            // An expanded operator use has the type of its expansion; a
+            // failed expansion is an error node (decision 0034, §4, §5).
+            Some(Expr::Operator { .. }) => crate::expansion::expansion_root(db, id)
+                .and_then(|root| types.get(&root).cloned())
+                .unwrap_or(Type::Error),
+            Some(Expr::Error) | None => Type::Error,
         };
         types.insert(id, ty);
     }
@@ -770,14 +768,12 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
                         .filter_map(|splice| check_splice(db, splice)),
                 );
             }
-            // A use of an active operator is not supported until its
-            // transformer expands it (`E0023`, decision 0031, §20; task 7
-            // of Milestone 4), and its operands are not analyzed.
-            Some(Expr::Operator { symbol, .. }) => diagnostics.push(with_primary(
-                Diagnostic::error("operators are not supported yet").with_code(NOT_SUPPORTED),
-                symbol.provenance().span(),
-                "not supported yet",
-            )),
+            // The diagnostics of the expansion of an outermost use and of
+            // the uses in its output (decision 0034, §11); the expansion
+            // itself is checked as the use's child.
+            Some(Expr::Operator { .. }) => {
+                diagnostics.extend(crate::expansion::use_diagnostics(db, id));
+            }
             Some(Expr::Unsafe { .. } | Expr::Unit | Expr::Group { .. } | Expr::Error) | None => {}
         }
     }

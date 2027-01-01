@@ -73,7 +73,7 @@ const INTRINSIC_OUTSIDE_CORE: &str = "E0080";
 const FUNCTION_WITHOUT_BODY: &str = "E0081";
 
 /// The note of an internal compiler error.
-const BUG_NOTE: &str = "this is a bug in the Backseat compiler";
+pub(crate) const BUG_NOTE: &str = "this is a bug in the Backseat compiler";
 
 /// The path of the module of the core library, `core`.
 pub(crate) fn core_path() -> ModulePath {

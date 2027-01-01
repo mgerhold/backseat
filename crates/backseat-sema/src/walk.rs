@@ -136,10 +136,17 @@ impl Iterator for ExprWalk<'_> {
                     self.pending
                         .extend(children.iter().rev().map(|&child| WalkEvent::Enter(child)));
                 }
+                // An expanded operator use stands for its expansion, a
+                // detached subtree linked from it (decision 0034, §8); its
+                // written operands are not analyzed.
+                Some(Expr::Operator { .. }) if self.ast.expansion(id).is_some() => {
+                    if let Some(root) = self.ast.expansion(id) {
+                        self.pending.push(WalkEvent::Enter(root));
+                    }
+                }
                 // The left side of a path is a type position, which the
-                // scopes walk as an owner of its own. The operands of an
-                // operator are not analyzed until operators are supported
-                // (`E0023`).
+                // scopes walk as an owner of its own. An operator use
+                // without an expansion is an error node.
                 Some(
                     Expr::IntLiteral(_)
                     | Expr::Name(_)

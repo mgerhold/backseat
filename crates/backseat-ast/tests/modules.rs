@@ -477,6 +477,7 @@ fn injected_declarations_have_no_export_and_injected_imports_are_not_lowered() {
             .tokens()
             .iter()
             .map(|token| (token.kind(), token.text())),
+        &backseat_syntax::OperatorEnvironment::new(),
     )
     .unwrap();
     // `export` and the import are syntax errors in injected code.

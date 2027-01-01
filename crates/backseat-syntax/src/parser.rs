@@ -158,6 +158,21 @@ impl Parse {
         ClassBody::cast(self.syntax())
     }
 
+    /// The expression of a parse of [`Fragment::Expression`], the output
+    /// of a transformer (decision 0034, §4), or `None` for any other parse
+    /// or an output without an expression.
+    #[must_use]
+    pub fn expansion(&self) -> Option<cst::Expr> {
+        let root = self.syntax();
+        if root.kind() != SyntaxKind::Expansion {
+            return None;
+        }
+        root.children()
+            .find(|node| node.kind() == SyntaxKind::TokenGroup)?
+            .children()
+            .find_map(cst::Expr::cast)
+    }
+
     /// The lexical and syntax diagnostics. All of them are errors with a
     /// primary label. They are ordered by the start offset of their primary
     /// labels; at equal offsets, lexical diagnostics come first, then those
@@ -302,12 +317,13 @@ pub fn parse_tokens<'text>(
     file: FileId,
     start: TextSize,
     tokens: impl IntoIterator<Item = (SyntaxKind, &'text str)>,
+    environment: &OperatorEnvironment,
 ) -> Result<Parse, TextTooLargeError> {
     let (text, relative) = token_text(start, tokens)?;
     let lexed = Lexed::from_tokens(&text, relative);
     Ok(parse_expressions(
         &structure(file, start, &lexed, Level::Top, false, Tokens::Injected),
-        &OperatorEnvironment::new(),
+        environment,
         false,
     ))
 }
@@ -335,6 +351,7 @@ pub fn parse_members<'text>(
     file: FileId,
     start: TextSize,
     tokens: impl IntoIterator<Item = (SyntaxKind, &'text str)>,
+    environment: &OperatorEnvironment,
 ) -> Result<Parse, TextTooLargeError> {
     let (text, relative) = token_text(start, tokens)?;
     let lexed = Lexed::from_tokens(&text, relative);
@@ -347,7 +364,7 @@ pub fn parse_members<'text>(
             false,
             Tokens::Injected,
         ),
-        &OperatorEnvironment::new(),
+        environment,
         false,
     ))
 }
@@ -378,6 +395,7 @@ pub fn parse_with_origins<'text>(
     tokens: impl IntoIterator<Item = (SyntaxKind, &'text str, TokenOrigin)>,
     end: Option<Span>,
     fragment: Fragment,
+    environment: &OperatorEnvironment,
 ) -> Result<Parse, TextTooLargeError> {
     let mut origins = Vec::new();
     let (text, relative) = token_text(
@@ -388,22 +406,26 @@ pub fn parse_with_origins<'text>(
         }),
     )?;
     let lexed = Lexed::from_tokens(&text, relative);
-    let level = match fragment {
-        Fragment::Declarations => Level::Top,
-        Fragment::Members => Level::Class { anonymous: false },
-    };
-    let parse = parse_expressions(
-        &structure(
+    let structured = match fragment {
+        Fragment::Declarations => structure(
             file,
             TextSize::new(0),
             &lexed,
-            level,
+            Level::Top,
             false,
             Tokens::Injected,
         ),
-        &OperatorEnvironment::new(),
-        false,
-    );
+        Fragment::Members => structure(
+            file,
+            TextSize::new(0),
+            &lexed,
+            Level::Class { anonymous: false },
+            false,
+            Tokens::Injected,
+        ),
+        Fragment::Expression => expansion_structure(file, &lexed),
+    };
+    let parse = parse_expressions(&structured, environment, false);
     let tokens = lexed
         .tokens()
         .iter()
@@ -619,6 +641,36 @@ pub enum Fragment {
     /// One or more class members, as [`parse_members`] parses them: the
     /// root of the CST is a [`SyntaxKind::ClassBody`] node without braces.
     Members,
+    /// One expression, the output of a transformer (decision 0034, §4),
+    /// parsed as if it stood in parentheses: the root of the CST is a
+    /// [`SyntaxKind::Expansion`] node whose [`SyntaxKind::TokenGroup`] holds
+    /// the expression ([`Parse::expansion`]). `comptime` may begin it. An
+    /// empty output is `E0021`, ``expected an expression, found the end of
+    /// the expansion``, labeled at the end of the tokens, and tokens after
+    /// the expression are `E0021`, ``expected the end of the expansion,
+    /// found `x` ``. [`parse_with_splices`] parses it as declarations.
+    Expression,
+}
+
+/// The structural CST of the output of a transformer (see
+/// [`Fragment::Expression`]): an [`SyntaxKind::Expansion`] root with one
+/// [`SyntaxKind::TokenGroup`] that holds every token, for the expression
+/// stage.
+fn expansion_structure(file: FileId, lexed: &Lexed<'_>) -> Parse {
+    let mut builder = GreenNodeBuilder::new();
+    builder.start_node(raw(SyntaxKind::Expansion));
+    builder.start_node(raw(SyntaxKind::TokenGroup));
+    for &token in lexed.tokens() {
+        builder.token(raw(token.kind()), lexed.token_text(token));
+    }
+    builder.finish_node();
+    builder.finish_node();
+    Parse::new(
+        file,
+        TextSize::new(0),
+        builder.finish(),
+        lexed.diagnostics().iter().cloned().collect(),
+    )
 }
 
 /// Lexes `text`, the text of the file `file`, and parses it as `fragment`,
@@ -651,7 +703,7 @@ pub fn parse_with_splices(
 ) -> Result<Parse, TextTooLargeError> {
     let lexed = lex(file, text)?;
     let level = match fragment {
-        Fragment::Declarations => Level::Top,
+        Fragment::Declarations | Fragment::Expression => Level::Top,
         Fragment::Members => Level::Class { anonymous: false },
     };
     Ok(parse_expressions(
@@ -1295,7 +1347,8 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             return;
         };
         let message = self.export_message(kind);
-        let shape = self.declaration_shape().is_some();
+        let shape = self.declaration_shape().is_some()
+            || next.is_some_and(|import| self.operator_import_at(import));
         let starts = shape
             || kind == SyntaxKind::ImportKw
             || matches!(
@@ -1322,6 +1375,46 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
         } else {
             self.declaration(kind, after);
         }
+    }
+
+    /// Whether the import whose `import` keyword is the next token is an
+    /// operator import (see [`Parser::operator_import_at`]).
+    fn operator_import_ahead(&self) -> bool {
+        self.peek()
+            .is_some_and(|import| self.operator_import_at(import))
+    }
+
+    /// Whether `import` is an `import` keyword that starts an operator
+    /// import: its path ends with `::`, `operator` and a run (decision
+    /// 0033, §10), before the next `;`.
+    pub(super) fn operator_import_at(&self, import: Token) -> bool {
+        if import.kind() != SyntaxKind::ImportKw {
+            return false;
+        }
+        let mut previous: Option<Token> = None;
+        let mut tokens = self
+            .non_trivia()
+            .skip_while(|token| token.range().start() <= import.range().start())
+            .peekable();
+        while let Some(token) = tokens.next() {
+            if token.kind() == SyntaxKind::Semicolon {
+                return false;
+            }
+            let after_separator =
+                previous.is_some_and(|previous| previous.kind() == SyntaxKind::ColonColon);
+            if after_separator
+                && token.kind() == SyntaxKind::Ident
+                && self.lexed.token_text(token) == "operator"
+                && tokens.peek().is_some_and(|next| {
+                    next.kind() == SyntaxKind::Punct
+                        && self.lexed.token_text(*next).starts_with(is_run_character)
+                })
+            {
+                return true;
+            }
+            previous = Some(token);
+        }
+        false
     }
 
     /// The message of the `E0023` for an `export` before an item whose first
@@ -1413,7 +1506,14 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
         self.bump_modifiers();
         if let Some(keyword) = self.peek() {
             let span = self.span(keyword.range());
-            if self.tokens == Tokens::Injected {
+            if self.tokens == Tokens::Injected && self.operator_import_ahead() {
+                // Decision 0034, §9: an operator import would change the
+                // module's grammar.
+                self.diagnostics.push(codes::grammar_in_generated_code(
+                    "operator imports are not allowed in generated code",
+                    span,
+                ));
+            } else if self.tokens == Tokens::Injected {
                 self.diagnostics.push(codes::not_supported_yet(
                     "imports in injected code are not supported yet",
                     span,
@@ -2242,9 +2342,7 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             .take_while(|token| is_modifier(token.kind()))
             .collect();
         if let [Some(first), _] = self.after_modifiers()
-            && let Some(shape) = self
-                .shape_of(first)
-                .and_then(|shape| shape.plural().map(|_| shape))
+            && let Some(shape) = self.member_shape(first)
         {
             // Decision 0032, §5: only the position is reported.
             self.misplaced_declaration(shape);
@@ -2760,8 +2858,33 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
     /// §6) or, in the parse mode with splices, a marked path (§8).
     fn other_type_start(&self) -> bool {
         self.at_anonymous_class()
-            || self.peek_kind() == Some(SyntaxKind::BoundName)
+            || matches!(
+                self.peek_kind(),
+                Some(SyntaxKind::BoundName | SyntaxKind::GroupOpen)
+            )
             || self.at_marked_path()
+    }
+
+    /// The index of the [`SyntaxKind::GroupClose`] that closes the invisible
+    /// group whose [`SyntaxKind::GroupOpen`] has the index `open` (decision
+    /// 0034, §3), or `None` if the tokens end first. Groups are created by
+    /// the compiler, so they are balanced.
+    fn group_end(&self, open: usize) -> Option<usize> {
+        let tokens = self.lexed.tokens();
+        let mut depth = 0_usize;
+        let mut index = open;
+        while let Some(token) = tokens.get(index) {
+            if token.kind() == SyntaxKind::GroupOpen {
+                depth += 1;
+            } else if token.kind() == SyntaxKind::GroupClose {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            index += 1;
+        }
+        None
     }
 
     /// Whether the next tokens are, in the parse mode with splices, a
@@ -2806,6 +2929,19 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             self.finish_node();
             return;
         }
+        if self.peek_kind() == Some(SyntaxKind::GroupOpen) {
+            // An invisible group (decision 0034, §3): the expression stage
+            // checks that it holds one name or one path.
+            self.start_node(SyntaxKind::TypeExpr);
+            match self.next_index().and_then(|index| self.group_end(index)) {
+                Some(close) => self.bump_through(close),
+                None => self.bump_before(None),
+            }
+            self.type_suffixes(flag);
+            self.finish_node();
+            self.after_type = self.peek().map(|token| token.range().start());
+            return;
+        }
         let splice = self.peek_kind() == Some(SyntaxKind::SpliceOpen);
         let marked = self.at_marked_path();
         let after = if marked {
@@ -2835,6 +2971,14 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
             self.bump();
         }
         // Without a suffix, the next token is neither `(` nor `::`.
+        self.type_suffixes(flag);
+        self.finish_node();
+        self.after_type = self.peek().map(|token| token.range().start());
+    }
+
+    /// Parses the argument lists and `::` suffixes of a type position
+    /// after its first part (see [`Parser::type_position`]).
+    fn type_suffixes(&mut self, flag: Flag) {
         loop {
             let kind = self.peek_kind();
             if kind == Some(SyntaxKind::LParen) {
@@ -2872,8 +3016,6 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
                 break;
             }
         }
-        self.finish_node();
-        self.after_type = self.peek().map(|token| token.range().start());
     }
 
     /// Searches the `)` that closes an open `(`, starting at the token index
@@ -2900,6 +3042,12 @@ impl<'lexed, 'src> Parser<'lexed, 'src> {
                 && next_kind == Some(SyntaxKind::LBrace);
             if kind == SyntaxKind::TokensOpen {
                 index = self.literal_end(index);
+                continue;
+            } else if kind == SyntaxKind::GroupOpen {
+                // An invisible group is one unit (decision 0034, §3).
+                index = self
+                    .group_end(index)
+                    .map_or(tokens.len(), |close| close + 1);
                 continue;
             } else if brace_unit && let Some(open) = next {
                 match self.brace_end(open) {
@@ -3720,6 +3868,13 @@ pub(crate) fn quote(text: &str) -> String {
 pub(crate) fn describe_token(kind: SyntaxKind, text: &str) -> String {
     if kind == SyntaxKind::BoundName {
         format!("the bound name {}", quote(text))
+    } else if kind == SyntaxKind::GroupOpen && !text.is_empty() {
+        // An invisible group never appears in text (decision 0034, §3).
+        format!("an operand of {}", quote(text))
+    } else if kind == SyntaxKind::GroupOpen {
+        "a spliced negative value".to_owned()
+    } else if kind == SyntaxKind::GroupClose {
+        "the end of an operand".to_owned()
     } else {
         quote(text)
     }

@@ -2,7 +2,7 @@
 
 use backseat_base::Span;
 
-use crate::id::{AttributeId, ClassId, ComptimeBlockId, ExprId};
+use crate::id::{AttributeId, ClassId, ComptimeBlockId, ExprId, FunctionId, OperatorId};
 
 /// The run that injected a node (decision 0026-initialization-hooks-and-edit-ownership, §10):
 /// a compile-time block's run, a hook run or an attribute run (decision 0036-attributes, §12).
@@ -96,6 +96,26 @@ pub enum Provenance {
         /// `None` if the token is written in the injected literal.
         splice: Option<Span>,
     },
+    /// The node is part of the expansion of an operator use (decision
+    /// 0034, §10): the output of the use's transformer, parsed and lowered
+    /// as a detached subtree linked from the use.
+    Expanded {
+        /// The use, an [`Expr::Operator`](crate::Expr::Operator) node; a
+        /// use in the output of another expansion has `Expanded`
+        /// provenance itself, and a use in injected code `Injected`.
+        use_: ExprId,
+        /// The operator declaration that the use resolved to.
+        operator: OperatorId,
+        /// The transformer function that the expansion ran.
+        transformer: FunctionId,
+        /// The span of the node's tokens, by the rule of `Injected`: in the
+        /// transformer's literal for tokens written there, at the use site
+        /// for the tokens of an operand; `None` if no token has a span.
+        span: Option<Span>,
+        /// The splice through which the node's first token came into the
+        /// output, as for `Injected`.
+        splice: Option<Span>,
+    },
 }
 
 impl Provenance {
@@ -111,7 +131,22 @@ impl Provenance {
     pub const fn span(&self) -> Option<Span> {
         match self {
             Self::Source(span) => Some(*span),
-            Self::Injected { span, .. } => *span,
+            Self::Injected { span, .. } | Self::Expanded { span, .. } => *span,
+        }
+    }
+
+    /// The use, the operator declaration and the transformer of a node of
+    /// an expansion (decision 0034, §10), or `None` for any other node.
+    #[must_use]
+    pub const fn expansion(&self) -> Option<(ExprId, OperatorId, FunctionId)> {
+        match self {
+            Self::Expanded {
+                use_,
+                operator,
+                transformer,
+                ..
+            } => Some((*use_, *operator, *transformer)),
+            Self::Source(_) | Self::Injected { .. } => None,
         }
     }
 
@@ -127,7 +162,7 @@ impl Provenance {
     pub const fn splice(&self) -> Option<Span> {
         match self {
             Self::Source(_) => None,
-            Self::Injected { splice, .. } => *splice,
+            Self::Injected { splice, .. } | Self::Expanded { splice, .. } => *splice,
         }
     }
 
@@ -136,7 +171,7 @@ impl Provenance {
     #[must_use]
     pub const fn injection(&self) -> Option<(Origin, Span)> {
         match self {
-            Self::Source(_) => None,
+            Self::Source(_) | Self::Expanded { .. } => None,
             Self::Injected { origin, call, .. } => Some((*origin, *call)),
         }
     }
@@ -151,7 +186,7 @@ impl Provenance {
                 origin: Origin::Block(block),
                 ..
             } => Some(*block),
-            Self::Source(_) | Self::Injected { .. } => None,
+            Self::Source(_) | Self::Injected { .. } | Self::Expanded { .. } => None,
         }
     }
 }

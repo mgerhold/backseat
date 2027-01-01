@@ -1,11 +1,7 @@
-# A use of an active operator is not supported until its transformer expands it (`E0023`, not
-# supported yet; decision 0031, §20, task 7).
+# A use of an active operator runs its transformer and is replaced by the expansion (decision
+# 0034, §4): `1 <> 2` expands to its left operand, so `main` returns 1.
 [compile]
-outcome = "failure"
+outcome = "success"
 
-[[diagnostics]]
-severity = "error"
-code = "E0023"
-message = "operators are not supported yet"
-line = 10
-column = 7
+[run]
+exit-status = 1

@@ -1005,8 +1005,9 @@
 //!
 //! [`parse_tokens`] parses a run of tokens from inside a file, such as the
 //! contents of a token-sequence literal that compile-time code passes to
-//! `inject`, as a source file: the structural parser, the empty operator
-//! environment and the expression stage, with the same grammar, recovery
+//! `inject`, as a source file: the structural parser, the given operator
+//! environment (the operator set at the insertion site, decision 0034,
+//! §6) and the expression stage, with the same grammar, recovery
 //! and diagnostics as for a file. The tokens are not lexed again; each
 //! keeps its kind and text, and their position in the file is the
 //! [offset](Parse::offset) of the result. The CST's ranges start at `0` like
@@ -1017,7 +1018,7 @@
 //!
 //! ```
 //! use backseat_base::{SourceMap, TextSize};
-//! use backseat_syntax::{SyntaxKind, parse_tokens};
+//! use backseat_syntax::{OperatorEnvironment, SyntaxKind, parse_tokens};
 //!
 //! let mut sources = SourceMap::new();
 //! let text = "x `{ function f() I32 { 1 } }`";
@@ -1032,7 +1033,7 @@
 //!     .take_while(|token| token.kind() != SyntaxKind::TokensClose)
 //!     .map(|&token| (token.kind(), lexed.token_text(token)))
 //!     .collect();
-//! let parse = parse_tokens(file, TextSize::new(4), tokens)?;
+//! let parse = parse_tokens(file, TextSize::new(4), tokens, &OperatorEnvironment::new())?;
 //! assert_eq!(parse.offset(), TextSize::new(4));
 //! let diagnostic = &parse.diagnostics().as_slice()[0];
 //! assert_eq!(diagnostic.message(), "expected `~>`, found `I32`");

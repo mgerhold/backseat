@@ -2095,6 +2095,7 @@ mod dependent;
 mod entry_point;
 mod environment;
 mod evaluation;
+mod expansion;
 mod hooks;
 mod hygiene;
 mod ide;

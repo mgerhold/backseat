@@ -1,0 +1,6 @@
+---
+source: crates/backseat-syntax/tests/grammar_declarations.rs
+expression: "render(&sources, &parse)"
+---
+[E0023] imports in injected code are not supported yet @ 1:1 "import"
+  label: not supported yet

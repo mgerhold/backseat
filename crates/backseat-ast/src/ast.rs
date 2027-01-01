@@ -8,6 +8,7 @@ pub use edit::{DeclPosition, ExprSlot};
 pub use transaction::RolledBack;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use backseat_base::{FileId, LineCol, LineIndex, ModulePath, Span};
 
@@ -18,8 +19,8 @@ use crate::id::{
 };
 use crate::node::{
     Attribute, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field, Function, Ident,
-    Import, Init, OperatorDecl, Param, ParamList, PrecedenceDecl, PreludeDirective, Referent, Stmt,
-    TypeExpr,
+    Import, Init, OperandToken, OperatorDecl, Param, ParamList, PrecedenceDecl, PreludeDirective,
+    Referent, Stmt, TypeExpr,
 };
 use crate::provenance::{Origin, Provenance};
 
@@ -262,6 +263,15 @@ pub struct Ast {
     /// its node is allocated and never removed: nodes are never freed, so
     /// a rollback needs no journal for it.
     referents: BTreeMap<NodeId, Referent>,
+    /// The tokens of the operands of each operator use (decision 0034,
+    /// §3), recorded by lowering. Like `referents`, an entry is added when
+    /// its node is allocated and never removed.
+    operand_tokens: BTreeMap<ExprId, Arc<[Vec<OperandToken>]>>,
+    /// The root of the expansion of each operator use that semantic
+    /// analysis expanded (decision 0034, §8): a detached subtree linked
+    /// from the use. It is no edit: no transaction records it, and a new
+    /// expansion of the use replaces the link (node IDs are never reused).
+    expansions: BTreeMap<ExprId, ExprId>,
 }
 
 impl Default for Ast {
@@ -296,6 +306,8 @@ impl Ast {
             groups: Vec::new(),
             journals: Vec::new(),
             referents: BTreeMap::new(),
+            operand_tokens: BTreeMap::new(),
+            expansions: BTreeMap::new(),
         }
     }
 
@@ -1553,6 +1565,13 @@ impl Ast {
         self.exprs.get(id.index())
     }
 
+    /// The IDs of all expressions, attached or detached, in allocation
+    /// order.
+    pub fn all_exprs(&self) -> impl Iterator<Item = ExprId> + use<> {
+        let count = u32::try_from(self.exprs.nodes.len()).unwrap_or(u32::MAX);
+        (0..count).map(ExprId::new)
+    }
+
     /// The expression inside any number of [groups](Expr::Group) around
     /// `id`: `id` itself unless it is a group, the inner expression of
     /// `(f)`, and `f` for `((f))` (decision 0032, §11). Semantic analysis
@@ -1600,6 +1619,50 @@ impl Ast {
             Referent::Class(id) => named((*id).into(), self.decl_name(DeclId::Class(*id))),
             Referent::Builtin(name) => name.clone(),
         }
+    }
+
+    /// The tokens of each operand of the operator use `use_`, in operand
+    /// order, as lowering recorded them (decision 0034, §3), or `None` if
+    /// `use_` is no operator use of a lowered file or of lowered tokens.
+    #[must_use]
+    pub fn operand_tokens(&self, use_: ExprId) -> Option<&[Vec<OperandToken>]> {
+        self.operand_tokens.get(&use_).map(|tokens| &tokens[..])
+    }
+
+    /// Records the tokens of the operands of the operator use `use_`; used
+    /// by lowering.
+    pub(crate) fn set_operand_tokens(&mut self, use_: ExprId, tokens: Vec<Vec<OperandToken>>) {
+        self.operand_tokens.insert(use_, tokens.into());
+    }
+
+    /// The root of the expansion of the operator use `use_`, if semantic
+    /// analysis has expanded it (decision 0034, §8).
+    #[must_use]
+    pub fn expansion(&self, use_: ExprId) -> Option<ExprId> {
+        self.expansions.get(&use_).copied()
+    }
+
+    /// Links the detached expression `root` as the expansion of the
+    /// operator use `use_` (decision 0034, §8), replacing an earlier link.
+    /// This is no edit: no transaction records it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AstError::UnknownNode`] if `use_` or `root` does not
+    /// exist, and [`AstError::Attached`] if `root` has a parent.
+    pub fn link_expansion(&mut self, use_: ExprId, root: ExprId) -> Result<(), AstError> {
+        if self.expr(use_).is_none() {
+            return Err(AstError::UnknownNode { node: use_.into() });
+        }
+        match self.parent(root) {
+            None if self.expr(root).is_none() => {
+                return Err(AstError::UnknownNode { node: root.into() });
+            }
+            None => {}
+            Some(_) => return Err(AstError::Attached { node: root.into() }),
+        }
+        self.expansions.insert(use_, root);
+        Ok(())
     }
 
     /// Records `referent` as the referent of the bound name `node`; used by

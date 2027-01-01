@@ -41,6 +41,7 @@ fn diagnostics(text: &str) -> Vec<(String, String)> {
         span.file(),
         start,
         tokens.iter().map(|(kind, text)| (*kind, text.as_str())),
+        &backseat_syntax::OperatorEnvironment::new(),
     )
     .unwrap();
     parse
@@ -65,6 +66,7 @@ fn valid_declarations_parse_like_the_same_text_in_a_file() {
         span.file(),
         start,
         tokens.iter().map(|(kind, text)| (*kind, text.as_str())),
+        &backseat_syntax::OperatorEnvironment::new(),
     )
     .unwrap();
     assert_eq!(parse.offset(), start);
@@ -115,6 +117,7 @@ fn helps(text: &str) -> Vec<Vec<String>> {
         span.file(),
         start,
         tokens.iter().map(|(kind, text)| (*kind, text.as_str())),
+        &backseat_syntax::OperatorEnvironment::new(),
     )
     .unwrap();
     parse
@@ -172,6 +175,7 @@ fn secondary_labels_are_in_the_file_too() {
         span.file(),
         start,
         tokens.iter().map(|(kind, text)| (*kind, text.as_str())),
+        &backseat_syntax::OperatorEnvironment::new(),
     )
     .unwrap();
     let [diagnostic] = parse.diagnostics().as_slice() else {
@@ -191,7 +195,13 @@ fn secondary_labels_are_in_the_file_too() {
 fn no_tokens_parse_as_an_empty_file() {
     let mut sources = SourceMap::new();
     let file = sources.add("test.bs", "").unwrap();
-    let parse = parse_tokens(file, TextSize::new(7), []).unwrap();
+    let parse = parse_tokens(
+        file,
+        TextSize::new(7),
+        [],
+        &backseat_syntax::OperatorEnvironment::new(),
+    )
+    .unwrap();
     assert!(parse.diagnostics().is_empty());
     assert_eq!(parse.syntax().to_string(), "");
 }
@@ -204,6 +214,7 @@ fn tokens_that_end_beyond_the_largest_file_are_rejected() {
         file,
         TextSize::new(u32::MAX - 1),
         [(SyntaxKind::Ident, "abc")],
+        &backseat_syntax::OperatorEnvironment::new(),
     )
     .unwrap_err();
     assert_eq!(error.text_len(), usize::try_from(u32::MAX).unwrap() + 2);

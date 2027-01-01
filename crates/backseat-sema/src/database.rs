@@ -286,6 +286,11 @@ struct Derived {
     /// The analysis of the constructed program, computed once from scratch
     /// (decision 0027-dependency-tracking-and-invalidation, §10).
     constructed_results: Results,
+    /// The expansions of the operator uses (decision 0034, §8). Like the
+    /// created sequences, they belong to the input revision: the
+    /// constructed program holds every expansion, and its analysis reads
+    /// them as they are.
+    expansions: crate::expansion::Expansions,
     /// Where a test cancels the analysis (see [`CancelPoint`]).
     #[cfg(test)]
     cancel_at: Cell<Option<CancelPoint>>,
@@ -320,6 +325,7 @@ impl Derived {
             baseline: RefCell::new(None),
             token_table: RefCell::new(None),
             constructed: Analysis::default(),
+            expansions: crate::expansion::Expansions::default(),
             #[cfg(test)]
             cancel_at: Cell::new(None),
         }
@@ -1381,6 +1387,9 @@ impl Database {
         // The handlers' signatures are checked after construction (decision
         // 0026-initialization-hooks-and-edit-ownership, §4).
         diagnostics.extend(crate::hooks::signature_diagnostics(self));
+        // The transformer references are checked once per operator
+        // declaration after construction (decision 0034, §2).
+        diagnostics.extend(crate::expansion::reference_diagnostics(self));
         for id in program_functions(self.program_now()) {
             self.function_bir(id)?;
         }
@@ -1406,6 +1415,9 @@ impl Database {
         kept::report(self, outcomes, &mut diagnostics);
         let diagnostics = crate::hooks::with_late_registrations(self, diagnostics);
         let diagnostics = inject::with_injection_labels(self, diagnostics);
+        // Diagnostics in expanded code get the expansion labels (decision
+        // 0034, §11).
+        let diagnostics = crate::expansion::label_expanded(self, diagnostics);
         // The names of created types and units are printed as they stand at
         // the end of the analysis (see `crate::instance`).
         // A diagnostic of `core`'s sources is an internal compiler error
@@ -1891,6 +1903,33 @@ impl Database {
             for key in before.changes(&now) {
                 tracker.change(key);
             }
+        }
+    }
+
+    /// Advances the internal revision after an expansion was linked into
+    /// the program store (decision 0034, §8): no event, since no key
+    /// changes, but the tables of the next revision see the expansion.
+    pub(crate) fn advance_for_expansion(&self) {
+        if !self.is_constructed() {
+            self.derived.during_construction.advance();
+        }
+    }
+
+    /// The expansions of the operator uses of the input revision.
+    pub(crate) const fn expansions(&self) -> &crate::expansion::Expansions {
+        &self.derived.expansions
+    }
+
+    /// Records that a compile-time evaluation called the function
+    /// `function` (see [`record_compile_time_call`](Self::record_compile_time_call)).
+    pub(crate) fn record_compile_time_call_of(&self, function: FunctionId) {
+        if let Some(id) = self
+            .program_table()
+            .as_ref()
+            .ok()
+            .and_then(|table| table.func_id(function).ok())
+        {
+            self.record_compile_time_call(id);
         }
     }
 
@@ -2695,6 +2734,9 @@ impl Database {
         if self.body_scopes().root(root) != Some(root) {
             return None;
         }
+        // The uses of the root expand before its types are inferred
+        // (decision 0034, §4).
+        crate::expansion::ensure_expanded(self, root);
         let (results, instance) = self.analysis_for(self.expr_function(root));
         Some(results.types.get(
             self.tracker(),
@@ -2714,6 +2756,7 @@ impl Database {
         if self.body_scopes().root(root) != Some(root) {
             return Rc::new([]);
         }
+        crate::expansion::ensure_expanded(self, root);
         let (results, instance) = self.analysis_for(self.expr_function(root));
         let entry = results.root_checks.get(
             self.tracker(),

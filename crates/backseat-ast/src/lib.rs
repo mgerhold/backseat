@@ -1002,10 +1002,10 @@ pub use id::{
     ParamId, ParamListId, PrecedenceId, StmtId, TypeExprId,
 };
 pub use int_value::{IntValue, ParseIntValueError};
-pub use lower::{lower, lower_injected, lower_into, lower_members, lower_project};
+pub use lower::{lower, lower_expanded, lower_injected, lower_into, lower_members, lower_project};
 pub use node::{
     ArgumentList, Attribute, Binding, Block, Class, ComptimeBlock, Expr, ExternFunction, Field,
-    Function, Ident, Import, Init, MarkedPath, OperatorDecl, Param, ParamList, PrecedenceDecl,
-    PreludeDirective, Referent, Splice, Stmt, Token, TokenSequence, TypeExpr,
+    Function, Ident, Import, Init, MarkedPath, OperandToken, OperatorDecl, Param, ParamList,
+    PrecedenceDecl, PreludeDirective, Referent, Splice, Stmt, Token, TokenSequence, TypeExpr,
 };
 pub use provenance::{Origin, Provenance};

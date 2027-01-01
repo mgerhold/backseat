@@ -172,14 +172,19 @@ pub(crate) struct InjectionProblem {
 pub(crate) type IntrinsicFailure = (Refusal, Option<Rejection>);
 
 /// Serves a request of `read_env` with the token sequence `name` (see the
-/// [module documentation](self)).
+/// [module documentation](self)); a transformer run (`grant_nothing`) is
+/// denied every capability (decision 0034, §5).
 ///
 /// # Errors
 ///
 /// Returns the refusal of a malformed, denied or failed request; a
 /// [`Refusal::Rejected`] comes with its reason. A handle that refers to no
 /// literal is an internal error.
-pub(crate) fn read_env(db: &Database, name: TokenSequenceHandle) -> Result<i32, IntrinsicFailure> {
+pub(crate) fn read_env(
+    db: &Database,
+    name: TokenSequenceHandle,
+    grant_nothing: bool,
+) -> Result<i32, IntrinsicFailure> {
     let rejected = |rejection| (Refusal::Rejected, Some(rejection));
     let name = variable_name(db, name)?.ok_or_else(|| {
         rejected(Rejection::ArgumentForm {
@@ -187,7 +192,7 @@ pub(crate) fn read_env(db: &Database, name: TokenSequenceHandle) -> Result<i32, 
         })
     })?;
     let capability = Capability::ReadEnv(name.clone());
-    if !db.execution_policy().capabilities.contains(&capability) {
+    if grant_nothing || !db.execution_policy().capabilities.contains(&capability) {
         return Err((Refusal::Denied(capability), None));
     }
     let Some(value) = db.environment().read(&name) else {

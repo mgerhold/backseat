@@ -78,6 +78,8 @@ pub(crate) enum Owner {
     /// The miss of a memo entry, keyed by the factory and the arguments
     /// (§8): its creations don't advance the caller's occurrence.
     Memo(MemoId),
+    /// The transformer run of an operator use (decision 0034, §5).
+    Expansion(ExprId),
 }
 
 /// The state of a created type.
@@ -677,6 +679,16 @@ impl Creations {
             }
             Owner::Memo(id) => crate::memo::owner_key(db, owner, visiting)
                 .unwrap_or_else(|| vec![u64::MAX, u64::from(id.index())]),
+            // A transformer run at its use's operator token (decision 0034,
+            // §5).
+            Owner::Expansion(use_) => {
+                let symbol = match db.program_now().expr(use_) {
+                    Some(backseat_ast::Expr::Operator { symbol, .. }) => symbol.provenance().span(),
+                    _ => None,
+                };
+                let [rank, offset] = position(symbol);
+                vec![rank, offset, u64::from(use_.index())]
+            }
         }
     }
 

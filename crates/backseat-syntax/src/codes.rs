@@ -74,6 +74,29 @@ pub(crate) const OPERATORS_NEED_PARENTHESES: &str = "E0079";
 /// run (decision 0032, §5).
 pub(crate) const INVALID_OPERATOR_SYMBOL: &str = "E0076";
 
+/// An internal compiler error: the tokens of an invisible operand group
+/// that do not form one expression (decision 0034, §3).
+pub(crate) const INTERNAL_ERROR: &str = "E0034";
+
+/// A grammar declaration in generated code: an operator or precedence
+/// declaration, a prelude directive or an operator import in injected
+/// tokens (decision 0034, §9).
+pub(crate) const GRAMMAR_IN_GENERATED_CODE: &str = "E0083";
+
+/// The note of `E0083` (decision 0034, §9).
+pub(crate) const GRAMMAR_FIXED_NOTE: &str =
+    "a module's grammar is fixed before compile-time code runs";
+
+/// The error `E0083` with the message `message` at `span`, the first word of
+/// a grammar declaration in injected tokens (decision 0034, §9).
+#[must_use]
+pub(crate) fn grammar_in_generated_code(message: &str, span: Span) -> Diagnostic {
+    Diagnostic::error(message)
+        .with_code(GRAMMAR_IN_GENERATED_CODE)
+        .with_primary_label_message(span, "in generated code")
+        .with_note(GRAMMAR_FIXED_NOTE)
+}
+
 /// The error `E0023` with the message `message`, for syntax that is not
 /// supported yet at `span`, labeled "not supported yet".
 #[must_use]

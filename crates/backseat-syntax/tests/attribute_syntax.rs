@@ -133,6 +133,7 @@ fn report_injected(text: &str) -> String {
         file,
         TextSize::new(0),
         tokens.iter().map(|(kind, text)| (*kind, text.as_str())),
+        &backseat_syntax::OperatorEnvironment::new(),
     )
     .unwrap();
     assert_eq!(parse.syntax().to_string(), text, "not lossless");
@@ -149,6 +150,7 @@ fn render_members(text: &str) -> String {
         file,
         TextSize::new(0),
         tokens.iter().map(|(kind, text)| (*kind, text.as_str())),
+        &backseat_syntax::OperatorEnvironment::new(),
     )
     .unwrap();
     assert_eq!(parse.syntax().to_string(), text, "not lossless");

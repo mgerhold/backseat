@@ -711,6 +711,8 @@ pub(crate) fn origin_call(db: &Database, mut expr: ExprId) -> Option<ExprId> {
                 return dependent_callee(db, *callee).is_some().then_some(expr);
             }
             Expr::Comptime { operand } | Expr::Group { inner: operand } => *operand,
+            // An operator use is its expansion (decision 0034, §4).
+            Expr::Operator { .. } => ast.expansion(expr)?,
             Expr::Unsafe { body } => ast.block(*body)?.tail()?,
             Expr::Name(_) => match db.resolve_name_now(expr)? {
                 Definition::Binding(binding) => db.body_scopes().initializer(binding)?,
@@ -728,7 +730,6 @@ pub(crate) fn origin_call(db: &Database, mut expr: ExprId) -> Option<ExprId> {
             | Expr::TokenSequence(_)
             | Expr::Path { .. }
             | Expr::Class(_)
-            | Expr::Operator { .. }
             | Expr::Error => return None,
         };
     }

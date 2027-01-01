@@ -101,6 +101,17 @@ pub enum SyntaxKind {
     /// `#shapes::Point`. The lexer never produces one; it only occurs in
     /// tokens parsed with [`parse_with_origins`](crate::parse_with_origins).
     BoundName,
+    /// The opening delimiter of an invisible group (decision 0034, §3): the
+    /// operand of an operator use that a transformer receives, or a negative
+    /// integer that a splice created (decision 0035, §12). It never appears
+    /// in written text; its text is the symbol of the operator whose operand
+    /// the group holds (for the note of `E0021`), or empty. The lexer never
+    /// produces one; it only occurs in tokens parsed with
+    /// [`parse_with_origins`](crate::parse_with_origins).
+    GroupOpen,
+    /// The closing delimiter of an invisible group (see
+    /// [`GroupOpen`](Self::GroupOpen)); its text is empty.
+    GroupClose,
     /// A maximal run of unexpected characters, a lone `\r` (not followed
     /// by `\n`) or a byte order mark at the start of the file.
     Error,
@@ -179,6 +190,14 @@ pub enum SyntaxKind {
     /// A parenthesized expression (decision 0032, §11): `(`, the expression
     /// and `)`.
     ParenExpr,
+    /// An invisible operand group (decision 0034, §3): a
+    /// [`GroupOpen`](Self::GroupOpen), one expression and a
+    /// [`GroupClose`](Self::GroupClose). A primary: it acts like parentheses
+    /// for precedence, and calls and paths may follow it.
+    OperandGroup,
+    /// The root of the CST of the output of a transformer (decision 0034,
+    /// §4): a [`TokenGroup`](Self::TokenGroup) that holds one expression.
+    Expansion,
     /// An infix operator application (decision 0032, §12): the left
     /// operand, the operator (a [`Punct`](Self::Punct) token) and the right
     /// operand.
@@ -323,6 +342,8 @@ impl SyntaxKind {
             Self::SpliceOpen => "SpliceOpen",
             Self::Punct => "Punct",
             Self::BoundName => "BoundName",
+            Self::GroupOpen => "GroupOpen",
+            Self::GroupClose => "GroupClose",
             Self::Error => "Error",
             Self::SourceFile => "SourceFile",
             Self::Function => "Function",
@@ -349,6 +370,8 @@ impl SyntaxKind {
             Self::ClassExpr => "ClassExpr",
             Self::ComptimeExpr => "ComptimeExpr",
             Self::ParenExpr => "ParenExpr",
+            Self::OperandGroup => "OperandGroup",
+            Self::Expansion => "Expansion",
             Self::InfixExpr => "InfixExpr",
             Self::PrefixExpr => "PrefixExpr",
             Self::UnsafeBlock => "UnsafeBlock",
@@ -374,7 +397,7 @@ impl SyntaxKind {
 }
 
 /// All kinds in declaration order, i.e. indexed by their raw value.
-const ALL: [SyntaxKind; 80] = [
+const ALL: [SyntaxKind; 84] = [
     SyntaxKind::Whitespace,
     SyntaxKind::LineComment,
     SyntaxKind::BlockComment,
@@ -409,6 +432,8 @@ const ALL: [SyntaxKind; 80] = [
     SyntaxKind::SpliceOpen,
     SyntaxKind::Punct,
     SyntaxKind::BoundName,
+    SyntaxKind::GroupOpen,
+    SyntaxKind::GroupClose,
     SyntaxKind::Error,
     SyntaxKind::SourceFile,
     SyntaxKind::Function,
@@ -435,6 +460,8 @@ const ALL: [SyntaxKind; 80] = [
     SyntaxKind::ClassExpr,
     SyntaxKind::ComptimeExpr,
     SyntaxKind::ParenExpr,
+    SyntaxKind::OperandGroup,
+    SyntaxKind::Expansion,
     SyntaxKind::InfixExpr,
     SyntaxKind::PrefixExpr,
     SyntaxKind::UnsafeBlock,
@@ -486,7 +513,7 @@ mod tests {
         for kind in ALL {
             assert_eq!(SyntaxKind::from_raw(u16::from(kind)), Some(kind));
         }
-        assert_eq!(SyntaxKind::from_raw(80), None);
+        assert_eq!(SyntaxKind::from_raw(84), None);
         assert_eq!(SyntaxKind::from_raw(u16::MAX), None);
     }
 
@@ -521,6 +548,8 @@ mod tests {
                 SyntaxKind::ClassExpr,
                 SyntaxKind::ComptimeExpr,
                 SyntaxKind::ParenExpr,
+                SyntaxKind::OperandGroup,
+                SyntaxKind::Expansion,
                 SyntaxKind::InfixExpr,
                 SyntaxKind::PrefixExpr,
                 SyntaxKind::UnsafeBlock,

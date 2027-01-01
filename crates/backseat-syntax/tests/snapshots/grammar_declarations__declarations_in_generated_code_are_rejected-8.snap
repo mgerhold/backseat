@@ -2,5 +2,6 @@
 source: crates/backseat-syntax/tests/grammar_declarations.rs
 expression: "render(&sources, &members)"
 ---
-[E0021] expected `:`, found `=` @ 2:9 "="
-  label: expected `:`
+[E0083] the prelude directive is not allowed in generated code @ 2:1 "prelude"
+  label: in generated code
+  note: a module's grammar is fixed before compile-time code runs

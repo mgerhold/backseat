@@ -1127,9 +1127,14 @@ impl<'db> Names<'db> {
                     }
                 }
             }
-            // The operands of an operator are not analyzed (`E0023`).
-            Some(Expr::IntLiteral(_) | Expr::Unit | Expr::Operator { .. } | Expr::Error) | None => {
+            // An operator use stands for its expansion, whose nodes from the
+            // operands keep their spans at the use (decision 0034, §12).
+            Some(Expr::Operator { .. }) => {
+                if let Some(root) = ast.expansion(id) {
+                    self.pending.push(Visit::Expr(root));
+                }
             }
+            Some(Expr::IntLiteral(_) | Expr::Unit | Expr::Error) | None => {}
         }
     }
 }

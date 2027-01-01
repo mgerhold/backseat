@@ -891,6 +891,7 @@ fn injected_members_are_lowered_detached_with_injected_provenance() {
         file,
         start,
         tokens.iter().map(|(kind, text)| (*kind, text.as_str())),
+        &backseat_syntax::OperatorEnvironment::new(),
     )
     .unwrap();
     assert!(members.diagnostics().is_empty());
@@ -968,6 +969,7 @@ fn injected_members_are_lowered_detached_with_injected_provenance() {
         file,
         start,
         [(backseat_syntax::SyntaxKind::Whitespace, " ")],
+        &backseat_syntax::OperatorEnvironment::new(),
     )
     .unwrap();
     assert_eq!(
@@ -997,6 +999,7 @@ fn an_injected_class_declaration_is_lowered_detached_with_its_members() {
         file,
         start,
         tokens.iter().map(|(kind, text)| (*kind, text.as_str())),
+        &backseat_syntax::OperatorEnvironment::new(),
     )
     .unwrap();
     assert!(injected.diagnostics().is_empty());
@@ -1065,6 +1068,7 @@ fn the_dump_notes_injected_members_of_a_written_class() {
         file,
         start,
         tokens.iter().map(|(kind, text)| (*kind, text.as_str())),
+        &backseat_syntax::OperatorEnvironment::new(),
     )
     .unwrap();
     let (block, _) = ast.comptime_blocks(file_module(&ast)).next().unwrap();
@@ -1110,6 +1114,7 @@ fn members_injected_by_a_hook_name_the_hook_unit() {
         file,
         start,
         tokens.iter().map(|(kind, text)| (*kind, text.as_str())),
+        &backseat_syntax::OperatorEnvironment::new(),
     )
     .unwrap();
     let (_, node) = ast.inits(file_module(&ast)).next().unwrap();
@@ -1169,6 +1174,7 @@ fn members_injected_by_an_attribute_name_the_attribute_unit() {
         file,
         start,
         tokens.iter().map(|(kind, text)| (*kind, text.as_str())),
+        &backseat_syntax::OperatorEnvironment::new(),
     )
     .unwrap();
     let (point, class) = ast.classes(file_module(&ast)).next().unwrap();
