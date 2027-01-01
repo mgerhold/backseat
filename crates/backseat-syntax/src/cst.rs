@@ -314,8 +314,10 @@ typed_node!(
 
 typed_node!(
     /// An invisible operand group ([`SyntaxKind::OperandGroup`], decision
-    /// 0034, §3): a [`SyntaxKind::GroupOpen`], the inner expression and a
-    /// [`SyntaxKind::GroupClose`]. It occurs only in generated code and
+    /// 0034, §3).
+    ///
+    /// It holds a [`SyntaxKind::GroupOpen`], the inner expression and a
+    /// [`SyntaxKind::GroupClose`]; it occurs only in generated code and
     /// stands for its inner expression.
     OperandGroup
 );

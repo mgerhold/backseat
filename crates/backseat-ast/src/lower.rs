@@ -1172,6 +1172,24 @@ impl Lowerer<'_> {
         )
     }
 
+    /// The expression of the name `name`, with the referent of a bound
+    /// name (decision 0035, §6); a bound name without a referent is an
+    /// error node.
+    fn name_ref(&self, name: &cst::NameRef) -> (Expr, Option<Referent>) {
+        if let Some(ident) = name.ident() {
+            return (Expr::Name(ident.text().to_owned()), None);
+        }
+        let Some(bound) = name.bound_name() else {
+            return (Expr::Error, None);
+        };
+        self.referents
+            .get(&bound.text_range().start())
+            .cloned()
+            .map_or((Expr::Error, None), |referent| {
+                (Expr::Name(bound.text().to_owned()), Some(referent))
+            })
+    }
+
     /// Lowers an expression and returns its ID.
     ///
     /// Calls and compile-time expressions nest arbitrarily deeply in their
@@ -1199,18 +1217,8 @@ impl Lowerer<'_> {
                     (self.token_sequence(&tokens)?, tokens.syntax().text_range())
                 }
                 Operand::Expr(cst::Expr::NameRef(name)) => {
-                    let expr = if let Some(ident) = name.ident() {
-                        Expr::Name(ident.text().to_owned())
-                    } else if let Some(bound) = name.bound_name() {
-                        referent = self.referents.get(&bound.text_range().start()).cloned();
-                        if referent.is_some() {
-                            Expr::Name(bound.text().to_owned())
-                        } else {
-                            Expr::Error
-                        }
-                    } else {
-                        Expr::Error
-                    };
+                    let (expr, bound) = self.name_ref(&name);
+                    referent = bound;
                     (expr, name.syntax().text_range())
                 }
                 Operand::Expr(cst::Expr::Comptime(comptime)) => {
@@ -1706,9 +1714,10 @@ fn start_operator(
 /// group in a name or type position stands for its contents. A group
 /// without contents stays as it is.
 fn ungrouped(expr: cst::Expr) -> cst::Expr {
-    match &expr {
-        cst::Expr::Group(group) => group.contents().unwrap_or(expr),
-        _ => expr,
+    if let cst::Expr::Group(group) = &expr {
+        group.contents().unwrap_or(expr)
+    } else {
+        expr
     }
 }
 

@@ -2023,7 +2023,6 @@ impl<'db> Builder<'db> {
     /// literal with splices evaluates to ([`value`](Self::value)), or a copy
     /// of the fresh local of its type that such an expression is evaluated
     /// into, appended to `body`.
-
     fn operand(&self, body: &mut Body, expr: ExprId) -> Result<Operand, BuildFailure> {
         let node = self
             .db
@@ -2094,10 +2093,10 @@ impl<'db> Builder<'db> {
                     .ok_or(BirBuildError::MissingTokenSequenceHandle { expr })?;
                 Ok(Constant::TokenSequence(handle).into())
             }
-            // Calls, unsafe blocks, class expressions and groups are built
-            // by `expr` and `operand`, which never ask for their value. A
-            // path that is not called is not supported yet, and so is an
-            // operator (`E0023`).
+            // Calls, unsafe blocks, class expressions, groups and operator
+            // uses (through their expansions) are built by `expr` and
+            // `operand`, which never ask for their value. A path that is not
+            // called is not supported yet (`E0023`).
             Expr::Call { .. }
             | Expr::Unsafe { .. }
             | Expr::Path { .. }

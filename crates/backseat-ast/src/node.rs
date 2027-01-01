@@ -1545,11 +1545,13 @@ pub enum Referent {
 }
 
 /// One token of an operand of an operator use, as the transformer receives
-/// it (decision 0034, §3): its kind, its text, its origin and, for a bound
-/// name of injected code, its referent (decision 0035, §13).
+/// it (decision 0034, §3).
+///
+/// It has its kind, its text, its origin and, for a bound name of injected
+/// code, its referent (decision 0035, §13).
 ///
 /// Lowering records the tokens of each operand of an
-/// [`Expr::Operator`](crate::Expr::Operator) from its first to its last
+/// [`Expr::Operator`] from its first to its last
 /// token, inner trivia included ([`Ast::operand_tokens`](crate::Ast::operand_tokens)).
 /// A token written in a file has the origin `written(span, use)`, where
 /// `use` is the span of the whole use, so that the span of a node built

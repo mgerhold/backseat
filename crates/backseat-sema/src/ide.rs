@@ -461,26 +461,7 @@ impl Database {
                     name(function.name()),
                 ))
             }
-            Symbol::ExternFunction(id) => {
-                let Some(function) = ast.extern_function(*id) else {
-                    return Ok(None);
-                };
-                let export = if function.is_exported() {
-                    "export "
-                } else {
-                    ""
-                };
-                let unsafe_keyword = if function.unsafe_span().is_some() {
-                    "unsafe "
-                } else {
-                    ""
-                };
-                Some(format!(
-                    "{export}{unsafe_keyword}extern function {}{}",
-                    name(function.name()),
-                    self.header(function.params(), function.return_type())?
-                ))
-            }
+            Symbol::ExternFunction(id) => self.extern_signature(*id)?,
             Symbol::Class(id) => ast.class(*id).map(|class| {
                 let export = if class.is_exported() { "export " } else { "" };
                 class.name().map_or_else(
@@ -541,6 +522,33 @@ impl Database {
         })
     }
 
+    /// The signature of the extern function `id` as written, if it exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Canceled`] if evaluating a type position is canceled.
+    fn extern_signature(&self, id: ExternFunctionId) -> Result<Option<String>, Canceled> {
+        let ast = self.program_now();
+        let Some(function) = ast.extern_function(id) else {
+            return Ok(None);
+        };
+        let export = if function.is_exported() {
+            "export "
+        } else {
+            ""
+        };
+        let unsafe_keyword = if function.unsafe_span().is_some() {
+            "unsafe "
+        } else {
+            ""
+        };
+        Ok(Some(format!(
+            "{export}{unsafe_keyword}extern function {}{}",
+            function.name().map_or("?", Ident::text),
+            self.header(function.params(), function.return_type())?
+        )))
+    }
+
     /// The documentation of `symbol` (decision 0033-core-library-and-prelude, §13): the `///`
     /// comments directly above its written declaration, above its attributes, one per line
     /// without a blank line between them, joined as Markdown lines without their `///` and one
@@ -555,9 +563,10 @@ impl Database {
         self.construct()?;
         let symbol = self.core_symbol(symbol).unwrap_or_else(|| symbol.clone());
         let ast = self.program_now();
-        let provenance = match &symbol {
-            Symbol::Operator { declaration, .. } => ast.operator_provenance(*declaration),
-            _ => symbol.node().and_then(|node| ast.provenance(node)),
+        let provenance = if let Symbol::Operator { declaration, .. } = &symbol {
+            ast.operator_provenance(*declaration)
+        } else {
+            symbol.node().and_then(|node| ast.provenance(node))
         };
         let Some(span) = provenance
             .filter(|provenance| provenance.injection().is_none())
@@ -1080,7 +1089,7 @@ impl<'db> Names<'db> {
                     return Some(*span).filter(|span| span.file() == self.file);
                 }
                 Provenance::Expanded { use_, .. } => current = ast.provenance(*use_)?,
-                _ => return None,
+                Provenance::Injected { .. } | _ => return None,
             }
         }
         None
@@ -1099,7 +1108,7 @@ impl<'db> Names<'db> {
                 (span.file() == used.file() && used.range().contains_range(span.range()))
                     .then_some(*span)
             }
-            _ => None,
+            Provenance::Expanded { span: None, .. } | Provenance::Injected { .. } | _ => None,
         }
     }
 

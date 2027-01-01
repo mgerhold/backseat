@@ -537,15 +537,16 @@ impl GroupParser<'_> {
         let mut contents = String::new();
         let mut depth = 0_usize;
         for token in self.tokens.iter().skip(group.open) {
-            match token.kind() {
-                SyntaxKind::GroupOpen => depth += 1,
-                SyntaxKind::GroupClose => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        break;
-                    }
+            let kind = token.kind();
+            if kind == SyntaxKind::GroupOpen {
+                depth += 1;
+            } else if kind == SyntaxKind::GroupClose {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    break;
                 }
-                _ => contents.push_str(token.text()),
+            } else {
+                contents.push_str(token.text());
             }
         }
         let mut diagnostic = Diagnostic::error(format!(
@@ -1690,15 +1691,10 @@ impl GroupParser<'_> {
             .frames
             .iter()
             .rposition(|frame| matches!(frame, Frame::Group { .. }));
-        match inner {
-            Some(group) => self
-                .frames
-                .iter()
-                .skip(group)
-                .map(Frame::levels)
-                .sum::<usize>(),
-            None => self.base_levels + self.frames.iter().map(Frame::levels).sum::<usize>(),
-        }
+        inner.map_or_else(
+            || self.base_levels + self.frames.iter().map(Frame::levels).sum::<usize>(),
+            |group| self.frames.iter().skip(group).map(Frame::levels).sum(),
+        )
     }
 
     /// Opens an invisible group; the next token is its
@@ -1759,16 +1755,16 @@ impl GroupParser<'_> {
         let mut tokens: Vec<&SyntaxToken> = Vec::new();
         let mut depth = 0_usize;
         for token in self.tokens.iter().skip(open) {
-            match token.kind() {
-                SyntaxKind::GroupOpen => depth += 1,
-                SyntaxKind::GroupClose => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        break;
-                    }
+            let kind = token.kind();
+            if kind == SyntaxKind::GroupOpen {
+                depth += 1;
+            } else if kind == SyntaxKind::GroupClose {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    break;
                 }
-                kind if kind.is_trivia() => {}
-                _ => tokens.push(token),
+            } else if !kind.is_trivia() {
+                tokens.push(token);
             }
         }
         let is_name = |token: &&SyntaxToken| {
@@ -2079,34 +2075,31 @@ impl GroupParser<'_> {
                 // stands for its contents after `::`.
                 self.add_trivia();
                 let index = self.position;
-                match self.group_contents_kind(index) {
-                    SyntaxKind::NameRef => {
-                        self.bump();
-                        self.bump();
-                        self.bump();
-                    }
-                    SyntaxKind::Path => {
-                        self.bump();
-                        self.bump();
-                        while self.peek_kind() == Some(SyntaxKind::ColonColon) {
-                            self.builder.finish_node();
-                            self.builder.start_node_at(start, raw(SyntaxKind::Path));
-                            self.bump();
-                            self.bump();
-                        }
-                        self.bump();
-                    }
-                    contents => {
+                let contents = self.group_contents_kind(index);
+                if contents == SyntaxKind::NameRef {
+                    self.bump();
+                    self.bump();
+                    self.bump();
+                } else if contents == SyntaxKind::Path {
+                    self.bump();
+                    self.bump();
+                    while self.peek_kind() == Some(SyntaxKind::ColonColon) {
                         self.builder.finish_node();
-                        self.report_group(
-                            ClosedGroup {
-                                open: index,
-                                contents,
-                            },
-                            "a name",
-                        );
-                        return None;
+                        self.builder.start_node_at(start, raw(SyntaxKind::Path));
+                        self.bump();
+                        self.bump();
                     }
+                    self.bump();
+                } else {
+                    self.builder.finish_node();
+                    self.report_group(
+                        ClosedGroup {
+                            open: index,
+                            contents,
+                        },
+                        "a name",
+                    );
+                    return None;
                 }
             }
             found => self.report_expected(found.as_ref(), "a name"),

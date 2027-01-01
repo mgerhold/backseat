@@ -3139,7 +3139,7 @@ pub(crate) fn run_transformer(
     host.creation = crate::created::Run::new(Some(crate::created::Owner::Expansion(use_)));
     let mut budget = policy.clone();
     budget.max_steps = steps;
-    let (result, used) = stacker::maybe_grow(STACK_RED_ZONE, STACK_SEGMENT, || {
+    let (result, spent) = stacker::maybe_grow(STACK_RED_ZONE, STACK_SEGMENT, || {
         backseat_interpreter::evaluate_counted(&host, unit, &budget)
     });
     host.finish_creations();
@@ -3156,7 +3156,7 @@ pub(crate) fn run_transformer(
     state.pop(id);
     if stop.is_some() {
         state.abandon(id);
-        return (TransformerRun::Stopped, used);
+        return (TransformerRun::Stopped, spent);
     }
     if let Some(deep) = too_deep {
         let (names, below_levels, _) = chain;
@@ -3164,7 +3164,7 @@ pub(crate) fn run_transformer(
         finish(db, id);
         return (
             TransformerRun::Failed(vec![nesting_diagnostic_at(db, site, note)]),
-            used,
+            spent,
         );
     }
     finish(db, id);
@@ -3180,7 +3180,7 @@ pub(crate) fn run_transformer(
             TransformerRun::Internal(abandoned_without_reason(stack).to_string())
         }
     };
-    (run, used)
+    (run, spent)
 }
 
 /// The failure of a transformer run with `error` (decision 0034, §11), as

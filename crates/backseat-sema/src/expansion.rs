@@ -57,8 +57,22 @@
 //! `E0025` (an expression nested too deeply) (§6). A run is granted no
 //! capability (`E0045`, a capability not granted, with the note
 //! ``transformers are granted nothing``), cannot inject (`E0049`) and cannot
-//! call extern functions (`E0050`). A failed expansion leaves the use
+//! call extern functions (`E0050`); it is one level of nesting of
+//! evaluations (`E0044`). The uses of a tree expand level by level: all
+//! uses of one level run before those of the next, so an output that
+//! multiplies its uses exhausts the shared budget before the depth limit,
+//! and a limit ends the whole tree. A failed expansion leaves the use
 //! without a link: an error node with the error type, without cascades.
+//!
+//! # Requests
+//!
+//! During construction, a run is a request into the module that declares
+//! the transformer (§7), made by the unit on the active stack (the check of
+//! a body or of a compile-time block): a cycle of modules is `E0041`
+//! reported by the scheduler. An expansion whose transformer is being
+//! built, or whose transformer's build needs the expansion itself, is
+//! `E0041` too (an evaluation that depends on its own result). A canceled
+//! run memoizes nothing and cancels the construction.
 //!
 //! # Labels
 //!
@@ -250,8 +264,7 @@ fn use_of(ast: &Ast, id: ExprId) -> Option<Use> {
         fixity: *fixity,
         operands: ast
             .operand_tokens(id)
-            .map(Rc::from)
-            .unwrap_or_else(|| Rc::from(Vec::new())),
+            .map_or_else(|| Rc::from(Vec::new()), Rc::from),
         module: insertion_module(ast, id),
     })
 }
@@ -418,7 +431,7 @@ fn resolve_reference(db: &Database, operator: OperatorId) -> Reference {
         Ok(definition) => Err(vec![not_a_transformer(
             format!(
                 "the transformer of `{symbol}` must be a function, but `{}` is {}",
-                segments.last().map_or(first.text(), Ident::text),
+                segments.last().map_or_else(|| first.text(), Ident::text),
                 describe(&definition)
             ),
             span,
@@ -442,17 +455,18 @@ fn resolve_reference(db: &Database, operator: OperatorId) -> Reference {
 fn reference_span(segments: &[Ident]) -> Option<Span> {
     let first = segments.first()?.provenance().span()?;
     let last = segments.last()?.provenance().span()?;
-    if first.file() != last.file() || last.range().end() < first.range().start() {
+    let (start, end) = (first.range().start(), last.range().end());
+    if first.file() != last.file() || end < start {
         return Some(first);
     }
     Some(Span::new(
         first.file(),
-        backseat_base::TextRange::new(first.range().start(), last.range().end()),
+        backseat_base::TextRange::new(start, end),
     ))
 }
 
 /// What `definition` is, with an article, for the message of `E0084`.
-fn describe(definition: &Definition) -> &'static str {
+const fn describe(definition: &Definition) -> &'static str {
     match definition {
         Definition::Class(_) | Definition::AnonymousSelf(_) => "a class",
         Definition::BuiltinType(_) => "a type",
@@ -468,7 +482,7 @@ fn describe(definition: &Definition) -> &'static str {
 const fn expected_signature(fixity: Fixity) -> &'static str {
     match fixity {
         Fixity::Prefix => "(TokenSequence) ~> TokenSequence",
-        _ => "(TokenSequence, TokenSequence) ~> TokenSequence",
+        Fixity::Infix => "(TokenSequence, TokenSequence) ~> TokenSequence",
     }
 }
 
@@ -515,7 +529,7 @@ fn resolve_path(
         // A path on a name of the module: a static function of a class.
         return match lookup {
             Some(Definition::Class(class)) if rest.len() == 1 => static_function(db, class, rest),
-            Some(definition) => Err(vec![not_a_function_path(definition, segments)]),
+            Some(definition) => Err(vec![not_a_function_path(&definition, segments)]),
             None if db.is_unresolved_import(Some(module), first.text()) => Err(Vec::new()),
             None => Err(vec![undeclared(db, module, first.text(), first_span)]),
         };
@@ -530,7 +544,7 @@ fn resolve_path(
             Ok(definition.clone())
         }
         Some(crate::qualified::Qualified::Decl(definition)) => {
-            Err(vec![not_a_function_path(definition.clone(), segments)])
+            Err(vec![not_a_function_path(definition, segments)])
         }
         Some(crate::qualified::Qualified::Module(_)) => Err(vec![with_primary(
             Diagnostic::error("modules are not values or types").with_code("E0023"),
@@ -540,9 +554,12 @@ fn resolve_path(
         Some(crate::qualified::Qualified::Error(_) | crate::qualified::Qualified::Poisoned)
         | None => Err(chain
             .iter()
-            .filter_map(|qualified| match qualified {
-                crate::qualified::Qualified::Error(diagnostic) => Some(diagnostic.clone()),
-                _ => None,
+            .filter_map(|qualified| {
+                if let crate::qualified::Qualified::Error(diagnostic) = qualified {
+                    Some(diagnostic.clone())
+                } else {
+                    None
+                }
             })
             .collect()),
     }
@@ -576,7 +593,7 @@ fn static_function(
 
 /// The diagnostic `E0084` for a path that goes on after a declaration
 /// that is no class.
-fn not_a_function_path(definition: Definition, segments: &[Ident]) -> Diagnostic {
+fn not_a_function_path(definition: &Definition, segments: &[Ident]) -> Diagnostic {
     with_primary(
         Diagnostic::error(format!(
             "the transformer reference `{}` names no function, but {}",
@@ -585,7 +602,7 @@ fn not_a_function_path(definition: Definition, segments: &[Ident]) -> Diagnostic
                 .map(Ident::text)
                 .collect::<Vec<_>>()
                 .join("::"),
-            describe(&definition)
+            describe(definition)
         ))
         .with_code(NOT_A_TRANSFORMER),
         reference_span(segments),
@@ -701,8 +718,7 @@ fn injection_of(ast: &Ast, function: FunctionId) -> Option<(backseat_ast::Origin
 /// [`Provenance::Expanded`].
 fn outermost_uses(ast: &Ast, root: ExprId) -> Vec<ExprId> {
     let mut uses = Vec::new();
-    let mut walk = ExprWalk::new(ast, root);
-    while let Some(event) = walk.next() {
+    for event in ExprWalk::new(ast, root) {
         if let WalkEvent::Enter(id) = event
             && matches!(ast.expr(id), Some(Expr::Operator { .. }))
             && !matches!(ast.provenance(id), Some(Provenance::Expanded { .. }))
@@ -717,8 +733,7 @@ fn outermost_uses(ast: &Ast, root: ExprId) -> Vec<ExprId> {
 /// in the expansions of these uses.
 fn inner_uses(ast: &Ast, root: ExprId) -> Vec<ExprId> {
     let mut uses = Vec::new();
-    let mut walk = ExprWalk::new(ast, root);
-    while let Some(event) = walk.next() {
+    for event in ExprWalk::new(ast, root) {
         if let WalkEvent::Enter(id) = event
             && matches!(ast.expr(id), Some(Expr::Operator { .. }))
         {
@@ -1163,7 +1178,7 @@ fn run(
         TransformerRun::Output(handle) => Ok(db.sequence(handle)),
         TransformerRun::Failed(diagnostics) => {
             for diagnostic in diagnostics {
-                let labeled = failed_run(db, diagnostic, found, operator, chain);
+                let labeled = failed_run(db, &diagnostic, found, operator, chain);
                 tree.diagnostics.push(labeled);
             }
             Ok(None)
@@ -1186,12 +1201,10 @@ fn grouped(symbol: &str, operand: &[OperandToken]) -> Sequence {
         TokenOrigin::without_span(),
     ));
     for token in operand {
-        tokens.push(match token.referent() {
-            Some(referent) => {
-                SequenceToken::bound(token.text(), token.origin(), Some(referent.clone()))
-            }
-            None => SequenceToken::new(token.kind(), token.text(), token.origin()),
-        });
+        tokens.push(token.referent().map_or_else(
+            || SequenceToken::new(token.kind(), token.text(), token.origin()),
+            |referent| SequenceToken::bound(token.text(), token.origin(), Some(referent.clone())),
+        ));
     }
     tokens.push(SequenceToken::new(
         SyntaxKind::GroupClose,
@@ -1244,7 +1257,7 @@ fn insert(
     if !parse.diagnostics().is_empty() {
         let core = db.core_module().is_some()
             && db.program_now().module_of(transformer) == db.core_module();
-        for diagnostic in parse.diagnostics().iter() {
+        for diagnostic in parse.diagnostics() {
             let diagnostic = if core {
                 crate::library::as_internal_error(diagnostic.clone())
             } else {
@@ -1361,7 +1374,7 @@ fn needs_itself(
 /// labels of the outer levels and "operator declared here".
 fn failed_run(
     db: &Database,
-    diagnostic: Diagnostic,
+    diagnostic: &Diagnostic,
     found: &Use,
     operator: OperatorId,
     chain: &[ExprId],
@@ -1502,15 +1515,15 @@ fn with_labels(
     output: Option<(&Use, OperatorId)>,
     chain: &[ExprId],
 ) -> Diagnostic {
-    let mut uses: Vec<ExprId> = chain.to_vec();
-    uses.push(use_);
-    let diagnostic = move_core_labels(db, diagnostic, &uses);
-    let diagnostic = outer_labels(db, diagnostic, &uses);
+    let mut levels: Vec<ExprId> = chain.to_vec();
+    levels.push(use_);
+    let diagnostic = move_core_labels(db, diagnostic, &levels);
+    let diagnostic = outer_labels(db, diagnostic, &levels);
     let mut operators = Vec::new();
     if let Some((_, operator)) = output {
         operators.push(operator);
     }
-    operators.extend(chain_operators(db, &uses));
+    operators.extend(chain_operators(db, &levels));
     declared_here(db, diagnostic, operators)
 }
 
@@ -1547,7 +1560,7 @@ fn move_core_labels(db: &Database, diagnostic: Diagnostic, uses: &[ExprId]) -> D
 pub(crate) fn label_expanded(db: &Database, diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
     let ast = db.program_now();
     // The innermost use of each span of an expanded node.
-    let mut uses: HashMap<Span, (usize, ExprId)> = HashMap::new();
+    let mut innermost: HashMap<Span, (usize, ExprId)> = HashMap::new();
     for id in ast.all_exprs() {
         let Some(Provenance::Expanded {
             use_,
@@ -1558,12 +1571,12 @@ pub(crate) fn label_expanded(db: &Database, diagnostics: Vec<Diagnostic>) -> Vec
             continue;
         };
         let level = chain_of(ast, *use_).len();
-        let entry = uses.entry(*span).or_insert((level, *use_));
+        let entry = innermost.entry(*span).or_insert((level, *use_));
         if level > entry.0 {
             *entry = (level, *use_);
         }
     }
-    if uses.is_empty() {
+    if innermost.is_empty() {
         return diagnostics;
     }
     diagnostics
@@ -1572,7 +1585,7 @@ pub(crate) fn label_expanded(db: &Database, diagnostics: Vec<Diagnostic>) -> Vec
             let Some(label) = diagnostic.primary_label().map(PrimaryLabel::span) else {
                 return diagnostic;
             };
-            let Some(&(_, use_)) = uses.get(&label) else {
+            let Some(&(_, use_)) = innermost.get(&label) else {
                 return diagnostic;
             };
             let chain = chain_of(ast, use_);

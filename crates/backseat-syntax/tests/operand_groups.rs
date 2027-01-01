@@ -151,15 +151,25 @@ fn grouping(expression: &Expr) -> String {
         Expr::Comptime(comptime) => {
             format!("comptime {}", grouping(&comptime.operand().unwrap()))
         }
-        other => other
-            .syntax()
-            .descendants_with_tokens()
-            .filter_map(rowan::NodeOrToken::into_token)
-            .filter(|token| !token.kind().is_trivia())
-            .map(|token| token.text().to_owned())
-            .collect::<Vec<_>>()
-            .join(" "),
+        Expr::Literal(_)
+        | Expr::NameRef(_)
+        | Expr::Unsafe(_)
+        | Expr::Unit(_)
+        | Expr::TokenSequence(_)
+        | Expr::Class(_) => other_text(expression),
     }
+}
+
+/// The non-trivia tokens of `expression`, separated by spaces.
+fn other_text(expression: &Expr) -> String {
+    expression
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(rowan::NodeOrToken::into_token)
+        .filter(|token| !token.kind().is_trivia())
+        .map(|token| token.text().to_owned())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The diagnostics of `parsed`: code, message, labeled text, notes.

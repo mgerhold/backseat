@@ -93,7 +93,7 @@ impl Program {
         let db = Database::from_project(
             Project::single_file(
                 text.as_str(),
-                backseat_ast::lower(&parse).unwrap(),
+                backseat_ast::lower(parse).unwrap(),
                 parse.diagnostics().clone(),
             )
             .with_core_file(core),
