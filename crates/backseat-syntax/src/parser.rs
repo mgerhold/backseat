@@ -623,7 +623,10 @@ pub enum Fragment {
 
 /// Lexes `text`, the text of the file `file`, and parses it as `fragment`,
 /// with each splice `$(…)` accepted as one unit where an expression, a type
-/// or a name may stand (decision 0021, §15).
+/// or a name may stand (decision 0021, §15). The bodies are parsed with the
+/// operators of `environment`: the formatter passes the operator set of the
+/// module in which the literal is written (decision 0032, §17, "Literal
+/// contents").
 ///
 /// This is the parse mode of the formatter for the contents of a
 /// token-sequence literal (owner, #339): it decides whether they are
@@ -648,6 +651,7 @@ pub fn parse_with_splices(
     file: FileId,
     text: &str,
     fragment: Fragment,
+    environment: &OperatorEnvironment,
 ) -> Result<Parse, TextTooLargeError> {
     let lexed = lex(file, text)?;
     let level = match fragment {
@@ -656,7 +660,7 @@ pub fn parse_with_splices(
     };
     Ok(parse_expressions(
         &structure(file, TextSize::new(0), &lexed, level, true, Tokens::Written),
-        &OperatorEnvironment::new(),
+        environment,
         true,
     ))
 }

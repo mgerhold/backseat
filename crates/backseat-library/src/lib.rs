@@ -115,7 +115,9 @@ pub use embedded::{
 use backseat_base::{FileId, ModulePath, Span, TextRange};
 use backseat_diagnostics::{Diagnostic, Edit, Suggestion};
 use backseat_syntax::cst::{OperatorDecl, PrecedenceDecl, QualifiedName, SourceFile};
-use backseat_syntax::{Associativity, Fixity, GroupId, OperatorEnvironment, SyntaxToken};
+use backseat_syntax::{
+    Associativity, Fixity, GroupId, OperatorEnvironment, SyntaxToken, TextTooLargeError,
+};
 
 /// `E0004`: a name, an operator or an operator import defined more than
 /// once.
@@ -399,6 +401,41 @@ pub fn build(program: &Program<'_>) -> OperatorSets {
         environments,
         diagnostics: builder.diagnostics,
     }
+}
+
+/// Builds the operator set of every module of `modules`, a program given in
+/// `mode`, with the embedded `core` mounted as the module `core` in the file
+/// `core` (decision 0033, §2, §11): its exported operators and groups form
+/// the prelude, and operator imports from `core` resolve against it, also
+/// in a single file.
+///
+/// This is [`build`] for callers that have only the program's own modules:
+/// the formatter and the language server's syntax services, which need the
+/// environments and not `core`'s. The result has one environment per module
+/// of `modules`, in their order, and the builder's diagnostics, those about
+/// `core` included. The file `core` is only used for spans; it must differ
+/// from the files of `modules`.
+///
+/// # Errors
+///
+/// Never in practice: parsing `core`'s embedded text fails only for a text
+/// longer than `u32::MAX` bytes.
+pub fn build_with_core(
+    mut modules: Vec<ModuleSource<'_>>,
+    mode: Mode,
+    core: FileId,
+) -> Result<OperatorSets, TextTooLargeError> {
+    let structure = backseat_syntax::parse_structure(core, core_text())?;
+    let count = modules.len();
+    modules.push(ModuleSource::new(
+        ModulePath::new([CORE_MODULE]),
+        core,
+        core_text(),
+        structure.source_file(),
+    ));
+    let mut sets = build(&Program::new(modules, mode).with_core(count));
+    sets.environments.truncate(count);
+    Ok(sets)
 }
 
 impl<'text> Builder<'_, 'text> {
