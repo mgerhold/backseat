@@ -12,6 +12,7 @@ use backseat_base::{ModulePath, SourceMap};
 use backseat_diagnostics::{ColorMode, Renderer};
 
 use super::*;
+use crate::tracking::Computed;
 use crate::{Capability, Environment, ExecutionPolicy, Project, Value};
 
 /// The declarations that the tests add to `core`: the groups and the
@@ -248,5 +249,276 @@ function main() ~> I32 {
             .any(|note| note == "all expansions of this use share one budget of 1000 steps"),
         "{rendered}"
     );
+    insta::assert_snapshot!(rendered);
+}
+
+/// The written operator uses of the program, in the order of their IDs.
+fn written_uses(db: &Database) -> Vec<ExprId> {
+    let ast = db.program_now();
+    ast.all_exprs()
+        .filter(|&id| {
+            matches!(ast.expr(id), Some(Expr::Operator { .. }))
+                && matches!(ast.provenance(id), Some(Provenance::Source(_)))
+        })
+        .collect()
+}
+
+/// A transformer that keeps its right operand, with the groups it needs.
+const KEEP_RIGHT: &str = "precedence Joining;
+
+infix operator <> (Joining, left) = join;
+
+function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    rhs
+}
+";
+
+#[test]
+fn an_expansion_is_reused_while_valid() {
+    // Decision 0034, §8; decision 0027, §12: `value`'s use expands when the first block
+    // builds it; the injection of the unrelated `other` does not discard it, so the second
+    // block reuses it.
+    let text = format!(
+        "{KEEP_RIGHT}
+function value() ~> I32 {{
+    1 <> 2
+}}
+
+comptime {{
+    value();
+    inject(`{{ function other() ~> I32 {{ 3 }} }}`);
+}}
+
+comptime {{
+    value();
+}}
+
+function main() ~> I32 {{
+    value()
+}}
+"
+    );
+    let analyzed = Analyzed::new(&text, "");
+    assert_eq!(analyzed.interpreted("main"), Value::I32(2));
+    let [use_] = written_uses(&analyzed.db)[..] else {
+        panic!("expected one use");
+    };
+    let counters = analyzed.db.tracker().counters();
+    assert_eq!(counters.computations(Computed::Expansion(use_)), 1);
+    assert_eq!(counters.discards(Computed::Expansion(use_)), 0);
+}
+
+#[test]
+fn an_event_that_changes_what_a_run_read_discards_the_expansion() {
+    // Decision 0034, §8: the run of `count`'s use reads the fields of `Point` so far; the
+    // injection of `y` changes them, so the second block expands the use again and sees two
+    // fields, while the first saw one.
+    let text = "precedence Joining;
+
+infix operator <> (Joining, left) = fields;
+
+function fields(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ $(field_count(Point)) }`
+}
+
+class Point {
+    x: I32;
+
+    function count() ~> I32 {
+        1 <> 2
+    }
+
+    comptime {
+        inject(`{ function first() ~> I32 { $(Self::count()) } }`);
+        inject(`{ y: I32; }`);
+    }
+
+    comptime {
+        inject(`{ function second() ~> I32 { $(Self::count()) } }`);
+    }
+}
+
+function main() ~> I32 {
+    0
+}
+";
+    let analyzed = Analyzed::new(text, "");
+    assert_eq!(analyzed.rendered(), "");
+    let static_value = |name: &str| {
+        let Some(Definition::Class(point)) = analyzed.db.lookup("Point").unwrap() else {
+            panic!("expected the class");
+        };
+        let function = analyzed
+            .db
+            .program()
+            .unwrap()
+            .class(point)
+            .unwrap()
+            .members()
+            .iter()
+            .find_map(|member| match member {
+                backseat_ast::MemberId::Function(function)
+                    if analyzed
+                        .db
+                        .program()
+                        .unwrap()
+                        .function(*function)
+                        .and_then(|function| function.name())
+                        .is_some_and(|ident| ident.text() == name) =>
+                {
+                    Some(*function)
+                }
+                _ => None,
+            })
+            .unwrap();
+        analyzed.db.interpret(function).unwrap().unwrap()
+    };
+    assert_eq!(static_value("first"), Value::I32(1));
+    assert_eq!(static_value("second"), Value::I32(2));
+    let [use_] = written_uses(&analyzed.db)[..] else {
+        panic!("expected one use");
+    };
+    let counters = analyzed.db.tracker().counters();
+    assert_eq!(counters.computations(Computed::Expansion(use_)), 2);
+    assert_eq!(counters.discards(Computed::Expansion(use_)), 1);
+}
+
+#[test]
+fn the_record_of_an_expansion_holds_the_keys_of_its_bound_names() {
+    // Decision 0034, §8; decision 0035, §10: `join`'s output binds `#combine`, a lookup of
+    // `join`'s body, so the expansion, computed while the module is constructed, depends on
+    // the name `combine` of the module.
+    let text = "precedence Joining;
+
+infix operator <> (Joining, left) = join;
+
+function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ #combine($(lhs), $(rhs)) }`
+}
+
+function combine(lhs: I32, rhs: I32) ~> I32 {
+    rhs
+}
+
+function value() ~> I32 {
+    1 <> 2
+}
+
+comptime {
+    value();
+}
+
+function main() ~> I32 {
+    value()
+}
+";
+    let analyzed = Analyzed::new(text, "");
+    assert_eq!(analyzed.interpreted("main"), Value::I32(2));
+    let [use_] = written_uses(&analyzed.db)[..] else {
+        panic!("expected one use");
+    };
+    let db = &analyzed.db;
+    let entry = db.expansions().memo.peek(db.tracker(), &use_).unwrap();
+    let module = db.program_now().modules().next().unwrap();
+    assert!(
+        entry
+            .record()
+            .has(&crate::tracking::Key::Name(module, "combine".into())),
+        "{:?}",
+        entry.record().keys().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_canceled_run_memoizes_nothing() {
+    // Decision 0034, §5: a run canceled when the host serves `pick` stops the analysis and
+    // memoizes no expansion; the next analysis expands the use again.
+    let text = "precedence Joining;
+
+infix operator <> (Joining, left) = join;
+
+function pick(tokens: TokenSequence) ~> TokenSequence {
+    tokens
+}
+
+function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    pick(rhs)
+}
+
+function main() ~> I32 {
+    1 <> 2
+}
+";
+    let analyzed = Analyzed::new(text, "");
+    let db = &analyzed.db;
+    let Some(Definition::Function(pick)) = db.lookup_now("pick") else {
+        panic!("expected `pick`");
+    };
+    db.cancel_at(crate::evaluation::CancelPoint::Host(pick));
+    assert_eq!(db.diagnostics().map(|_| ()), Err(crate::Canceled));
+    assert_eq!(db.expansions().memo_len(), 0);
+    db.execution_policy().cancellation.reset();
+    assert_eq!(analyzed.interpreted("main"), Value::I32(2));
+    assert_eq!(db.expansions().memo_len(), 1);
+}
+
+#[test]
+fn a_run_reads_no_variable_even_when_the_policy_grants_it() {
+    // Decision 0034, §5: transformers are granted nothing, whatever the policy grants.
+    let text = "precedence Joining;
+
+infix operator <> (Joining, left) = join;
+
+function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    read_env(`{ N }`);
+    rhs
+}
+
+function main() ~> I32 {
+    1 <> 2
+}
+";
+    let analyzed = Analyzed::new(text, "").with_n("3");
+    let diagnostics = analyzed.db.diagnostics().unwrap();
+    let [diagnostic] = diagnostics else {
+        panic!("expected one diagnostic:\n{}", analyzed.rendered());
+    };
+    assert_eq!(
+        diagnostic
+            .code()
+            .map(backseat_diagnostics::DiagnosticCode::as_str),
+        Some("E0045")
+    );
+    assert_eq!(diagnostic.notes(), ["transformers are granted nothing"]);
+    assert_eq!(diagnostic.help(), Vec::<String>::new());
+}
+
+#[test]
+fn a_run_during_another_evaluation_is_one_level_of_nesting() {
+    // Decision 0034, §5: `value`'s body is checked when the block's run calls it, so the run
+    // of its use nests one level below the block; with a limit of one level it is `E0044`
+    // (an evaluation nested too deeply), the chain naming the run.
+    let text = format!(
+        "{KEEP_RIGHT}
+function value() ~> I32 {{
+    1 <> 2
+}}
+
+comptime {{
+    value();
+}}
+
+function main() ~> I32 {{
+    0
+}}
+"
+    );
+    let mut analyzed = Analyzed::new(&text, "");
+    analyzed.db.set_execution_policy(ExecutionPolicy {
+        max_evaluation_nesting: 1,
+        ..ExecutionPolicy::default()
+    });
+    let rendered = analyzed.rendered();
+    assert!(rendered.contains("[E0044]"), "{rendered}");
     insta::assert_snapshot!(rendered);
 }

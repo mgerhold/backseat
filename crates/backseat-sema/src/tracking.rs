@@ -787,6 +787,13 @@ impl<K: Clone + Eq + Hash, V> Memo<K, V> {
         Some(entry)
     }
 
+    /// The latest memoized result of `key`, valid or not, without
+    /// computing or recording anything: for results of the construction
+    /// that are read after it ended, when no event can change them again.
+    pub(crate) fn latest(&self, key: &K) -> Option<Rc<Entry<V>>> {
+        self.entries.borrow().get(key).cloned()
+    }
+
     /// The memoized result of `key` if it is valid, without computing or
     /// recording anything.
     pub(crate) fn peek(&self, tracker: &Tracker, key: &K) -> Option<Rc<Entry<V>>> {

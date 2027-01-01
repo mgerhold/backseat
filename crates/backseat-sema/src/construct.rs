@@ -633,7 +633,7 @@ fn construct_modules(db: &Database) -> Result<(), Canceled> {
     scheduler::construct_all(db)?;
     // The uses that no evaluation checked expand now, so that the
     // constructed program holds every expansion (decision 0034, §4, §8).
-    crate::expansion::expand_all(db);
+    crate::expansion::expand_all(db)?;
     let program = construction.store.borrow_mut().take().map_or_else(
         || db.ast().clone(),
         |store| Rc::try_unwrap(store).unwrap_or_else(|shared| (*shared).clone()),

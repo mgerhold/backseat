@@ -747,19 +747,42 @@ pub(crate) fn expand_block(db: &Database, block: backseat_ast::ComptimeBlockId) 
 /// Expands every outermost use of the root expression `root` that is not
 /// expanded yet, or whose expansion an event discarded, while the program
 /// is constructed (see the [module documentation](self#expansion)).
+///
+/// A canceled run leaves its use unexpanded; the cancellation flag stays
+/// set, so the analysis ends as canceled ([`expand_all`] reports it at the
+/// latest).
 pub(crate) fn ensure_expanded(db: &Database, root: ExprId) {
+    // The caller's result is computed either way; a cancellation is
+    // reported by the construction (see above).
+    if try_ensure_expanded(db, root).is_err() {
+        db.tracker().mark_context();
+    }
+}
+
+/// Like [`ensure_expanded`], but returns whether a run was canceled.
+///
+/// # Errors
+///
+/// Returns [`crate::evaluation::Canceled`] if a run was canceled.
+fn try_ensure_expanded(db: &Database, root: ExprId) -> Result<(), crate::evaluation::Canceled> {
     if db.is_constructed() || !db.construction().is_running() {
-        return;
+        return Ok(());
     }
     let uses = outermost_uses(db.program_now(), root);
     let mut changed = false;
+    let mut canceled = false;
     for use_ in uses {
         let before = linked(db, use_);
-        expanded(db, use_);
+        canceled |= expanded(db, use_).is_err();
         changed |= linked(db, use_) != before;
     }
     if changed {
         db.advance_for_expansion();
+    }
+    if canceled {
+        Err(crate::evaluation::Canceled)
+    } else {
+        Ok(())
     }
 }
 
@@ -771,12 +794,20 @@ fn linked(db: &Database, use_: ExprId) -> Option<ExprId> {
 }
 
 /// The expansion of the outermost use `use_`: its diagnostics, computed now
-/// unless valid, or `None` if it is being computed or was canceled.
-fn expanded(db: &Database, use_: ExprId) -> Option<Rc<[Diagnostic]>> {
+/// unless valid, or `None` if it is being computed.
+///
+/// # Errors
+///
+/// Returns [`crate::evaluation::Canceled`] if a run was canceled: nothing
+/// is memoized.
+fn expanded(
+    db: &Database,
+    use_: ExprId,
+) -> Result<Option<Rc<[Diagnostic]>>, crate::evaluation::Canceled> {
     let expansions = db.expansions();
     if expansions.in_progress.borrow().contains(&use_) {
         expansions.reentered.borrow_mut().insert(use_);
-        return None;
+        return Ok(None);
     }
     expansions.in_progress.borrow_mut().insert(use_);
     let entry = expansions
@@ -785,12 +816,16 @@ fn expanded(db: &Database, use_: ExprId) -> Option<Rc<[Diagnostic]>> {
             expand_outermost(db, use_)
         });
     expansions.in_progress.borrow_mut().remove(&use_);
-    entry.ok().map(|entry| Rc::clone(&entry.value))
+    entry.map(|entry| Some(Rc::clone(&entry.value)))
 }
 
 /// Expands every use of the program that is not expanded yet, at the end
 /// of the construction, until no new use appears.
-pub(crate) fn expand_all(db: &Database) {
+///
+/// # Errors
+///
+/// Returns [`crate::evaluation::Canceled`] if a run was canceled.
+pub(crate) fn expand_all(db: &Database) -> Result<(), crate::evaluation::Canceled> {
     loop {
         let roots: Vec<ExprId> = db.body_scopes().all_roots().collect();
         let ast = db.program_now();
@@ -801,14 +836,14 @@ pub(crate) fn expand_all(db: &Database) {
             })
         });
         if !pending {
-            return;
+            return Ok(());
         }
         let before = db.expansions().memo_len();
         for root in roots {
-            ensure_expanded(db, root);
+            try_ensure_expanded(db, root)?;
         }
         if db.expansions().memo_len() == before {
-            return;
+            return Ok(());
         }
     }
 }
@@ -830,11 +865,16 @@ pub(crate) fn use_diagnostics(db: &Database, use_: ExprId) -> Vec<Diagnostic> {
     ) {
         return Vec::new();
     }
-    db.expansions()
-        .memo
-        .read(db.tracker(), &use_)
-        .map(|entry| entry.value.to_vec())
-        .unwrap_or_default()
+    let expansions = db.expansions();
+    // After construction, the latest expansion is the one linked into the
+    // program, even if a later event of the construction discarded it (in
+    // conservative mode, every event does): nothing expands it again.
+    let entry = if db.is_constructed() {
+        expansions.memo.latest(&use_)
+    } else {
+        expansions.memo.read(db.tracker(), &use_)
+    };
+    entry.map(|entry| entry.value.to_vec()).unwrap_or_default()
 }
 
 /// The root of the expansion of the use `use_`, if it is expanded; reading
