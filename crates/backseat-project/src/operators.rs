@@ -22,11 +22,13 @@ use backseat_syntax::{OperatorEnvironment, Parse, TextTooLargeError};
 pub(crate) type Source<'text> = (ModulePath, FileId, &'text str);
 
 /// Parses the modules `sources` of a program given in `mode` through the
-/// three stages, with the embedded `core` library mounted as the file
-/// `core` (which the caller added to its source map after the program's
-/// files, `backseat_library::add_core`), and returns, for each module in
-/// the order given, its parse and its diagnostics: those of the parse and
-/// those of the builder that label its file, ordered by position.
+/// three stages.
+///
+/// The embedded `core` library is mounted as the file `core`, which the
+/// caller added to its source map after the program's files
+/// (`backseat_library::add_core`). Returns, for each module in the order
+/// given, its parse and its diagnostics: those of the parse and those of
+/// the builder that label its file, ordered by position.
 ///
 /// # Errors
 ///
@@ -78,11 +80,11 @@ pub(crate) fn parse_program(
 }
 
 /// Parses the single source file `file` with the text `text` through the
-/// three stages (decision 0033, §11), with the embedded `core` library
-/// mounted as the file `core`, which the caller added to its source map
-/// after `file` (`backseat_library::add_core`).
+/// three stages (decision 0033, §11).
 ///
-/// Its operator set comes from its own declarations and the prelude, and
+/// The embedded `core` library is mounted as the file `core`, which the
+/// caller added to its source map after `file`
+/// (`backseat_library::add_core`). The file's operator set comes from its own declarations and the prelude, and
 /// its operator imports from `core` resolve against the mounted `core`
 /// (no `E0065`, an import in a single file). Returns the parse and its
 /// diagnostics, the builder's included.

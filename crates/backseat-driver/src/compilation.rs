@@ -197,8 +197,8 @@ impl Compilation {
         // The embedded `core` library follows the file (decision 0033-core-library-and-prelude,
         // §13), so its diagnostics and locations render as `<core>/core.bs`.
         let core = backseat_library::add_core(&mut sources)?;
-        let (parse, syntax_diagnostics) = backseat_project::parse_single_file(file, &text, core)
-            .map_err(InternalError::from)?;
+        let (parse, syntax_diagnostics) =
+            backseat_project::parse_single_file(file, &text, core).map_err(InternalError::from)?;
         let ast = backseat_ast::lower(&parse).map_err(InternalError::from)?;
         let project = Project::single_file(text, ast, syntax_diagnostics).with_core_file(core);
         let mut database = Database::from_project(project);

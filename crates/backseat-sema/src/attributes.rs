@@ -336,7 +336,10 @@ fn class_attributes(db: &Database, class: ClassId, diagnostics: &mut Vec<Diagnos
 fn report(db: &Database, attributes: &[AttributeId], diagnostics: &mut Vec<Diagnostic>) {
     let ast = db.program_now();
     for &id in attributes {
-        if ast.attribute(id).is_some_and(backseat_ast::Attribute::is_intrinsic) {
+        if ast
+            .attribute(id)
+            .is_some_and(backseat_ast::Attribute::is_intrinsic)
+        {
             diagnostics.extend(crate::library::outside_core(db, id));
         }
     }

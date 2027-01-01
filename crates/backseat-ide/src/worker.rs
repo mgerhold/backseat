@@ -626,8 +626,8 @@ fn analyze_single_file(document: &OpenFile, flag: &CancellationFlag, hooks: &Hoo
         return Outcome::Canceled;
     }
     hooks.reach(PausePoint::BeforeAnalysis);
-    let project = Project::single_file(&*document.text, ast, syntax_diagnostics)
-        .with_core_file(core);
+    let project =
+        Project::single_file(&*document.text, ast, syntax_diagnostics).with_core_file(core);
     let mut database = Database::from_project(project);
     configure(&mut database, flag, hooks);
     let Ok(diagnostics) = database.diagnostics() else {
