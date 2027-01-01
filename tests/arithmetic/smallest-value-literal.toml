@@ -1,0 +1,13 @@
+# There are no negative literals (decision 0032 §16): `-2147483648` is the prefix `-` applied to
+# `2147483648`, which is `E0009` (an integer literal out of range) on `2147483648`, with the help
+# ``the smallest `I32` is written `-2147483647 - 1` `` (pinned by `backseat-sema`'s tests).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0009"
+message = "integer literal `2147483648` is out of range for `I32`"
+line = 2
+column = 6

@@ -19,6 +19,8 @@ struct Program {
     db: Database,
     /// The cursor positions: the file and offset of each marker, in order.
     cursors: Vec<(backseat_base::FileId, TextSize)>,
+    /// The file of `core`.
+    core: backseat_base::FileId,
 }
 
 /// `text` without its cursor markers, and the offset of each marker.
@@ -103,6 +105,7 @@ impl Program {
             sources,
             db,
             cursors,
+            core,
         }
     }
 
@@ -147,6 +150,7 @@ impl Program {
             sources,
             db: Database::from_project(project.with_core_file(core)),
             cursors,
+            core,
         }
     }
 
@@ -227,6 +231,15 @@ impl Program {
             }
         }
         lines.join("\n")
+    }
+
+    /// Adds a cursor in `core`'s text at the offset `offset` after the first occurrence of
+    /// `needle`.
+    fn with_core_cursor(mut self, needle: &str, offset: usize) -> Self {
+        let start = backseat_library::core_text().find(needle).unwrap() + offset;
+        self.cursors
+            .push((self.core, TextSize::new(u32::try_from(start).unwrap())));
+        self
     }
 
     /// What the queries answer at each cursor, separated by blank lines.
@@ -604,5 +617,20 @@ fn operator_uses_imports_and_declarations_answer_with_the_declaration() {
              function quoted() ~> TokenSequence {\n    `{ 1 ⌖<> 2 }`\n}\n",
         ),
     ]);
+    insta::assert_snapshot!(program.at_cursors());
+}
+
+#[test]
+fn the_operators_of_core_answer_with_their_declarations_in_core() {
+    // Decision 0034, §12, with decision 0033, §13: the operator tokens of uses of `core`'s
+    // operators through the prelude denote their declarations in `core`, with their
+    // documentation and their location in `<core>/core.bs`. In `core` itself, the bound names of
+    // the transformers' literals answer for the intrinsics they bind (decision 0035, §9).
+    let program = Program::single(
+        "function id(x: I32) ~> I32 {\n    x\n}\n\n\
+         function main() ~> I32 {\n    1 ⌖+ 2 ⌖* ⌖-3 ⌖- 4 ⌖|> id\n}\n",
+    )
+    .with_core_cursor("#add_i32", 1)
+    .with_core_cursor("#neg_i32", 1);
     insta::assert_snapshot!(program.at_cursors());
 }

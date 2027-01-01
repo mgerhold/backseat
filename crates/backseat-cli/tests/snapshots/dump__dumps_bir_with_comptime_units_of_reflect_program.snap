@@ -27,7 +27,7 @@ function comptime@4:5() ~> Unit {
     bb0:
         %3 = intrinsic field_count(const Point: Type) on_return bb1
     bb1:
-        %2 = splice literal0(copy %3) on_return bb2
+        %2 = splice literal5(copy %3) on_return bb2
     bb2:
         %1 = intrinsic inject(copy %2) on_return bb3
     bb3:

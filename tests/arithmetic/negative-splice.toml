@@ -1,0 +1,9 @@
+# A negative splice that runs (decision 0035 §12, Examples "Splicing a negative value"): `$(n)`
+# with `n = 0 - 3` is spliced as `-` `3` in an invisible group, so `f` returns `(-3) * 2`, which is
+# -6 (exit status 250), through `core`'s prefix `-` and `*`.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 250

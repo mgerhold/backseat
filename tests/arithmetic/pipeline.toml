@@ -1,0 +1,9 @@
+# The pipeline (decision 0033 §4): `x |> f |> g` is `g(f(x))`, and `|>` binds lowest, so
+# `1 + 2 |> double |> increment` is `increment(double(1 + 2))`, which is 7 (not 8, the other
+# order, or 6, with `|>` tighter than `+`).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 7

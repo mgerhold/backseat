@@ -563,20 +563,21 @@ fn an_operator_use_without_a_declaration_is_an_internal_error() {
     // every use names a declaration (decision 0034, §1); an operator node
     // without one is a compiler bug (`E0034`, an internal compiler error),
     // labeled on the operator. No source program reaches it, so the AST is
-    // built with an environment of its own.
+    // built with an environment of its own, with operators that `core`
+    // does not declare.
     let mut environment = backseat_syntax::OperatorEnvironment::new();
-    let additive = environment.add_group("Additive");
-    let negation = environment.add_group("Negation");
-    environment.add_relation(negation, additive).unwrap();
-    environment.add_infix("+", additive, backseat_syntax::Associativity::Left);
-    environment.add_prefix("-", negation);
+    let joining = environment.add_group("Joining");
+    let tilde = environment.add_group("Tilde");
+    environment.add_relation(tilde, joining).unwrap();
+    environment.add_infix("<>", joining, backseat_syntax::Associativity::Left);
+    environment.add_prefix("~", tilde);
     for (text, operator) in [
-        ("function main() ~> I32 { 1 + 2 }", "+"),
-        ("function main() ~> I32 { -(1) }", "-"),
-        ("function main() ~> I32 { comptime 1 + 2 }", "+"),
+        ("function main() ~> I32 { 1 <> 2 }", "<>"),
+        ("function main() ~> I32 { ~(1) }", "~"),
+        ("function main() ~> I32 { comptime 1 <> 2 }", "<>"),
         (
-            "function f(x: I32) ~> I32 { x }\nfunction main() ~> I32 { f(-1) }",
-            "-",
+            "function f(x: I32) ~> I32 { x }\nfunction main() ~> I32 { f(~1) }",
+            "~",
         ),
     ] {
         let mut sources = SourceMap::new();
@@ -599,7 +600,7 @@ fn an_operator_use_without_a_declaration_is_an_internal_error() {
         assert_eq!(label.message(), Some("no declaration of this operator"));
         assert_eq!(
             usize::from(label.span().range().start()),
-            text.find(operator).unwrap(),
+            text.rfind(operator).unwrap(),
             "{text}"
         );
     }

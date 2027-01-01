@@ -1,0 +1,69 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: dump
+---
+function fn0 double(%1: I32) ~> I32 {
+    local %0: I32 // return place
+    local %1: I32 // parameter x
+    bb0:
+        %0 = intrinsic mul_i32(copy %1, const 2: I32) on_return bb1
+    bb1:
+        return
+}
+
+function fn1 main() ~> I32 {
+    local %0: I32 // return place
+    local %1: I32
+    local %2: I32
+    bb0:
+        %2 = intrinsic neg_i32(const 2: I32) on_return bb1
+    bb1:
+        %1 = intrinsic add_i32(const 1: I32, copy %2) on_return bb2
+    bb2:
+        %0 = call const fn0(copy %1) on_return bb3
+    bb3:
+        return
+}
+
+// compile-time evaluation units
+
+// functions called at compile time
+
+function fn2 core::add(%1: TokenSequence, %2: TokenSequence) ~> TokenSequence {
+    local %0: TokenSequence // return place
+    local %1: TokenSequence // parameter lhs
+    local %2: TokenSequence // parameter rhs
+    bb0:
+        %0 = splice literal0(copy %1, copy %2) on_return bb1
+    bb1:
+        return
+}
+
+function fn4 core::multiply(%1: TokenSequence, %2: TokenSequence) ~> TokenSequence {
+    local %0: TokenSequence // return place
+    local %1: TokenSequence // parameter lhs
+    local %2: TokenSequence // parameter rhs
+    bb0:
+        %0 = splice literal2(copy %1, copy %2) on_return bb1
+    bb1:
+        return
+}
+
+function fn5 core::negate(%1: TokenSequence) ~> TokenSequence {
+    local %0: TokenSequence // return place
+    local %1: TokenSequence // parameter operand
+    bb0:
+        %0 = splice literal3(copy %1) on_return bb1
+    bb1:
+        return
+}
+
+function fn6 core::pipe(%1: TokenSequence, %2: TokenSequence) ~> TokenSequence {
+    local %0: TokenSequence // return place
+    local %1: TokenSequence // parameter lhs
+    local %2: TokenSequence // parameter rhs
+    bb0:
+        %0 = splice literal4(copy %2, copy %1) on_return bb1
+    bb1:
+        return
+}

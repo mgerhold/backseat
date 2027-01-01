@@ -1,0 +1,12 @@
+# An overflow at compile time is a program error (decision 0033 §6, Examples "Overflow"):
+# `E0082` (arithmetic overflow), labeled "overflows here" on the use as written.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0082"
+message = "arithmetic overflow: `2147483647 + 1` does not fit in `I32`"
+line = 1
+column = 35

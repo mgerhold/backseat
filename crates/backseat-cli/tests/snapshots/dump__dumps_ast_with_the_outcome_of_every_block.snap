@@ -27,12 +27,12 @@ file @ file #0 0..224
               token: Whitespace " " @ 54..55
               token: RBrace "}" @ 55..56
               token: Whitespace " " @ 56..57
-  function: fn13 @ 25..56 injected by comptime@1:1 at 2:5
+  function: fn18 @ 25..56 injected by comptime@1:1 at 2:5
     name: "answer" @ 34..40
-    params: params13 @ 40..42
-    return type: type29 name "I32" @ 46..49
-    body: block16 @ 50..56
-      tail: expr25 int 42 @ 52..54
+    params: params18 @ 40..42
+    return type: type43 name "I32" @ 46..49
+    body: block21 @ 50..56
+      tail: expr39 int 42 @ 52..54
   comptime block: comptime1 comptime@5:1 @ 65..153 rolled back
     body: block1 @ 74..153
       statement: stmt1 expression @ 80..125

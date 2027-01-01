@@ -240,14 +240,14 @@ function main() ~> I32 {
 }
 ```
 
-The two direct calls in `fresh` create two distinct types, so `same_type` is 0. `Memoize(Box)` records the type of the first call with the argument `I32` and returns it for the second, so `shared` returns 1, which `main` returns. The language has no operators yet, so the BIR dump shows both results as constants:
+The two direct calls in `fresh` create two distinct types, so `same_type` is 0. `Memoize(Box)` records the type of the first call with the argument `I32` and returns it for the second, so `shared` returns 1, which `main` returns. Both `comptime` expressions are evaluated at compile time, so the BIR dump shows their results as constants; it holds only the functions that `main` reaches at runtime:
 
 ```sh
 cargo run -q -p backseat-cli -- build examples/factories.bs
 ./examples/factories
 echo $?   # 1
 cargo run -q -p backseat-cli -- dump bir examples/factories.bs
-# in `fresh`: %0 = const 0: I32; in `shared`: %0 = const 1: I32
+# in `shared`: %0 = const 1: I32 (`fresh` is not reached at runtime)
 ```
 
 The fixtures in [`tests/classes/`](tests/classes/), [`tests/reflection/`](tests/reflection/) and [`tests/factories/`](tests/factories/) show more cases with their diagnostics, for example a field index out of range (`E0056`), a value that cannot be spliced (`E0057`), a class used as a parameter type (`E0058`), a missing static function (`E0059`), an argument that cannot be memoized (`E0060`) and a class that contains itself (`E0061`).

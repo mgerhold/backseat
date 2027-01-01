@@ -1,0 +1,9 @@
+# `core`'s checked arithmetic (decision 0033 §4; decision 0031 §15): `*` binds tighter than `+`
+# and `-`, prefix `-` tighter than `*`, and `+` and `-` are left-associative, so
+# `2 + 3 * 4 - -1 - 5` is `((2 + (3 * 4)) - (-1)) - 5`, which is 10.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 10

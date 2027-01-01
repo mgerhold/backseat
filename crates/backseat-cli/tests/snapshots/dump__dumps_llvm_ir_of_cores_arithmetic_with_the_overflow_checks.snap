@@ -1,0 +1,103 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: dump
+---
+; ModuleID = 'arithmetic.bs'
+source_filename = "arithmetic.bs"
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-musl"
+
+define internal i32 @double(i32 %arg1) {
+start:
+  %_0 = alloca i32, align 4
+  %_1 = alloca i32, align 4
+  store i32 %arg1, ptr %_1, align 4
+  br label %bb0
+
+bb0:                                              ; preds = %start
+  %copy = load i32, ptr %_1, align 4
+  %checked = call { i32, i1 } @llvm.smul.with.overflow.i32(i32 %copy, i32 2)
+  %result = extractvalue { i32, i1 } %checked, 0
+  %overflowed = extractvalue { i32, i1 } %checked, 1
+  br i1 %overflowed, label %overflow, label %no_overflow
+
+overflow:                                         ; preds = %bb0
+  call void @llvm.trap()
+  unreachable
+
+no_overflow:                                      ; preds = %bb0
+  store i32 %result, ptr %_0, align 4
+  br label %bb1
+
+bb1:                                              ; preds = %no_overflow
+  %result1 = load i32, ptr %_0, align 4
+  ret i32 %result1
+}
+
+define internal i32 @backseat.main() {
+start:
+  %_0 = alloca i32, align 4
+  %_1 = alloca i32, align 4
+  %_2 = alloca i32, align 4
+  br label %bb0
+
+bb0:                                              ; preds = %start
+  %checked = call { i32, i1 } @llvm.ssub.with.overflow.i32(i32 0, i32 2)
+  %result = extractvalue { i32, i1 } %checked, 0
+  %overflowed = extractvalue { i32, i1 } %checked, 1
+  br i1 %overflowed, label %overflow, label %no_overflow
+
+overflow:                                         ; preds = %bb0
+  call void @llvm.trap()
+  unreachable
+
+no_overflow:                                      ; preds = %bb0
+  store i32 %result, ptr %_2, align 4
+  br label %bb1
+
+bb1:                                              ; preds = %no_overflow
+  %copy = load i32, ptr %_2, align 4
+  %checked1 = call { i32, i1 } @llvm.sadd.with.overflow.i32(i32 1, i32 %copy)
+  %result2 = extractvalue { i32, i1 } %checked1, 0
+  %overflowed3 = extractvalue { i32, i1 } %checked1, 1
+  br i1 %overflowed3, label %overflow5, label %no_overflow4
+
+overflow5:                                        ; preds = %bb1
+  call void @llvm.trap()
+  unreachable
+
+no_overflow4:                                     ; preds = %bb1
+  store i32 %result2, ptr %_1, align 4
+  br label %bb2
+
+bb2:                                              ; preds = %no_overflow4
+  %copy6 = load i32, ptr %_1, align 4
+  %call = call i32 @double(i32 %copy6)
+  store i32 %call, ptr %_0, align 4
+  br label %bb3
+
+bb3:                                              ; preds = %bb2
+  %result7 = load i32, ptr %_0, align 4
+  ret i32 %result7
+}
+
+; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
+declare { i32, i1 } @llvm.smul.with.overflow.i32(i32, i32) #0
+
+; Function Attrs: cold noreturn nounwind memory(inaccessiblemem: write)
+declare void @llvm.trap() #1
+
+; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
+declare { i32, i1 } @llvm.ssub.with.overflow.i32(i32, i32) #0
+
+; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
+declare { i32, i1 } @llvm.sadd.with.overflow.i32(i32, i32) #0
+
+define i32 @main() {
+start:
+  %result = call i32 @backseat.main()
+  ret i32 %result
+}
+
+attributes #0 = { nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none) }
+attributes #1 = { cold noreturn nounwind memory(inaccessiblemem: write) }

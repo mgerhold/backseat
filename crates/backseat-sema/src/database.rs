@@ -233,12 +233,14 @@ struct Derived {
     /// The BIR function IDs of the static functions of created types
     /// (decision 0022-factories-and-identity, §6).
     created_functions: CreatedFunctions,
-    /// The BIR function IDs of the functions that compile-time evaluations
-    /// called (decision 0033-core-library-and-prelude, §14), for the
-    /// section of `dump bir --comptime`. Like the creation log, the set
-    /// belongs to the input revision: it only grows, and no rollback
+    /// The functions that compile-time evaluations called (decision
+    /// 0033-core-library-and-prelude, §14), for the section of `dump bir
+    /// --comptime`. They are kept as callables, not BIR function IDs: while
+    /// the program is constructed, the IDs are arena indices, which differ
+    /// from the IDs of the constructed program. Like the creation log, the
+    /// set belongs to the input revision: it only grows, and no rollback
     /// removes a call that happened.
-    called: RefCell<std::collections::BTreeSet<FuncId>>,
+    called: RefCell<HashSet<Callable>>,
     /// The memo tables of memoized factories and the use log (decision
     /// 0022-factories-and-identity, §8). Like the creation log, they belong
     /// to the input revision and are not part of the journal.
@@ -1829,15 +1831,30 @@ impl Database {
             return Ok(Ok(Vec::new()));
         }
         self.evaluation_units()?;
-        let called = self.derived.called.borrow().clone();
+        // The IDs of the constructed program.
+        let table = self.program_table();
+        let called = self
+            .derived
+            .called
+            .borrow()
+            .iter()
+            .filter_map(|&callable| match callable {
+                Callable::Created(function, handle) => self.created_func_id(function, handle),
+                Callable::Function(_) | Callable::Extern(_) => {
+                    table.as_ref().ok()?.callable_id(callable).ok()
+                }
+            })
+            .collect();
         bir::compile_time_functions(self, &called)
     }
 
     /// Records that a compile-time evaluation called the function with the
-    /// BIR function ID `id` (see
+    /// BIR function ID `id` as the program stands now (see
     /// [`functions_called_at_compile_time`](Self::functions_called_at_compile_time)).
     pub(crate) fn record_compile_time_call(&self, id: FuncId) {
-        self.derived.called.borrow_mut().insert(id);
+        if let Some(callable) = self.callable_of_now(id) {
+            self.derived.called.borrow_mut().insert(callable);
+        }
     }
 
     /// Runs the action "construct the program" to its end, unless it has
@@ -1923,14 +1940,10 @@ impl Database {
     /// Records that a compile-time evaluation called the function
     /// `function` (see [`record_compile_time_call`](Self::record_compile_time_call)).
     pub(crate) fn record_compile_time_call_of(&self, function: FunctionId) {
-        if let Some(id) = self
-            .program_table()
-            .as_ref()
-            .ok()
-            .and_then(|table| table.func_id(function).ok())
-        {
-            self.record_compile_time_call(id);
-        }
+        self.derived
+            .called
+            .borrow_mut()
+            .insert(Callable::Function(function));
     }
 
     /// The check of the declaration `decl` in the analysis of the
@@ -2314,8 +2327,8 @@ impl Database {
     }
 
     /// What `name` denotes in the prelude of the module `module`: an
-    /// exported declaration of `core` with that name (decision
-    /// 0033-core-library-and-prelude, §4, §9), with the lowest priority of
+    /// exported declaration or precedence group of `core` with that name
+    /// (decision 0033-core-library-and-prelude, §4, §9), with the lowest priority of
     /// a module's names. `core` itself has no prelude, and neither has a
     /// module whose file begins with `prelude = false;` (§8): it loses all
     /// prelude names, `I32` included.
@@ -2328,11 +2341,17 @@ impl Database {
         {
             return None;
         }
-        let decl = self.scope().declaration_decl(core, name)?;
-        if !crate::imports::is_exported(ast, decl) {
-            return None;
-        }
-        self.scope().declaration(core, name)
+        let definition = self.scope().declaration(core, name)?;
+        // A group of `core` is a prelude name too (§4), like its types and
+        // intrinsics, if it is exported.
+        let exported = match (&definition, self.scope().declaration_decl(core, name)) {
+            (_, Some(decl)) => crate::imports::is_exported(ast, decl),
+            (Definition::Group(group), None) => ast
+                .precedence(*group)
+                .is_some_and(backseat_ast::PrecedenceDecl::is_exported),
+            (_, None) => false,
+        };
+        exported.then_some(definition)
     }
 
     /// What the name `name` denotes among the declarations of `core`,

@@ -316,9 +316,9 @@ fn the_ast_dump_shows_the_injection_of_a_committed_block() {
         .iter()
         .position(|line| line.ends_with("injected by comptime@5:1 at 6:5"))
         .unwrap();
-    // The twelve functions of `core` (decision 0033-core-library-and-prelude, §2) are `fn2`–`fn13`
-    // in the store.
-    assert!(lines[answer].starts_with("  function: fn14 @ "), "{ast}");
+    // The seventeen functions of `core` (decision 0033-core-library-and-prelude, §2, §4) are
+    // `fn2`–`fn18` in the store.
+    assert!(lines[answer].starts_with("  function: fn19 @ "), "{ast}");
     let main = lines
         .iter()
         .position(|line| line.contains("\"main\""))
@@ -420,7 +420,7 @@ function main() ~> I32 {
     // In a single file, the note names no file.
     assert!(
         // The functions of `core` precede the injected one in the store.
-        point.contains("    function: fn16 @ 242..269 injected by Point::hook@4:5 at 16:5\n"),
+        point.contains("    function: fn21 @ 242..269 injected by Point::hook@4:5 at 16:5\n"),
         "{ast}"
     );
     assert!(

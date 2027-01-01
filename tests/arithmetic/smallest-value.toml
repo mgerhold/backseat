@@ -1,0 +1,8 @@
+# The smallest `I32` is written `-2147483647 - 1` (decision 0032 §16); adding the largest gives -1
+# (exit status 255).
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 255

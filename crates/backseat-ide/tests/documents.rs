@@ -171,8 +171,8 @@ fn invalid_comptime_let_syntax_in_an_open_document() {
 fn diagnostics_of_all_parsing_stages() {
     let mut store = DocumentStore::new();
     // A lexical error (`€`), a structural error (stray `}`) and an
-    // expression error (`+`), in source order.
-    let text = "function a() ~> I32 { € }\n}\nfunction b() ~> I32 { 1 + 2 }\n";
+    // expression error (`/`, which no module declares), in source order.
+    let text = "function a() ~> I32 { € }\n}\nfunction b() ~> I32 { 1 / 2 }\n";
     let document = store.open(id(), text, version(0)).unwrap();
     let messages: Vec<_> = document
         .diagnostics()
@@ -190,7 +190,7 @@ fn diagnostics_of_all_parsing_stages() {
         [
             ("unexpected character `€` (U+20AC)", "€"),
             ("expected a declaration, found `}`", "}"),
-            ("unknown operator `+`", "+"),
+            ("unknown operator `/`", "/"),
         ]
     );
 }

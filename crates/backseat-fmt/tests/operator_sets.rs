@@ -5,8 +5,9 @@
 //! operators and its imports from `core`, so a body that uses an operator imported from another
 //! module is kept as written.
 //!
-//! `core` declares no operators yet (decision 0033, §4; task 8, #496), so these tests use
-//! operators that the modules declare themselves.
+//! Most tests use operators that the modules declare themselves; `core`'s operators, active
+//! through the prelude or an operator import from `core` (decision 0033, §4, §10), have a test
+//! of their own.
 #![cfg(test)]
 
 #[path = "support/guarantees.rs"]
@@ -106,6 +107,42 @@ fn a_single_file_has_its_own_operators() {
         .collect();
     assert_eq!(codes, [Some("E0024".to_owned())]);
     assert_eq!(formatted.text(), text);
+}
+
+#[test]
+fn the_operators_of_core_are_formatted_through_the_prelude_and_imports_from_core() {
+    // The prelude activates `core`'s operators in a single file and in a project module.
+    let text = "function main() ~> I32 {\n    -1+2*(3-4)|>f\n}\n";
+    let formatted_text = "function main() ~> I32 {\n    -1 + 2 * (3 - 4) |> f\n}\n";
+    let environment = single_file(text);
+    let formatted = format_with(text, &environment);
+    assert!(formatted.diagnostics().is_empty(), "{formatted:?}");
+    assert_eq!(formatted.text(), formatted_text);
+    assert_eq!(
+        format_with(formatted_text, &environment).text(),
+        formatted_text
+    );
+    assert_guarantees_with(text, &environment);
+    let mut sources = SourceMap::new();
+    let main = sources.add("src/main.bs", text).unwrap();
+    let environments = project_operator_sets(&[(ModulePath::new(["main"]), main, text)]).unwrap();
+    assert_eq!(format_with(text, &environments[0]).text(), formatted_text);
+    // Under `prelude = false;`, only the imported `+` is active; the body with `*` is erroneous
+    // (`E0024`, an operator that is not active) and kept as written.
+    let text = "prelude = false;\n\nimport core::operator +;\n\nfunction main() ~> I32 {\n    \
+                1+2\n}\n\nfunction other() ~> I32 {\n    1*2\n}\n";
+    let formatted = format_with(text, &single_file(text));
+    assert!(
+        formatted.text().contains("    1 + 2\n") && formatted.text().contains("    1*2\n"),
+        "{}",
+        formatted.text()
+    );
+    let codes: Vec<_> = formatted
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.code().map(|code| code.as_str().to_owned()))
+        .collect();
+    assert_eq!(codes, [Some("E0024".to_owned())]);
 }
 
 #[test]

@@ -40,12 +40,12 @@ file @ file #0 0..228
                     callee: expr1 name "field_count" @ 115..126
                     arguments: list @ 126..132
                       argument: expr2 name "Self" @ 127..131
-    function: fn13 @ 72..147 injected by comptime@4:5 at 5:9
+    function: fn18 @ 72..147 injected by comptime@4:5 at 5:9
       name: "seen" @ 81..85
-      params: params13 @ 85..87
-      return type: type32 name "I32" @ 91..94
-      body: block14 @ 95..147
-        tail: expr20 int 1 @ 113..133
+      params: params18 @ 85..87
+      return type: type46 name "I32" @ 91..94
+      body: block19 @ 95..147
+        tail: expr34 int 1 @ 113..133
     field: field1 "y" @ 172..179
       type: type1 name "I32" @ 175..178
   function: fn0 @ 183..227

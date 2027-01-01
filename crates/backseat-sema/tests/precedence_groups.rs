@@ -2,7 +2,8 @@
 //! is a declaration of its module's namespace, imported by name like one (`import
 //! digits::Joining;`, with `E0066` and `E0067`), named only by operator and precedence
 //! declarations (`E0007` in a type position, `E0008` as a value), and named with an uppercase
-//! first letter (`E0055`). Operator imports are left to the operator-set builder of
+//! first letter (`E0055`). `core`'s exported groups are prelude names, and a path names a group
+//! (`core::Additive`, decision 0033, §9). Operator imports are left to the operator-set builder of
 //! `backseat-library`, whose diagnostics are not part of these tests.
 #![cfg(test)]
 
@@ -164,5 +165,83 @@ fn a_group_is_no_attribute_handler() {
         diagnostics[0]
             .starts_with("E0074 test.bs:2:3 the attribute `Joining` must name a function"),
         "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn the_groups_of_core_are_prelude_names() {
+    // Decision 0033, §4, §9: the prelude holds `core`'s exported groups as well, with the lowest
+    // priority, so they are neither types nor values here either.
+    assert_eq!(
+        single(&with_main(
+            "function f(x: Additive) ~> I32 {\n    0\n}\nfunction g() ~> I32 {\n    Pipeline\n}"
+        )),
+        [
+            "E0007 test.bs:1:15 expected a type, found precedence group `Additive`",
+            "E0008 test.bs:5:5 precedence group `Pipeline` is not a value",
+        ]
+    );
+    // A group of the file shadows the prelude's silently, and a group of the file can be
+    // declared above a group of the prelude.
+    assert_eq!(
+        single(&with_main(
+            "precedence Additive;\nprecedence Joining above Multiplicative;"
+        )),
+        Vec::<String>::new()
+    );
+    // Under `prelude = false;`, the groups are gone with the other prelude names, and an import
+    // brings one back (§8).
+    assert_eq!(
+        single(
+            "prelude = false;\n\nimport core::I32;\n\nfunction main() ~> I32 {\n    Additive\n}\n"
+        ),
+        ["E0005 test.bs:6:5 cannot find `Additive` in this file"]
+    );
+    assert_eq!(
+        single(
+            "prelude = false;\n\nimport core::Additive;\nimport core::I32;\n\nfunction main() ~> \
+             I32 {\n    Additive\n}\n"
+        ),
+        ["E0008 test.bs:7:5 precedence group `Additive` is not a value"]
+    );
+}
+
+#[test]
+fn a_path_names_a_group() {
+    // Decision 0033, §9: `core::Additive` is always available, with or without the prelude; a
+    // path to a group of another module is checked for `export` like a path to a declaration
+    // (decision 0025, §7).
+    assert_eq!(
+        single(
+            "prelude = false;\n\nimport core::I32;\n\nfunction f(x: core::Negation) ~> I32 {\n    \
+             0\n}\n\nfunction main() ~> I32 {\n    core::Additive\n}\n"
+        ),
+        [
+            "E0007 test.bs:5:15 expected a type, found precedence group `core::Negation`",
+            "E0008 test.bs:10:5 precedence group `core::Additive` is not a value",
+        ]
+    );
+    assert_eq!(
+        single(&with_main("function f() ~> I32 {\n    core::Additiv\n}")),
+        ["E0066 test.bs:2:11 no declaration `Additiv` in module `core`"]
+    );
+    let digits = "export precedence Joining;\nprecedence Hidden;\n";
+    assert_eq!(
+        project(&[
+            ("digits", digits),
+            (
+                "main",
+                &with_main(
+                    "function f() ~> I32 {\n    digits::Joining\n}\nfunction g() ~> I32 {\n    \
+                     digits::Hidden\n}"
+                ),
+            ),
+        ]),
+        [
+            "E0008 src/main.bs:2:5 precedence group `digits::Joining` is not a value",
+            "E0067 src/main.bs:5:13 precedence group `Hidden` of module `digits` is not exported \
+             [src/digits.bs:2:12 declared here without `export`] (help: add `export` to its \
+             declaration)",
+        ]
     );
 }

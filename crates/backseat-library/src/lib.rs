@@ -18,7 +18,11 @@
 //! The compiler embeds `core`'s sources from the repository's directory
 //! `library/core/` with `include_str!` and an explicit list of files,
 //! [`FILES`]; in Milestone 4 `core` is the single file
-//! `library/core/core.bs` ([`CORE_FILE`]). A test walks `library/core/` and
+//! `library/core/core.bs` ([`CORE_FILE`]): the built-in types, the
+//! intrinsics, and the precedence groups and operators of the checked `I32`
+//! arithmetic and the pipeline (`+`, `-`, `*`, prefix `-`, `|>`), whose
+//! exported groups and operators form the prelude of operators of every
+//! other module (decision 0033, §4). A test walks `library/core/` and
 //! checks the list, and a second test runs the formatter's check on every
 //! file (decision 0033, §1). `core`'s file has the reserved source name
 //! [`CORE_SOURCE_NAME`], `<core>/core.bs`, and is added to a compilation's

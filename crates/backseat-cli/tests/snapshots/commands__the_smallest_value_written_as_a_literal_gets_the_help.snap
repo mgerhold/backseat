@@ -1,0 +1,24 @@
+---
+source: crates/backseat-cli/tests/commands.rs
+expression: "with_core_line(&error, line)"
+---
+[E0009] Error: integer literal `2147483648` is out of range for `I32`
+     ╭─[ smallest.bs:2:6 ]
+     │
+   2 │     -2147483648
+     │     ┬─────┬────  
+     │     ╰──────────── expanded from this use of `-`
+     │           │      
+     │           ╰────── does not fit into `I32`
+     │
+     ├─[ <core>/core.bs:L:24 ]
+     │
+   L │ export prefix operator - (Negation) = negate;
+     │                        ┬  
+     │                        ╰── operator declared here
+     │ 
+     │ Help: the smallest `I32` is written `-2147483647 - 1`
+     │ 
+     │ Note: the maximum value is 2147483647
+─────╯
+Error: could not compile `smallest.bs` due to 1 error

@@ -273,7 +273,8 @@ function g() ~> I32 { 3 }
         let id = FuncId::new(u32::try_from(index).unwrap());
         assert_eq!(db.function_of(id).unwrap(), Some(function), "{id}");
     }
-    assert_eq!(db.function_of(FuncId::new(4)).unwrap(), None);
+    // `core`'s five transformers follow the file's four functions.
+    assert_eq!(db.function_of(FuncId::new(9)).unwrap(), None);
     assert_eq!(db.function_of(FuncId::new(u32::MAX)).unwrap(), None);
     // Answering never evaluates, so it also answers while the analysis is
     // canceled.
