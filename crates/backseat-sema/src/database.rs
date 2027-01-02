@@ -20,7 +20,8 @@ use backseat_interpreter::{
 use backseat_ir::{FuncId, Function, Intrinsic, Program};
 
 use crate::bir::{
-    self, BirBuildError, CalledFunctions, CheckedBir, CheckedFunctionBir, ProgramTable,
+    self, BirBuildError, CalledFunctions, CheckedBir, CheckedFunctionBir, ConstructionIds,
+    ProgramTable,
 };
 use crate::class;
 use crate::construct::FieldRecord;
@@ -1580,7 +1581,13 @@ impl Database {
     /// source order), whatever order the blocks ran in. Each unit's own name
     /// ([`Function::name`]) is `comptime@L:C` (decision 0015 §8.3), qualified
     /// by the module path in a project (`a::comptime@5:1`, decision
-    /// 0025-modules-imports-and-the-scheduler, §10).
+    /// 0025-modules-imports-and-the-scheduler, §10). The units of blocks,
+    /// field types, hooks and attributes, built during the construction,
+    /// refer to functions by their arena indices (decision
+    /// 0014-transactions-and-compile-time-blocks, §5); they are returned with the IDs of the constructed
+    /// program instead, under which
+    /// [`functions_called_at_compile_time`](Self::functions_called_at_compile_time)
+    /// lists the functions.
     ///
     /// To build the units, this query evaluates every evaluation site of
     /// the file, as [`semantic_diagnostics`](Self::semantic_diagnostics)
@@ -1614,6 +1621,9 @@ impl Database {
         self.semantic_diagnostics()?;
         let outcomes = self.block_outcomes()?;
         let state = self.evaluation_state();
+        // The units built during the construction are shown with the IDs of
+        // the constructed program (#530).
+        let ids = self.construction_ids();
         let mut units = Vec::new();
         let function_units = |function: FunctionId| {
             self.sites()
@@ -1636,7 +1646,8 @@ impl Database {
                     outcomes
                         .iter()
                         .filter(|outcome| outcome.block() == block)
-                        .filter_map(|outcome| outcome.unit().cloned()),
+                        .filter_map(|outcome| outcome.unit().cloned())
+                        .map(|unit| ids.apply(unit)),
                 ),
                 // The field sites and the static functions in member order.
                 DeclId::Class(class) => {
@@ -1650,7 +1661,8 @@ impl Database {
                             MemberId::Field(field) => units.extend(
                                 self.construction()
                                     .field_record(field)
-                                    .and_then(|record| record.unit),
+                                    .and_then(|record| record.unit)
+                                    .map(|unit| ids.apply(unit)),
                             ),
                             MemberId::Function(function) => {
                                 units.extend(function_units(function));
@@ -1659,7 +1671,8 @@ impl Database {
                                 outcomes
                                     .iter()
                                     .filter(|outcome| outcome.block() == block)
-                                    .filter_map(|outcome| outcome.unit().cloned()),
+                                    .filter_map(|outcome| outcome.unit().cloned())
+                                    .map(|unit| ids.apply(unit)),
                             ),
                         }
                     }
@@ -1672,7 +1685,8 @@ impl Database {
                             .outcomes()
                             .iter()
                             .filter(|outcome| outcome.class() == class)
-                            .filter_map(|outcome| outcome.unit().cloned()),
+                            .filter_map(|outcome| outcome.unit().cloned())
+                            .map(|unit| ids.apply(unit)),
                     );
                 }
             }
@@ -1711,6 +1725,16 @@ impl Database {
             })
             .collect();
         Ok(self.analysis().units.get_or_init(|| units).clone())
+    }
+
+    /// The IDs of the constructed program by those of the construction
+    /// (see [`ProgramTable::construction_ids`]); none if the program table
+    /// has an error.
+    fn construction_ids(&self) -> ConstructionIds {
+        self.program_table()
+            .as_ref()
+            .map(ProgramTable::construction_ids)
+            .unwrap_or_default()
     }
 
     /// Runs the function `function` with the interpreter and returns its

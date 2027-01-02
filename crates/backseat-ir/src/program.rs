@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::id::{BlockId, FuncId, LocalId};
-use crate::instruction::BasicBlock;
+use crate::instruction::{BasicBlock, StatementKind, TerminatorKind};
 use crate::ty::{Type, TypeHandle};
 
 /// A table exceeded the number of entries its `u32` IDs can address.
@@ -464,6 +464,50 @@ impl Function {
     pub fn blocks(&self) -> impl Iterator<Item = (BlockId, &BasicBlock)> {
         (0..).map(BlockId::new).zip(&self.blocks)
     }
+
+    /// Replaces every function ID that the function refers to by `map` of
+    /// it: those of the function constants, memoized factories and function
+    /// types of its operands, locals and checks. The function then refers
+    /// to the same functions in a program that numbers them differently.
+    pub fn map_func_ids(&mut self, map: impl Fn(FuncId) -> FuncId) {
+        let map = &map;
+        for local in std::iter::once(&mut self.return_place).chain(&mut self.locals) {
+            local.ty = local.ty.map_func_id(map);
+        }
+        for block in &mut self.blocks {
+            for statement in &mut block.statements {
+                match &mut statement.kind {
+                    StatementKind::Assign { value, .. } => *value = value.map_func_id(map),
+                    StatementKind::Check {
+                        value, expected, ..
+                    } => {
+                        *value = value.map_func_id(map);
+                        *expected = expected.map_func_id(map);
+                    }
+                }
+            }
+            let Some(terminator) = &mut block.terminator else {
+                continue;
+            };
+            let operands = match &mut terminator.kind {
+                TerminatorKind::Return => continue,
+                TerminatorKind::Call { callee, args, .. } => {
+                    *callee = callee.map_func_id(map);
+                    args
+                }
+                TerminatorKind::PathCall { left, args, .. } => {
+                    *left = left.map_func_id(map);
+                    args
+                }
+                TerminatorKind::Intrinsic { args, .. }
+                | TerminatorKind::Splice { args, .. }
+                | TerminatorKind::Class { args, .. } => args,
+            };
+            for operand in operands {
+                *operand = operand.map_func_id(map);
+            }
+        }
+    }
 }
 
 /// The signature of a function: its parameter types and its return type.
@@ -584,6 +628,90 @@ mod tests {
             .add_function(Function::new("f", [], Type::I32).unwrap())
             .unwrap();
         assert_eq!(id, FuncId::new(4));
+    }
+
+    /// A function that refers to `function` and to the memoized factory
+    /// `factory` in every place that can hold a function ID.
+    fn referring_to(function: FuncId, factory: FuncId) -> Function {
+        use crate::instruction::{Operand, Place, Statement, TerminatorKind};
+        use crate::intrinsic::Intrinsic;
+        use crate::ty::{CheckPoint, ClassLiteral, ClassStep, Constant, SpliceLiteral};
+
+        let mut unit = Function::with_params(
+            "unit",
+            [LocalDecl::new(Type::Memoized(factory))],
+            Type::Function(function),
+        )
+        .unwrap();
+        let value = Place::new(unit.add_local(Type::Function(function)).unwrap());
+        let checked = Place::new(unit.add_local(Type::PerCall).unwrap());
+        let result = Place::new(LocalId::RETURN_PLACE);
+        let callee = Operand::Constant(Constant::Function(function));
+        let memoized = Operand::Constant(Constant::Memoized(factory));
+        let kinds = [
+            TerminatorKind::Call {
+                callee,
+                args: vec![memoized, Constant::I32(1).into()],
+                destination: result,
+                target: BlockId::new(1),
+            },
+            TerminatorKind::Intrinsic {
+                intrinsic: Intrinsic::Inject,
+                args: vec![callee],
+                destination: result,
+                target: BlockId::new(2),
+            },
+            TerminatorKind::Splice {
+                literal: SpliceLiteral::new(0),
+                args: vec![memoized],
+                destination: result,
+                target: BlockId::new(3),
+            },
+            TerminatorKind::Class {
+                literal: ClassLiteral::new(0),
+                step: ClassStep::Begin,
+                args: vec![callee],
+                destination: result,
+                target: BlockId::new(4),
+            },
+            TerminatorKind::PathCall {
+                left: callee,
+                name: "f".to_owned(),
+                name_span: None,
+                args: vec![memoized],
+                destination: checked,
+                target: BlockId::new(5),
+            },
+            TerminatorKind::Return,
+        ];
+        for (index, kind) in kinds.into_iter().enumerate() {
+            let statements = if index == 0 {
+                vec![
+                    Statement::assign(value, callee),
+                    Statement::check(
+                        CheckPoint::new(0),
+                        checked,
+                        memoized,
+                        Type::Function(function),
+                    ),
+                ]
+            } else {
+                Vec::new()
+            };
+            unit.add_block(BasicBlock::with_terminator(
+                statements,
+                Terminator::new(kind),
+            ))
+            .unwrap();
+        }
+        unit
+    }
+
+    #[test]
+    fn function_ids_are_mapped_everywhere_in_a_function() {
+        let mut unit = referring_to(FuncId::new(1), FuncId::new(2));
+        unit.map_func_ids(|id| FuncId::new(id.index() + 10));
+        assert_eq!(unit, referring_to(FuncId::new(11), FuncId::new(12)));
     }
 
     #[test]
