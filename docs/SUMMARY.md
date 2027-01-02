@@ -52,3 +52,4 @@
   - [0035 — Hygiene: bound names](decisions/0035-hygiene-bound-names.md)
   - [0036 — Attributes](decisions/0036-attributes.md)
   - [0037 — Salsa evaluation](decisions/0037-salsa-evaluation.md)
+  - [0038 — Milestone 4.1: everyday programs](decisions/0038-milestone-4-1-everyday-programs.md)
