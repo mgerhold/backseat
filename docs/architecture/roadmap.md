@@ -646,6 +646,8 @@ Thirteen tasks along their dependencies ([decision 0031 §20](../decisions/0031-
 
 *Accepted 2026-12-29* by [decision 0036](../decisions/0036-attributes.md#18-tasks-and-interim-states) ([#483](https://github.com/mgerhold/backseat/issues/483)): attributes need no lexer change, so their syntax part (task 9a) can start at once and comes before mounting `core` ([decision 0033 §3](../decisions/0033-core-library-and-prelude.md#3-intrinsic-declarations)); class handlers (task 9b) follow it.
 
+*Proposed 2027-01-02* by [decision 0037](../decisions/0037-salsa-evaluation.md) ([#501](https://github.com/mgerhold/backseat/issues/501)): the Salsa evaluation (task 12) is recorded: a written comparison backed by spikes against salsa 0.29.0 on the unmerged branch `501-salsa-spikes`; the result is not to adopt Salsa, with triggers for a re-evaluation ([decision 0037 §13](../decisions/0037-salsa-evaluation.md#13-the-result), [§14](../decisions/0037-salsa-evaluation.md#14-re-evaluation)).
+
 ### Explicitly out of scope
 
 The source-level edit API, edit capabilities as values, `export` in injected code, library patterns, `Bool` and lazy operators, word operators (`and`, `or`, `not`), postfix library operators (Milestone 5, with the built-in postfix forms for references), third-party prelude bundles, conditional compilation, effect attributes and compile-time I/O (Milestone 6), UFCS and nested classes (Milestone 5), qualified operator uses, non-ASCII operator symbols and the standard library `std` ([decision 0031 §14](../decisions/0031-milestone-4-plan.md#14-deferred-items), [§22](../decisions/0031-milestone-4-plan.md#22-out-of-scope)).
