@@ -263,7 +263,10 @@ mod tests {
         // Decision 0031 §16 (C17): the eight intrinsics of Milestones 2 and 3, and the four
         // arithmetic intrinsics of decision 0033 §5; a new intrinsic must be documented in
         // development §6 and added here.
-        let names: Vec<&str> = Intrinsic::ALL.iter().map(|intrinsic| intrinsic.name()).collect();
+        let names: Vec<&str> = Intrinsic::ALL
+            .iter()
+            .map(|intrinsic| intrinsic.name())
+            .collect();
         assert_eq!(
             names,
             [

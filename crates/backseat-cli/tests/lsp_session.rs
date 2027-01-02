@@ -13,6 +13,14 @@
 //! to, and documents outside `src/` and without a file. What the editor does with the answers
 //! (rendering, the light bulb, the terminal) is not checked here.
 //!
+//! The validation of Milestone 4 (#502) adds sessions on the reference program
+//! `examples/operators` (decision 0031-milestone-4-plan, §15) as a project: hover and
+//! go-to-definition on operator uses and imports, on `core`'s operators, on bound names, on the
+//! transformer reference and on attribute paths; document symbols of operator and precedence
+//! declarations; diagnostics of expanded code, operator sets and marked names with their related
+//! information; the quick fixes of an inactive operator and of an attribute after `export`; and
+//! formatting with the project's operator sets.
+//!
 //! Building in the Build and Run session needs `clang` and `ld.lld` on `PATH` and
 //! `BACKSEAT_MUSL_DIR`, as provided by the Nix dev shell.
 #![cfg(test)]
@@ -852,6 +860,483 @@ fn documents_outside_src_get_syntax_diagnostics_only_and_untitled_ones_are_singl
             .map(|message| message.lines().next()),
         Some(Some("no `main` function found")),
         "{published}"
+    );
+    session.shutdown_and_exit();
+}
+
+/// A copy of `examples/operators` (the reference program of Milestone 4, decision
+/// 0031-milestone-4-plan, §15) in a fresh temporary directory, and the path of the copy.
+fn operators_example() -> (TempDir, PathBuf) {
+    let root = TempDir::new().unwrap();
+    let directory = root.path().join("operators");
+    let example = Path::new(EXAMPLES).join("operators");
+    std::fs::create_dir_all(directory.join("src")).unwrap();
+    std::fs::copy(example.join("project.bs"), directory.join("project.bs")).unwrap();
+    for module in OPERATORS_MODULES {
+        let file = format!("src/{module}.bs");
+        std::fs::copy(example.join(&file), directory.join(&file)).unwrap();
+    }
+    (root, directory)
+}
+
+/// The modules of `examples/operators`.
+const OPERATORS_MODULES: [&str; 4] = ["derive", "digits", "main", "shapes"];
+
+/// Opens `src/main.bs` of the copy of `examples/operators` in `directory` and checks that
+/// every file of the project is published without diagnostics.
+fn open_clean_operators_example(session: &mut Session, directory: &Path) {
+    let main = directory.join("src/main.bs");
+    session.open(&main, 1);
+    assert_eq!(
+        session.diagnostics(&uri(&main)),
+        json!({ "uri": uri(&main), "version": 1, "diagnostics": [] })
+    );
+    let files = std::iter::once("project.bs".to_owned())
+        .chain(OPERATORS_MODULES.map(|module| format!("src/{module}.bs")));
+    for file in files {
+        let published = session.diagnostics(&uri(&directory.join(&file)));
+        assert_eq!(published["diagnostics"], json!([]), "{file}: {published}");
+    }
+}
+
+/// The result of `textDocument/formatting` for the document `path`.
+fn formatting(session: &mut Session, path: &Path) -> Value {
+    session.result(
+        "textDocument/formatting",
+        json!({
+            "textDocument": { "uri": uri(path) },
+            "options": { "tabSize": 4, "insertSpaces": true },
+        }),
+    )
+}
+
+/// The result of `textDocument/codeAction` at `line` and `character` of the document `path`.
+fn code_actions(session: &mut Session, path: &Path, line: u32, character: u32) -> Value {
+    session.result(
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": uri(path) },
+            "range": range((line, character), (line, character)),
+            "context": { "diagnostics": [] },
+        }),
+    )
+}
+
+/// The hover text of the position `line`, `character` of `path`, and its definition.
+fn hover_and_definition(
+    session: &mut Session,
+    path: &Path,
+    line: u32,
+    character: u32,
+) -> (Value, Value) {
+    let hover = session.result("textDocument/hover", at(path, line, character));
+    let definition = session.result("textDocument/definition", at(path, line, character));
+    (hover["contents"]["value"].clone(), definition)
+}
+
+#[test]
+fn the_operators_example_answers_on_operators_bound_names_and_attributes() {
+    // Validation of Milestone 4 (#502): the checks of hover, go-to-definition, document symbols
+    // and formatting on `examples/operators` as a project (decision 0034 §12, decision 0035 §9,
+    // decision 0036 §17, decision 0032 §18, decision 0033 §13, §15).
+    let (_root, directory) = operators_example();
+    let main = directory.join("src/main.bs");
+    let digits = directory.join("src/digits.bs");
+    let shapes = directory.join("src/shapes.bs");
+    let derive = directory.join("src/derive.bs");
+    let mut session = Session::start(&[], &json!({}));
+    open_clean_operators_example(&mut session, &directory);
+    let joining = format!(
+        "```backseat\nexport infix operator <> (Joining, left) = join\n```\nin module `digits`, \
+         [src/digits.bs:3:23]({}#L3,23)\n",
+        uri(&digits)
+    );
+    let declaration = json!({ "uri": uri(&digits), "range": range((2, 22), (2, 24)) });
+
+    // `<>` in the body and in the import: the declaration in `digits`.
+    for (line, character) in [(8, 21), (0, 25)] {
+        assert_eq!(
+            hover_and_definition(&mut session, &main, line, character),
+            (json!(joining), declaration.clone()),
+            "{line}:{character}"
+        );
+    }
+    // `core`'s operators: the declaration with its doc comment, in the virtual document.
+    for (character, signature, line) in [
+        (46, "export infix operator + (Additive, left) = add", 92),
+        (
+            36,
+            "export infix operator * (Multiplicative, left) = multiply",
+            100,
+        ),
+        (48, "export prefix operator - (Negation) = negate", 103),
+        (53, "export infix operator |> (Pipeline, left) = pipe", 106),
+    ] {
+        let (hover, definition) = hover_and_definition(&mut session, &main, 8, character);
+        let hover = hover.as_str().unwrap().to_owned();
+        assert!(
+            hover.starts_with(&format!(
+                "```backseat\n{signature}\n```\nin module `core`, [<core>/core.bs:{line}:"
+            )),
+            "{hover}"
+        );
+        assert!(hover.contains("](backseat-core:/core.bs#L"), "{hover}");
+        assert!(
+            hover.lines().count() > 4,
+            "the doc comment is shown: {hover}"
+        );
+        assert_eq!(definition["uri"], "backseat-core:/core.bs");
+        assert_eq!(definition["range"]["start"]["line"], line - 1);
+    }
+    // `Point::fields` and `Point::sum`: injected by the attribute and by the block.
+    assert_eq!(
+        hover_and_definition(&mut session, &main, 8, 12),
+        (
+            json!(format!(
+                "```backseat\nfunction fields() ~> I32\n```\nstatic function of `shapes::Point`, \
+                 injected by `shapes::Point::attribute@1:3` (`derive::add_fields`) at \
+                 [src/derive.bs:2:5]({}#L2,5)\n",
+                uri(&derive)
+            )),
+            json!({ "uri": uri(&derive), "range": range((2, 17), (2, 23)) })
+        )
+    );
+    assert_eq!(
+        hover_and_definition(&mut session, &main, 8, 31),
+        (
+            json!(format!(
+                "```backseat\nfunction sum() ~> I32\n```\nstatic function of `shapes::Point`, \
+                 injected by `shapes::comptime@6:5` at [src/shapes.bs:7:9]({}#L7,9)\n",
+                uri(&shapes)
+            )),
+            json!({ "uri": uri(&shapes), "range": range((7, 21), (7, 24)) })
+        )
+    );
+
+    // In `digits.bs`: the bound name `#combine`, the operator's own symbol and its transformer.
+    session.open(&digits, 1);
+    assert_eq!(
+        hover_and_definition(&mut session, &digits, 5, 9),
+        (
+            json!(format!(
+                "```backseat\nfunction combine(high: I32, low: I32) ~> I32\n```\nin module \
+                 `digits`, [src/digits.bs:9:10]({}#L9,10)\n",
+                uri(&digits)
+            )),
+            json!({ "uri": uri(&digits), "range": range((8, 9), (8, 16)) })
+        )
+    );
+    assert_eq!(
+        hover_and_definition(&mut session, &digits, 2, 23),
+        (json!(joining), declaration)
+    );
+    assert_eq!(
+        hover_and_definition(&mut session, &digits, 2, 44),
+        (
+            json!(format!(
+                "```backseat\nfunction join(lhs: TokenSequence, rhs: TokenSequence) ~> \
+                 TokenSequence\n```\nin module `digits`, [src/digits.bs:5:10]({}#L5,10)\n",
+                uri(&digits)
+            )),
+            json!({ "uri": uri(&digits), "range": range((4, 9), (4, 13)) })
+        )
+    );
+    // Its outline: the group, the operator and both functions.
+    let symbols = session.result(
+        "textDocument/documentSymbol",
+        json!({ "textDocument": { "uri": uri(&digits) } }),
+    );
+    let outline: Vec<(Value, Value, Value)> = symbols
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|symbol| {
+            (
+                symbol["name"].clone(),
+                symbol["kind"].clone(),
+                symbol["selectionRange"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        outline,
+        [
+            (json!("Joining"), json!(25), range((0, 18), (0, 25))),
+            (json!("infix <>"), json!(25), range((2, 22), (2, 24))),
+            (json!("join"), json!(12), range((4, 9), (4, 13))),
+            (json!("combine"), json!(12), range((8, 9), (8, 16))),
+        ]
+    );
+    assert_eq!(symbols[0]["detail"], "precedence group");
+
+    // In `shapes.bs`: the segments of the attribute's path; an operator inside a literal has
+    // nothing.
+    session.open(&shapes, 1);
+    assert_eq!(
+        hover_and_definition(&mut session, &shapes, 0, 4),
+        (
+            json!(format!(
+                "```backseat\nmodule derive\n```\n[src/derive.bs]({})\n",
+                uri(&derive)
+            )),
+            json!({ "uri": uri(&derive), "range": range((0, 0), (0, 0)) })
+        )
+    );
+    assert_eq!(
+        hover_and_definition(&mut session, &shapes, 0, 14),
+        (
+            json!(format!(
+                "```backseat\nexport function add_fields(T: Type) ~> Unit\n```\nin module \
+                 `derive`, [src/derive.bs:1:17]({}#L1,17)\n",
+                uri(&derive)
+            )),
+            json!({ "uri": uri(&derive), "range": range((0, 16), (0, 26)) })
+        )
+    );
+    assert_eq!(
+        hover_and_definition(&mut session, &shapes, 8, 38),
+        (Value::Null, Value::Null)
+    );
+
+    // Formatting leaves every module unchanged.
+    session.open(&derive, 1);
+    for file in [&main, &digits, &shapes, &derive] {
+        assert_eq!(
+            formatting(&mut session, file),
+            json!([]),
+            "{}",
+            file.display()
+        );
+    }
+    session.shutdown_and_exit();
+}
+
+#[test]
+fn diagnostics_in_the_operators_example_have_their_related_information() {
+    // Validation of Milestone 4 (#502): diagnostics of expanded code, of operator sets and of
+    // marked names, with their labels as related information, into `backseat-core:/core.bs`
+    // for `core`'s operators (decision 0034 §11, §12; decision 0033 §13; decision 0032 §21;
+    // decision 0035 §16).
+    let (_root, directory) = operators_example();
+    let main = directory.join("src/main.bs");
+    let digits = directory.join("src/digits.bs");
+    let mut session = Session::start(&[], &json!({}));
+    open_clean_operators_example(&mut session, &directory);
+
+    // `unit + 1`: `E0012` (mismatched types) on `unit`, expanded from the use of `+`, and the
+    // operator's declaration in `core`. An overflow at compile time: `E0082` (arithmetic
+    // overflow), with a trace into `core` as well.
+    let text = std::fs::read_to_string(&main).unwrap().replace(
+        "function double",
+        "function bad() ~> I32 {\n    unit + 1\n}\n\n\
+         function over() ~> I32 {\n    comptime 2147483647 + 1\n}\n\nfunction double",
+    );
+    session.change(&main, &text, 2);
+    let published = session
+        .diagnostics_until_some(&uri(&main), 2)
+        .pop()
+        .unwrap();
+    assert_eq!(codes(&published), ["E0012", "E0082"], "{published}");
+    let mismatch = &published["diagnostics"][0];
+    assert_eq!(mismatch["range"], range((4, 4), (4, 8)));
+    assert_eq!(
+        mismatch["relatedInformation"],
+        json!([
+            {
+                "location": { "uri": uri(&main), "range": range((4, 9), (4, 10)) },
+                "message": "expanded from this use of `+`",
+            },
+            {
+                "location": { "uri": "backseat-core:/core.bs", "range": range((91, 22), (91, 23)) },
+                "message": "operator declared here",
+            },
+        ])
+    );
+    let overflow = &published["diagnostics"][1];
+    assert!(
+        overflow["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("arithmetic overflow: `2147483647 + 1` does not fit in `I32`"),
+        "{overflow}"
+    );
+    let related = overflow["relatedInformation"].as_array().unwrap();
+    assert!(
+        related.iter().any(|info| info["message"] == "operator declared here"
+            && info["location"]
+                == json!({ "uri": "backseat-core:/core.bs", "range": range((91, 22), (91, 23)) })),
+        "{overflow}"
+    );
+    assert!(
+        related
+            .iter()
+            .any(|info| info["message"] == "evaluated at compile time here"
+                && info["location"]["range"]["start"]["line"] == 8),
+        "{overflow}"
+    );
+
+    // In `digits.bs`: an operator import from a missing module (`E0066`, no such module), a
+    // cycle of groups (`E0078`) with "part of the cycle" on the other edge, and a marked
+    // parameter (`E0086`, a marker on something that cannot be bound) with "declared here".
+    session.change(&main, &std::fs::read_to_string(&main).unwrap(), 3);
+    session.open(&digits, 1);
+    let text = format!(
+        "import missing::operator <+>;\n\n{}\nprecedence A above B;\n\nprecedence B above A;\n\n\
+         function emit(T: Type) ~> TokenSequence {{\n    `{{ #T }}`\n}}\n",
+        std::fs::read_to_string(&digits).unwrap()
+    );
+    session.change(&digits, &text, 2);
+    let published = session
+        .diagnostics_until_some(&uri(&digits), 2)
+        .pop()
+        .unwrap();
+    assert_eq!(
+        codes(&published),
+        ["E0066", "E0078", "E0086"],
+        "{published}"
+    );
+    let [missing, cycle, marked] = [0, 1, 2].map(|index| published["diagnostics"][index].clone());
+    assert_eq!(missing["range"], range((0, 7), (0, 14)));
+    assert_eq!(cycle["range"], range((16, 19), (16, 20)));
+    assert_eq!(
+        cycle["relatedInformation"],
+        json!([{
+            "location": { "uri": uri(&digits), "range": range((14, 19), (14, 20)) },
+            "message": "part of the cycle",
+        }])
+    );
+    assert_eq!(marked["range"], range((19, 7), (19, 9)));
+    assert_eq!(
+        marked["relatedInformation"],
+        json!([{
+            "location": { "uri": uri(&digits), "range": range((18, 14), (18, 15)) },
+            "message": "declared here",
+        }])
+    );
+    // Hover on the marked parameter shows the parameter.
+    let hover = session.result("textDocument/hover", at(&digits, 19, 8));
+    assert!(
+        hover["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .starts_with("```backseat\nT: Type\n```\nparameter of `digits::emit`"),
+        "{hover}"
+    );
+    session.shutdown_and_exit();
+}
+
+#[test]
+fn quick_fixes_import_an_operator_and_move_an_attribute_before_export() {
+    // Validation of Milestone 4 (#502): the quick fixes of `E0024` (an operator that is not
+    // active, decision 0033 §10) and of `E0021` (an attribute after `export`, decision 0036
+    // §3) on `examples/operators`.
+    let (_root, directory) = operators_example();
+    let main = directory.join("src/main.bs");
+    let shapes = directory.join("src/shapes.bs");
+    let mut session = Session::start(&[], &json!({}));
+    open_clean_operators_example(&mut session, &directory);
+
+    let text = std::fs::read_to_string(&main).unwrap();
+    let without = text.replace("import digits::operator <>;\n", "");
+    session.change(&main, &without, 2);
+    let published = session.diagnostics(&uri(&main));
+    assert_eq!(codes(&published), ["E0024"], "{published}");
+    assert_eq!(
+        published["diagnostics"][0]["message"],
+        "unknown operator `<>`\nnot an active operator here\nhelp: import it: `import digits::operator <>;`"
+    );
+    let actions = code_actions(&mut session, &main, 7, 21);
+    assert_eq!(
+        actions[0]["title"],
+        "import the operator `<>` from `digits`"
+    );
+    assert_eq!(
+        actions[0]["edit"],
+        json!({ "documentChanges": [{
+            "textDocument": { "uri": uri(&main), "version": 2 },
+            "edits": [{ "range": range((0, 0), (0, 0)), "newText": "import digits::operator <>;\n" }],
+        }] })
+    );
+    // Applying it gives the example back.
+    session.change(&main, &format!("import digits::operator <>;\n{without}"), 3);
+    let published = loop {
+        let published = session.diagnostics(&uri(&main));
+        if published["version"] == 3 {
+            break published;
+        }
+    };
+    assert_eq!(published["diagnostics"], json!([]), "{published}");
+
+    let text = std::fs::read_to_string(&shapes).unwrap();
+    session.open(&shapes, 1);
+    session.change(
+        &shapes,
+        &text.replace(
+            "[[derive::add_fields]]\nexport class Point",
+            "export [[derive::add_fields]] class Point",
+        ),
+        2,
+    );
+    let actions = code_actions(&mut session, &shapes, 0, 9);
+    assert_eq!(
+        actions[0]["title"],
+        "move `[[derive::add_fields]]` before `export`"
+    );
+    assert_eq!(actions[0]["diagnostics"][0]["code"], "E0021");
+    assert_eq!(
+        actions[0]["edit"]["documentChanges"][0]["edits"],
+        json!([
+            { "range": range((0, 0), (0, 0)), "newText": "[[derive::add_fields]] " },
+            { "range": range((0, 7), (0, 30)), "newText": "" },
+        ])
+    );
+    session.shutdown_and_exit();
+}
+
+#[test]
+fn formatting_uses_the_operators_of_the_project_and_of_open_documents() {
+    // Validation of Milestone 4 (#502): a module is formatted with the operator set of its
+    // project (decision 0033 §11), also after the imported operator's declaration changed in
+    // another open document that is not saved (decision 0028 §3, as amended by decision 0031).
+    let (_root, directory) = operators_example();
+    let main = directory.join("src/main.bs");
+    let digits = directory.join("src/digits.bs");
+    let mut session = Session::start(&[], &json!({}));
+    open_clean_operators_example(&mut session, &directory);
+    let text = std::fs::read_to_string(&main).unwrap();
+
+    // Imported operators are spaced, parentheses kept tight.
+    let unformatted = text.replace(
+        "Point::fields() <> Point::sum() * (1 + 1) + -10 |> double",
+        "Point::fields()<>Point::sum()*( 1+1 ) + - 10|>double",
+    );
+    session.change(&main, &unformatted, 2);
+    assert_eq!(
+        formatting(&mut session, &main),
+        json!([{ "range": range((0, 0), (10, 0)), "newText": text }])
+    );
+
+    // `<+>`, which `digits` does not declare yet: the body is kept as written.
+    let uses = text
+        .replace(
+            "import digits::operator <>;\n",
+            "import digits::operator <+>;\nimport digits::operator <>;\n",
+        )
+        .replace("    x * 2", "    x<+>2");
+    session.change(&main, &uses, 3);
+    assert_eq!(formatting(&mut session, &main), json!([]));
+    // Declared in the open, unsaved `digits.bs`: the new set is used.
+    session.open(&digits, 1);
+    let declared = std::fs::read_to_string(&digits).unwrap().replace(
+        "export infix operator <> (Joining, left) = join;",
+        "export infix operator <> (Joining, left) = join;\n\n\
+         export infix operator <+> (Joining, left) = join;",
+    );
+    session.change(&digits, &declared, 2);
+    let formatted = uses.replace("    x<+>2", "    x <+> 2");
+    assert_eq!(
+        formatting(&mut session, &main),
+        json!([{ "range": range((0, 0), (11, 0)), "newText": formatted }])
     );
     session.shutdown_and_exit();
 }
