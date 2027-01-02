@@ -391,6 +391,40 @@ pub(crate) struct ProgramTable {
     lowered: Option<HashMap<(FunctionId, TypeHandle), FuncId>>,
 }
 
+/// The BIR function ID in the constructed program of every function and
+/// extern function by the ID it had while the program was constructed
+/// ([`ProgramTable::construction_ids`]).
+#[derive(Clone, Default, Debug)]
+pub(crate) struct ConstructionIds(HashMap<FuncId, FuncId>);
+
+impl ConstructionIds {
+    /// The unit `unit`, built during the construction, with the IDs of the
+    /// constructed program: itself if it refers to no function whose ID
+    /// changed. An ID without an entry stays as it is, such as that of a
+    /// static function of a created type.
+    pub(crate) fn apply(&self, unit: Rc<Function>) -> Rc<Function> {
+        let mut mapped = Function::clone(&unit);
+        mapped.map_func_ids(|id| self.0.get(&id).copied().unwrap_or(id));
+        if mapped == *unit {
+            unit
+        } else {
+            Rc::new(mapped)
+        }
+    }
+}
+
+/// The BIR function ID of the function or extern function `callable` while
+/// the program is constructed (see [`ProgramTable`]): its arena index, for
+/// an extern function counted from the top of the ID space; `None` for the
+/// static function of a created type, which has an ID of its own.
+const fn arena_id(callable: Callable) -> Option<u32> {
+    match callable {
+        Callable::Function(id) => Some(id.index()),
+        Callable::Extern(id) => Some(u32::MAX - id.index()),
+        Callable::Created(..) => None,
+    }
+}
+
 impl ProgramTable {
     /// Collects the program table of the program as it stands.
     ///
@@ -443,11 +477,10 @@ impl ProgramTable {
                     first_externs.insert(name.text(), (id, FuncId::new(next)));
                 }
             }
-            let index = match callable {
-                Callable::Function(id) if by_arena_index => id.index(),
-                Callable::Extern(id) if by_arena_index => u32::MAX - id.index(),
-                // The table has no static functions of created types.
-                Callable::Function(_) | Callable::Extern(_) | Callable::Created(..) => next,
+            // The table has no static functions of created types.
+            let index = match arena_id(callable) {
+                Some(index) if by_arena_index => index,
+                Some(_) | None => next,
             };
             if index == UNIT_ID.index() {
                 return Err(CapacityError::TooManyFunctions.into());
@@ -529,6 +562,21 @@ impl ProgramTable {
                     .copied()
                     .ok_or_else(|| missing_node(function))
             },
+        )
+    }
+
+    /// The ID in this table, the table of the constructed program, of
+    /// every function and extern function by the ID it had while the
+    /// program was constructed (its arena index, see [`ProgramTable`]), so
+    /// that a unit built during the construction can be shown with the IDs
+    /// of the constructed program. A function that the construction removed
+    /// again, with the rollback of a block, has no entry.
+    pub(crate) fn construction_ids(&self) -> ConstructionIds {
+        ConstructionIds(
+            self.ids
+                .iter()
+                .filter_map(|(&callable, &id)| Some((FuncId::new(arena_id(callable)?), id)))
+                .collect(),
         )
     }
 

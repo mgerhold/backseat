@@ -38,7 +38,7 @@ function shapes::comptime@10:5() ~> Unit {
 function shapes::Point::attribute@5:3() ~> Unit {
     local %0: Unit // return place
     bb0:
-        %0 = call const fn1(const shapes::Point: Type) on_return bb1
+        %0 = call const fn6(const shapes::Point: Type) on_return bb1
     bb1:
         return
 }
@@ -46,7 +46,7 @@ function shapes::Point::attribute@5:3() ~> Unit {
 function shapes::Point::hook@2:5() ~> Unit {
     local %0: Unit // return place
     bb0:
-        %0 = call const fn0(const shapes::Point: Type) on_return bb1
+        %0 = call const fn5(const shapes::Point: Type) on_return bb1
     bb1:
         return
 }

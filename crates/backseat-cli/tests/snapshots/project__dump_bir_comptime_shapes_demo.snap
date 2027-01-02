@@ -22,7 +22,7 @@ function fn9 shapes::Point::fields() ~> I32 { // injected by shapes::Point::hook
 function shapes::Point::hook@6:5() ~> Unit {
     local %0: Unit // return place
     bb0:
-        %0 = call const fn1(const shapes::Point: Type) on_return bb1
+        %0 = call const fn6(const shapes::Point: Type) on_return bb1
     bb1:
         return
 }
@@ -30,7 +30,7 @@ function shapes::Point::hook@6:5() ~> Unit {
 function shapes::Point::hook@7:5() ~> Unit {
     local %0: Unit // return place
     bb0:
-        %0 = call const fn2(const shapes::Point: Type) on_return bb1
+        %0 = call const fn7(const shapes::Point: Type) on_return bb1
     bb1:
         return
 }

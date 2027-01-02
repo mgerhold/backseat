@@ -310,6 +310,35 @@ impl Type {
 
 /// Formats the type, e.g. `I32`, `TokenSequence`, `Type`, `function fn0`,
 /// `Memoize(fn0)`, `PerCall` or `Spliceable`.
+impl Type {
+    /// The type with its function ID, if it has one, replaced by `map` of
+    /// it (see [`Function::map_func_ids`](crate::Function::map_func_ids)).
+    pub(crate) fn map_func_id(self, map: impl Fn(FuncId) -> FuncId) -> Self {
+        match self {
+            Self::Function(function) => Self::Function(map(function)),
+            Self::Memoized(function) => Self::Memoized(map(function)),
+            Self::I32
+            | Self::Unit
+            | Self::TokenSequence
+            | Self::Type
+            | Self::PerCall
+            | Self::Spliceable => self,
+        }
+    }
+}
+
+impl Constant {
+    /// The constant with its function ID, if it has one, replaced by `map`
+    /// of it (see [`Function::map_func_ids`](crate::Function::map_func_ids)).
+    pub(crate) fn map_func_id(self, map: impl Fn(FuncId) -> FuncId) -> Self {
+        match self {
+            Self::Function(function) => Self::Function(map(function)),
+            Self::Memoized(function) => Self::Memoized(map(function)),
+            Self::I32(_) | Self::Unit | Self::TokenSequence(_) | Self::Type(_) => self,
+        }
+    }
+}
+
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
