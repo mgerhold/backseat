@@ -26,6 +26,7 @@ The milestone ordering and acceptance criteria below are proposed planning detai
 | 3c.3 | Dependency tracking and the IDE | Fine-grained invalidation and cancelable IDE analysis |
 | after 3c | Parameter-dependent paths ([decision 0029](../decisions/0029-parameter-dependent-paths.md)) | Two-phase checking of compile-time-only functions |
 | 4 | Library-defined language extension | Configurable grammar and transformation bootstrap |
+| 4.1 | Everyday programs ([decision 0038](../decisions/0038-milestone-4-1-everyday-programs.md), *proposed*) | Control flow shared by the interpreter and native code |
 | 5 | Ownership and borrowing proof | Sound control-flow and destruction model |
 | 6 | Language expansion | Rich type system, libraries and runtime capabilities |
 
@@ -651,6 +652,18 @@ Thirteen tasks along their dependencies ([decision 0031 §20](../decisions/0031-
 ### Explicitly out of scope
 
 The source-level edit API, edit capabilities as values, `export` in injected code, library patterns, `Bool` and lazy operators, word operators (`and`, `or`, `not`), postfix library operators (Milestone 5, with the built-in postfix forms for references), third-party prelude bundles, conditional compilation, effect attributes and compile-time I/O (Milestone 6), UFCS and nested classes (Milestone 5), qualified operator uses, non-ASCII operator symbols and the standard library `std` ([decision 0031 §14](../decisions/0031-milestone-4-plan.md#14-deferred-items), [§22](../decisions/0031-milestone-4-plan.md#22-out-of-scope)).
+
+### 6.1 Milestone 4.1 — Everyday programs
+
+*Proposed 2027-01-02* by [decision 0038](../decisions/0038-milestone-4-1-everyday-programs.md) ([#540](https://github.com/mgerhold/backseat/issues/540)).
+
+**Goal:** Make it possible to write, run and try out ordinary small programs, at compile time and at runtime, before the ownership design of Milestone 5.
+
+**Deliverables:** `Bool`, comparisons, `/` and `%`; `let`, `let mutable` and assignment; `if` as an expression, `while` and `loop`; `return`, `break`, `continue` and the type `Never`; word operators, with `and`, `or` and `not` in `core`; string literals for `print`, and `print_i32`; compile-time output as notes, `print_tokens` and `join_names`; formatter and editor support; a release of the compiler and the VS Code extension.
+
+The acceptance criteria C18–C24, the reference program and the tasks are in [decision 0038 §20–§22](../decisions/0038-milestone-4-1-everyday-programs.md#20-reference-program).
+
+**Explicitly out of scope:** `for` and iterators, further integer types, a string type, class values, `match`, compound assignment and effects ([decision 0038 §23](../decisions/0038-milestone-4-1-everyday-programs.md#23-out-of-scope)).
 
 ## 7. Milestone 5 — Ownership and borrowing proof
 
