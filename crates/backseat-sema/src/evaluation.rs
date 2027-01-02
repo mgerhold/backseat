@@ -3366,12 +3366,15 @@ fn rejected_without_reason(error: EvaluationError) -> EvaluationError {
     }
 }
 
-/// The results of the current evaluation state that a unit or a field's
-/// fixing read, as its dependency record holds them, that are still valid
-/// as read (decision 0027-dependency-tracking-and-invalidation, §9).
+/// The results that a unit or a field's fixing read, as its dependency
+/// record holds them, that are still valid as read (decision
+/// 0027-dependency-tracking-and-invalidation, §9): those of the current
+/// evaluation state and those it read for a created type or for none in
+/// the state of that type or of the program.
 pub(crate) struct ReadResults {
-    /// The functions whose BIR it read, in no particular order.
-    pub(crate) functions: Vec<FunctionId>,
+    /// The functions whose BIR it read, each with the created type for
+    /// which it read it, if any, in no particular order.
+    pub(crate) functions: Vec<(FunctionId, Option<TypeHandle>)>,
     /// The type positions of the header sites whose results it read, in no
     /// particular order.
     pub(crate) header_sites: Vec<TypeExprId>,
@@ -3380,8 +3383,10 @@ pub(crate) struct ReadResults {
     pub(crate) diagnostics: Vec<Diagnostic>,
 }
 
-/// The results of the current evaluation state that `record` read and the
-/// diagnostics `own` reported outside of them (see [`ReadResults`]).
+/// The results that `record` read and the diagnostics `own` reported
+/// outside of them (see [`ReadResults`]). A diagnostic of a read for
+/// another created type gets the note of
+/// [`Database::with_instance_note`].
 pub(crate) fn read_results(db: &Database, record: &Record, own: &[Reported]) -> ReadResults {
     let state = db.evaluation_state();
     let mut results = ReadResults {
@@ -3394,15 +3399,33 @@ pub(crate) fn read_results(db: &Database, record: &Record, own: &[Reported]) -> 
         let instance = match read {
             Read::Site(_, instance, _) | Read::Bir(_, instance, _) => instance,
         };
-        if instance != state.instance {
-            continue;
-        }
-        let Some(diagnostics) = state.read_diagnostics(read) else {
+        // A read for another created type, or for none, is in the analysis
+        // of that type or of the program: the body of a static function of
+        // a created type is checked and evaluated only there (decision
+        // 0022-factories-and-identity, §6; #529).
+        let diagnostics = if instance == state.instance {
+            state.read_diagnostics(read)
+        } else {
+            db.with_instance(instance, || db.evaluation_state().read_diagnostics(read))
+        };
+        let Some(diagnostics) = diagnostics else {
             continue;
         };
-        found.extend(diagnostics.iter().cloned());
+        match instance {
+            Some(handle) if instance != state.instance => {
+                found.extend(diagnostics.iter().map(|reported| Reported {
+                    sequence: reported.sequence,
+                    diagnostic: db.with_instance_note(
+                        handle,
+                        db.instance_function_at(handle, &reported.diagnostic),
+                        reported.diagnostic.clone(),
+                    ),
+                }));
+            }
+            _ => found.extend(diagnostics.iter().cloned()),
+        }
         match read {
-            Read::Bir(function, ..) => results.functions.push(function),
+            Read::Bir(function, ..) => results.functions.push((function, instance)),
             Read::Site(EvaluationSite::Type(type_expr), ..) => {
                 results.header_sites.push(type_expr);
             }

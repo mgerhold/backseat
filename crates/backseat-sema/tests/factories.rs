@@ -8,7 +8,7 @@
 #[expect(dead_code, reason = "these tests use only some of the shared helpers")]
 mod common;
 
-use backseat_sema::Value;
+use backseat_sema::{CheckedBir, Value};
 use common::Analyzed;
 
 /// The factory of the examples of decision 0022.
@@ -791,4 +791,99 @@ fn names_in_diagnostics_are_printed_as_they_stand_after_the_analysis() {
             format!("field index 5 is out of range for `{name}`, which has 1 field")
         );
     }
+}
+
+#[test]
+fn bodies_of_created_static_functions_that_only_construction_calls_are_checked() {
+    // Regression test for #529: a block, hook or attribute run or a field's fixing that called a
+    // static function of a created type read its BIR for the type, but kept only the diagnostics
+    // of what it read for no type. The body's `E0008` was lost, `check` passed and the BIR
+    // builder reported an internal compiler error (`E0034`) for the failed run.
+    const MAKE: &str = "function Make() ~> Type {
+    class {
+        function get() ~> Unit {
+            read_env;
+        }
+
+        function outer() ~> Unit {
+            Self::get();
+        }
+
+        function Pick() ~> Type {
+            read_env;
+            I32
+        }
+    }
+}
+";
+    let needed_in_block = "needed when this compile-time block runs";
+    let cases = [
+        (
+            "comptime {\n    Make()::get();\n}\n",
+            needed_in_block,
+            (18, 1),
+        ),
+        (
+            "comptime {\n    Memoize(Make)()::get();\n}\n",
+            needed_in_block,
+            (18, 1),
+        ),
+        (
+            "comptime {\n    Make()::outer();\n}\n",
+            needed_in_block,
+            (18, 1),
+        ),
+        (
+            "class Point {\n    comptime {\n        Make()::get();\n    }\n}\n",
+            needed_in_block,
+            (19, 5),
+        ),
+        (
+            "function on_done(T: Type) ~> Unit {\n    Make()::get();\n}\n\n\
+             comptime {\n    on_class_complete(on_done);\n}\n\n\
+             class Point {\n    x: I32;\n}\n",
+            "needed when this hook runs for `Point`",
+            (23, 23),
+        ),
+        (
+            "function mark(T: Type) ~> Unit {\n    Make()::get();\n}\n\n\
+             [[mark]]\nclass Point {\n    x: I32;\n}\n",
+            "needed when this attribute runs for `Point`",
+            (22, 3),
+        ),
+    ];
+    for (code, needed, needed_at) in cases {
+        let text = format!("{MAKE}\n{code}\nfunction main() ~> I32 {{\n    0\n}}\n");
+        let analyzed = Analyzed::new(&text);
+        let diagnostic = analyzed.single();
+        assert_eq!(diagnostic.code().unwrap().as_str(), "E0008", "{text}");
+        assert_eq!(
+            analyzed.labels(diagnostic),
+            ((4, 13), vec![(needed_at, needed.to_owned())]),
+            "{text}"
+        );
+        assert_eq!(diagnostic.notes(), ["in `get` of `class@2:5`"], "{text}");
+        assert!(
+            matches!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors),
+            "{text}"
+        );
+    }
+    // The fixing of a field type keeps the body's diagnostic too; before, the fixing failed
+    // without one.
+    let text = format!(
+        "{MAKE}\nclass Point {{\n    x: Make()::Pick();\n}}\n\n\
+         function main() ~> I32 {{\n    comptime field_count(Point)\n}}\n"
+    );
+    let analyzed = Analyzed::new(&text);
+    let diagnostic = analyzed.single();
+    assert_eq!(diagnostic.code().unwrap().as_str(), "E0008");
+    assert_eq!(
+        analyzed.labels(diagnostic),
+        (
+            (12, 13),
+            vec![((19, 8), "needed when this type is fixed".to_owned())]
+        )
+    );
+    assert_eq!(diagnostic.notes(), ["in `Pick` of `class@2:5`"]);
+    assert!(matches!(analyzed.db.bir().unwrap(), CheckedBir::HasErrors));
 }

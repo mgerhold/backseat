@@ -1,0 +1,16 @@
+function Make() ~> Type {
+    class {
+        function Pick() ~> Type {
+            read_env;
+            I32
+        }
+    }
+}
+
+class Point {
+    x: Make()::Pick();
+}
+
+function main() ~> I32 {
+    comptime field_count(Point)
+}

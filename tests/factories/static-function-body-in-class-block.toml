@@ -1,0 +1,12 @@
+# Regression test for #529: as `static-function-body-in-block`, for a compile-time block of a
+# class: the body's `E0008` (an intrinsic is not a value) is reported.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0008"
+message = "intrinsic `read_env` is not a value"
+line = 4
+column = 13

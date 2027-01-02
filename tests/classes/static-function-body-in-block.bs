@@ -1,0 +1,13 @@
+class Point {
+    function get() ~> Unit {
+        read_env;
+    }
+}
+
+comptime {
+    Point::get();
+}
+
+function main() ~> I32 {
+    0
+}

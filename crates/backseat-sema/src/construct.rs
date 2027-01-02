@@ -62,7 +62,9 @@
 //! When a run fails, the diagnostics of the functions that the block itself
 //! injected are taken into its outcome before the rollback detaches them,
 //! and the diagnostics of the other code that it requested are kept: those
-//! of the functions whose BIR it read, of the header sites that its check
+//! of the functions whose BIR it read, for a static function of a created
+//! type those of its body checked for the type (decision
+//! 0022-factories-and-identity, §6), of the header sites that its check
 //! or run requested (owner preference on #332) and of its nested
 //! evaluations, also when the block is not performed (owner preference 2
 //! on #336). What it requested is the set of results that its unit's
@@ -974,7 +976,8 @@ fn run_unit_of_block(db: &Database, block: ComptimeBlockId) -> Result<BlockOutco
 }
 
 /// The error diagnostics of the checks of the functions whose BIR the run
-/// `run` of a block or hook requested, of the header sites that its check
+/// `run` of a block or hook requested, for a static function of a created
+/// type of its body checked for the type, of the header sites that its check
 /// or run evaluated, and of the evaluations nested in its run, except
 /// those of the code that the run injected, which [`detached_diagnostics`]
 /// reports, and `own`, the run's own (owner preference 2 on #336,
@@ -1003,7 +1006,7 @@ pub(crate) fn kept_diagnostics(db: &Database, run: Origin, own: &[Diagnostic]) -
         &tracker.current_diagnostics(),
     );
     let mut functions = read.functions;
-    functions.retain(|&function| not_injected(function.into()));
+    functions.retain(|&(function, _)| not_injected(function.into()));
     functions.sort_unstable();
     let mut sites = read.header_sites;
     sites.retain(|&type_expr| not_injected(type_expr.into()));
@@ -1012,7 +1015,7 @@ pub(crate) fn kept_diagnostics(db: &Database, run: Origin, own: &[Diagnostic]) -
     let mut kept: Vec<Diagnostic> = Vec::new();
     let checks = functions
         .into_iter()
-        .flat_map(|function| db.own_check_diagnostics(function).to_vec())
+        .flat_map(|(function, instance)| db.read_check_diagnostics(function, instance))
         .chain(
             sites
                 .into_iter()
