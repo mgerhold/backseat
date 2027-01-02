@@ -1,0 +1,14 @@
+# Regression test for #529: the fixing of a field type that calls a static function of a created
+# type keeps the diagnostics of its body (decision 0021-reflection, §11): its `E0008` (an intrinsic
+# is not a value) is reported, labeled "needed when this type is fixed". Before, the field's type
+# silently failed and `check` reported nothing.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0008"
+message = "intrinsic `read_env` is not a value"
+line = 4
+column = 13

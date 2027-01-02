@@ -261,12 +261,12 @@ fn determine(db: &Database, field: FieldId, type_expr: TypeExprId) -> Result<Det
     }
     let mut built = read.functions;
     built.sort_unstable();
-    for function in built {
-        for diagnostic in db.own_check_diagnostics(function).iter() {
+    for (function, instance) in built {
+        for diagnostic in db.read_check_diagnostics(function, instance) {
             if diagnostic.severity() == backseat_diagnostics::Severity::Error
-                && !kept.contains(diagnostic)
+                && !kept.contains(&diagnostic)
             {
-                kept.push(diagnostic.clone());
+                kept.push(diagnostic);
             }
         }
     }

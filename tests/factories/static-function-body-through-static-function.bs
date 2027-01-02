@@ -1,0 +1,19 @@
+function Make() ~> Type {
+    class {
+        function outer() ~> Unit {
+            Self::inner();
+        }
+
+        function inner() ~> Unit {
+            read_env;
+        }
+    }
+}
+
+comptime {
+    Make()::outer();
+}
+
+function main() ~> I32 {
+    0
+}
