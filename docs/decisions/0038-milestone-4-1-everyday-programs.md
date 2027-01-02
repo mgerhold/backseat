@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed* (drafted 2027-01-02 for [#540](https://github.com/mgerhold/backseat/issues/540)). The project owner answered the scope and detail questions before drafting; the answers Q1–Q18 are recorded on #540. Q19–Q22 settled the open points of the first draft. In this record, "owner (Qn)" cites such an answer, "owner (K)" the general rule on contextual keywords of [decision 0032](0032-operator-syntax.md), and "proposed" marks a rule of this draft that the review accepts or changes.
+*Proposed* (drafted 2027-01-02 for [#540](https://github.com/mgerhold/backseat/issues/540)). The project owner answered the scope and detail questions before drafting; the answers Q1–Q18 are recorded on #540. Q19–Q22 settled the open points of the first draft, and Q23 and Q24 came from its review. In this record, "owner (Qn)" cites such an answer, "owner (K)" the general rule on contextual keywords of [decision 0032](0032-operator-syntax.md), and "proposed" marks a rule of this draft that the review accepts or changes.
 
 This is both the plan of the milestone and its only topic record. The records and documents it amends are listed in [§19](#19-amendments); they get their dated notes when this record is accepted.
 
@@ -29,7 +29,7 @@ The goal is a language in which small algorithms and library-like code can be wr
 | 7 | Loops | `while` and `loop`; no `for` | owner (Q1, Q15) |
 | 8 | Exits and `Never` | `return`, `break`, `continue` are expressions of the writable type `Never` | owner (Q11, Q14) |
 | 9 | Semicolons | optional after a block-like statement of type `Unit` | owner (Q9, Q19) |
-| 10 | Word operators | any word as an operator symbol; `and`, `or`, `not` in `core` | owner (Q10) |
+| 10 | Word operators | any word as an operator symbol, which is a name that can be shadowed; `and`, `or`, `not` in `core` | owner (Q10, Q23, Q24) |
 | 11 | Omitted return type | means `Unit` | owner (Q17) |
 | 12 | Text output | string literals only as arguments of `print`; `print_i32` | owner (Q3) |
 | 13 | Compile time | everything works there, also directly in blocks; types in immutable `let` only | owner (Q5, Q18) |
@@ -106,8 +106,20 @@ let mutable i = 0;
 ### 10. Word operators
 
 - An operator declaration accepts an identifier as its symbol, in every module (owner Q10): `export infix operator xor (Logic, left) = exclusive;`. It is imported like any operator: `import logic::operator xor;`. Keywords cannot be symbols.
-- **Infix:** after a complete operand, a word that is an active infix operator is that operator. No valid program has a name there today.
-- **Prefix:** where an expression starts, a word that is an active prefix operator is always the operator, even if a declaration has the same name (proposed). Everywhere else such a word stays an ordinary identifier.
+- **A word operator is a name** (owner Q23, Q24), and ordinary lookup decides what the word means where it stands. If the innermost declaration of the name is an operator, the word is that operator, infix after a complete operand and prefix where an expression starts. If it is anything else, the word is an ordinary name and the operator is not available there, for infix and prefix operators alike.
+- **Local variables and parameters** shadow a word operator (owner Q23), from the statement after the `let` to the end of its block:
+
+  ```text
+  let neg = 42;
+  let a = neg 42;          // error: `neg` is the variable
+  let and = true and true; // ok: the variable is not visible yet
+  let b = true and true;   // error: `and` is the variable
+  ```
+
+  The error is `E0021` (an unexpected token), with a label on the declaration that shadows the operator and the help to rename it.
+- **Module level** (owner Q24): word operators share the namespace of the module's declarations and imports, as precedence groups do ([decision 0032 §6](0032-operator-syntax.md#6-precedence-group-declarations)). A declaration or import shadows a word operator of the prelude silently. Two of them with one name in one module, such as an imported operator `xor` and a function `xor`, are `E0004` (defined more than once). An infix and a prefix operator may still share a word. Symbol operators keep their own rules.
+- **The parser decides this without running code:** it sees written declarations, imports, parameters and `let`s. An injected function does not change how its module is parsed, because the grammar is fixed by then ([decision 0034 §9](0034-transformers-and-expansion.md#9-generated-code)). One that has the name of an active word operator can only be called by its path (proposed).
+- **Generated code** follows the names at the insertion site, as for every plain name. Transformer output that uses `and` is therefore an error where a local variable `and` is visible. The transformers of `core` use no word operators, so they always work.
 - `core` declares, with the new groups in relation to the existing ones (lowest first): `Pipeline`, `Disjunction` (`or`), `Conjunction` (`and`), `Inversion` (`not`), `Comparison`, `Additive`, `Multiplicative`, `Negation` (proposed). So `not a == b` is `not (a == b)`, and `a or b and c` is `a or (b and c)`.
 - Their transformers expand to `if`, which makes `and` and `or` lazy:
 
@@ -263,7 +275,7 @@ It prints `primes up to 100: 25` and `primes up to 1000: 168`. The first count i
 
 - **C18:** The reference program prints the expected text and exits with status 0; the interpreter and native code agree on every new operation.
 - **C19:** Branches, loops, exits and variables behave the same at compile time and at runtime, and a compile-time block generates declarations in a loop, with names built by `join_names`.
-- **C20:** `and`, `or` and `not` are declared in `core`, evaluate lazily, and a user library can declare a word operator of its own.
+- **C20:** `and`, `or` and `not` are declared in `core`, evaluate lazily, and a user library can declare a word operator of its own. Local variables and module declarations shadow word operators.
 - **C21:** Ill-typed conditions and branches, assignments to immutable variables, misplaced exits and misplaced string literals are diagnosed.
 - **C22:** Compile-time output appears once per evaluation, as a note in the terminal and as an information diagnostic in the editor.
 - **C23:** The formatter, the language server and the TextMate grammar support the new syntax; formatting stays idempotent.
@@ -296,6 +308,8 @@ Tasks 1, 2 and 3 can start at once.
 
 - **Start with Milestone 5** and add control flow on the way: mixes two large designs, and a borrow checker cannot be tested well without branches and loops.
 - **Include simple class values** (owner Q4, rejected): needs copy rules before ownership is designed.
+- **Word operators that cannot be shadowed** (first draft; owner Q23, rejected): a variable named like a prefix operator could be declared but never read.
+- **Shadowing by local names only** (Q24, not chosen): a function named like an operator would be hidden by it without any message.
 - **Built-in `and`, `or`, `not`** (owner Q10, rejected): simpler, but departs from library-defined operators.
 - **Block-like statements that may continue after the brace** (owner Q19, rejected): the next line could change what a block means.
 - **`let` in transformer output now** (owner Q20, rejected): a name clash would silently give a wrong result.
