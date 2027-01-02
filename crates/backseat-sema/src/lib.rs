@@ -176,8 +176,9 @@
 //!   class member and the name after `::` of a path whose left side is known
 //!   only per call denote nothing. A name of a marked path denotes what it
 //!   names as the check of the literal's body resolved it, also a
-//!   parameter, binding or module that cannot be bound (`E0086`, a marker
-//!   on something that cannot be bound); an unresolved one denotes nothing.
+//!   parameter, binding, module or precedence group that cannot be bound
+//!   (`E0086`, a marker on something that cannot be bound); an unresolved
+//!   one denotes nothing.
 //! - **Modules** ([`Database::symbol_module`], [`Database::module_file`]):
 //!   the module of a declaration (for injected code the module it was
 //!   inserted into; none in a single file) and the file of a module (none for
@@ -1059,8 +1060,9 @@
 //!   into another module is checked like a written one (`E0066`, `E0067`,
 //!   `E0068`). Functions, extern functions, static functions, classes and
 //!   built-in names can be bound; a parameter, a compile-time binding (also
-//!   on the left of a dependent path) and a module are `E0086` (a marker on
-//!   something that cannot be bound), and `#Self` of an anonymous class is
+//!   on the left of a dependent path), a module and a precedence group, also
+//!   through a path, are `E0086` (a marker on something that cannot be
+//!   bound), and `#Self` of an anonymous class is
 //!   `E0023` (not supported yet). Resolving a marked path records the same
 //!   dependency keys as the written name (§10).
 //! - **Bound tokens** (§6): a sequence's token of a marked path is one
@@ -1567,7 +1569,7 @@
 //! | `E0023` | Unsupported import or path (§6, §7) | `importing class members is not supported yet`, `importing modules is not supported yet`, `relative imports are not supported yet`, `relative paths are not supported yet`, `modules are not values or types` | the segment or path | |
 //! | `E0065` | Import in a single file (§6) | `imports are not available in a single file` (note: ``a single source file is compiled on its own; a project is a directory with `project.bs` and its modules in `src/` ``) | the import | |
 //! | `E0066` | Missing module or declaration (§6, §7) | ``no module `shape` in this project``, ``no declaration `Pointt` in module `shapes` `` | the first missing segment | |
-//! | `E0067` | Declaration without `export` (§8) | ``class `Point` of module `shapes` is not exported`` (help: ``add `export` to its declaration``; for an injected declaration a note instead, as injected declarations cannot be exported) | the name | the declaration: "declared here without `export`" |
+//! | `E0067` | Declaration without `export` (§8) | ``class `Point` of module `shapes` is not exported`` (help: ``add `export` to its declaration``, except for a declaration of `core`, which a program cannot change; for an injected declaration a note instead, as injected declarations cannot be exported) | the name | the declaration: "declared here without `export`" |
 //! | `E0068` | Ambiguous first segment of a path (§7) | ``the name `x` is ambiguous`` (notes on what it can be; help to rename the declaration, remove the import or import what is needed) | the segment: "ambiguous" | the declaration: "a name of this file" |
 //! | `E0069` | Exported class that exposes a class without `export` in a field type (§8, owner R8.3) | ``exported class `S` exposes the class `H`, which is not exported`` (help: ``export `H` `` unless `H` is injected) | the field type: "not exported" | the class: "declared here without `export`" |
 //! | `E0070` | Extern declarations of one C name with different signatures in several modules (§9, owner Q16), at each later declaration (module-path order, then position) | ``extern function `putchar` is declared with different signatures`` (note: `all declarations of a C function share one symbol`) | the later declaration's name: ``declared as `(c: I32) ~> Unit` here`` | the first declaration's name: ``first declared as `(c: I32) ~> I32` here`` |
@@ -1697,6 +1699,7 @@
 //! | --- | --- | --- | --- | --- |
 //! | `E0086` | A marked parameter or compile-time binding, also on the left of a dependent path | ``the parameter `T` cannot be bound``, ``the compile-time binding `k` cannot be bound`` | the marked path: "cannot be bound" | "declared here" on its name; note ``a parameter has no meaning where the code is inserted``; help ``insert its value with `$(T)` `` |
 //! | `E0086` | A marked module | ``the module `shapes` cannot be bound`` | the marked path: "a module" | note ``only functions, classes and intrinsics can be bound`` |
+//! | `E0086` | A marked precedence group, also through a path | ``the precedence group `Additive` cannot be bound``, ``the precedence group `digits::Joining` cannot be bound`` | the marked path: "a precedence group" | note ``only functions, classes and intrinsics can be bound`` |
 //! | `E0005` | A marked name that is not found | ``cannot find `helpr` in this file`` (with the import help and the notes of a written name) | the marked path: "not declared" | |
 //! | `E0059` | A marked path to a field or to no static function | as for a written path | the name after `::` | |
 //! | `E0007` | A marked path on a function or an intrinsic | as for a written path | the name on the left of `::` | |
