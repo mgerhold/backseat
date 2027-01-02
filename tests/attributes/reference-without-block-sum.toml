@@ -1,0 +1,14 @@
+# An attribute (owner #475, Q11; decision 0031, §15): the reference program with the block of
+# `Point` removed and the attribute kept. The handler still injects `fields`, but nothing
+# injects `sum`, so `Point::sum()` is `E0059` (a path that names no static function).
+# `reference-without-block` runs `Point::fields()`, which returns 2.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0059"
+message = "no static function `sum` in class `shapes::Point`"
+file = "src/main.bs"
+line = 9
+column = 31

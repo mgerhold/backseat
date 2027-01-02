@@ -1,0 +1,7 @@
+export precedence Spinning;
+
+export infix operator <*> (Spinning, left) = spin;
+
+function spin(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    spin(lhs, rhs)
+}

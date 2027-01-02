@@ -1,0 +1,5 @@
+[[derive::add_fields]]
+export class Point {
+    x: I32;
+    y: I32;
+}

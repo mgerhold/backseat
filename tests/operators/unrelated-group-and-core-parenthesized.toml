@@ -1,0 +1,8 @@
+# With parentheses, an operator of a group without a relation to `core`'s `Additive` combines
+# with `+` (C12, C14; decision 0031, §15): `1 + (2 %% 3)` is 1 + 23 = 24. Built, run and
+# interpreted.
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 24

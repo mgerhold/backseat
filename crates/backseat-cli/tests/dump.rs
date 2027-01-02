@@ -37,6 +37,10 @@ const INJECT_ANSWER_EXAMPLE: &str = concat!(
     "/../../examples/inject-answer.bs"
 );
 
+/// The absolute path of the Milestone 4 reference program, the project `examples/operators/`
+/// (decision 0031-milestone-4-plan, §15).
+const OPERATORS_EXAMPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/operators");
+
 /// A program with a committed block, a block that injects `helper` and is rolled back because
 /// its read of `PORT` is denied (the CLI grants nothing), and a block that is not performed
 /// because its body has an error.
@@ -506,6 +510,87 @@ fn dumps_ast_of_inject_answer_program() {
         ),
         "{dump}"
     );
+}
+
+#[test]
+fn dumps_ast_of_the_operators_example_with_the_uses_as_written() {
+    // `main` parses as `((fields() <> (sum() * (1 + 1))) + (-10)) |> double` (decision 0031,
+    // §15): precedence across `core`'s `Pipeline`, `Additive`, `Multiplicative` and `Negation`
+    // and `digits`' `Joining`, and a group for the parentheses. The AST keeps the uses
+    // unexpanded.
+    let dump = dump_example(OPERATORS_EXAMPLE, &["ast"]);
+    insta::assert_snapshot!(dump);
+    let (_, main) = dump.split_once("name: \"main\"").unwrap();
+    let (main, _) = main.split_once("\n\n").unwrap();
+    let shape: Vec<&str> = main
+        .lines()
+        .filter_map(|line| line.split_once(": expr"))
+        .map(|(_, rest)| rest.split_once(' ').map_or(rest, |(_, kind)| kind))
+        .map(|kind| kind.rsplit_once(" @").map_or(kind, |(kind, _)| kind))
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            "operator infix \"|>\"",
+            "operator infix \"+\"",
+            "operator infix \"<>\"",
+            "call",
+            "path",
+            "operator infix \"*\"",
+            "call",
+            "path",
+            "group",
+            "operator infix \"+\"",
+            "int 1",
+            "int 1",
+            "operator prefix \"-\"",
+            "int 10",
+            "name \"double\"",
+        ],
+        "{dump}"
+    );
+}
+
+#[test]
+fn dumps_bir_of_the_operators_example_with_the_expansions() {
+    // The checked BIR of the expansions (C13; decision 0031, §15; decision 0034, Examples, "The
+    // reference program"): `main` calls `digits::combine` (through the bound `#combine`) and
+    // `double` (through `|>`) and uses `core`'s arithmetic intrinsics; the injected `sum` uses
+    // `add_i32` through `+`.
+    let dump = dump_example(OPERATORS_EXAMPLE, &["bir"]);
+    insta::assert_snapshot!(dump);
+    for expected in [
+        "call const fn7(copy %3, copy %4)",
+        "call const fn8(copy %1)",
+        "intrinsic neg_i32(const 10: I32)",
+        "intrinsic mul_i32(copy %5, copy %6)",
+        "intrinsic add_i32(const 2: I32, const 1: I32)",
+    ] {
+        assert!(dump.contains(expected), "{expected}\n{dump}");
+    }
+}
+
+#[test]
+fn dumps_bir_with_comptime_units_of_the_operators_example_lists_the_transformers_that_ran() {
+    // `core::pipe`, `core::add`, `digits::join`, `core::negate` and `core::multiply` ran, so they
+    // are among the functions called at compile time (decision 0034, Examples); `core::subtract`
+    // did not.
+    let dump = dump_example(OPERATORS_EXAMPLE, &["bir", "--comptime"]);
+    insta::assert_snapshot!(dump);
+    let (_, called) = dump
+        .split_once("// functions called at compile time\n")
+        .unwrap_or_else(|| panic!("{dump}"));
+    for transformer in [
+        "core::pipe(",
+        "core::add(",
+        "digits::join(",
+        "core::negate(",
+        "core::multiply(",
+        "derive::add_fields(",
+    ] {
+        assert!(called.contains(transformer), "{transformer}: {dump}");
+    }
+    assert!(!dump.contains("core::subtract("), "{dump}");
 }
 
 #[test]

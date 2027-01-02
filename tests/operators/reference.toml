@@ -1,0 +1,10 @@
+# The reference program of Milestone 4 (decision 0031, §15): a copy of `examples/operators/`,
+# which `backseat-driver/tests/build.rs` keeps from drifting. `main` parses as
+# `((fields() <> (sum() * (1 + 1))) + (-10)) |> double`: `sum()` is 3 (injected by the block of
+# `Point`), `fields()` is 2 (injected by the attribute's handler), `2 <> 6` is `combine(2, 6)`
+# = 26, `26 + -10` is 16 and `16 |> double` is 32. Built, run and interpreted.
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 32

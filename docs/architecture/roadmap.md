@@ -556,11 +556,11 @@ The full operator/pattern ecosystem is not required. Once milestones 3–4 provi
 
 ### Reference program
 
-The project `examples/operators/` (name provisional), with `project.bs` holding `project operators;`:
+The project [`examples/operators/`](../../examples/operators/), with `project.bs` holding `project operators;`, in the final spellings of decisions 0033 §10 (`import digits::operator <>;`) and 0036 §3 (the attribute before `export`, on its own line), and formatted by `backseat fmt`, which lays out literals that hold declarations on several lines ([decision 0008 §4](../decisions/0008-formatting-rules.md#4-function-declarations-and-bodies)):
 
 ```text
 // src/main.bs
-import digits::<>;
+import digits::operator <>;
 import shapes::Point;
 
 function double(x: I32) ~> I32 {
@@ -591,17 +591,25 @@ export class Point {
     y: I32;
 
     comptime {
-        inject(`{ function sum() ~> I32 { $(field_count(Self)) + 1 } }`);
+        inject(`{
+            function sum() ~> I32 {
+                $(field_count(Self)) + 1
+            }
+        }`);
     }
 }
 
 // src/derive.bs
 export function add_fields(T: Type) ~> Unit {
-    inject(`{ function fields() ~> I32 { $(field_count(T)) } }`);
+    inject(`{
+        function fields() ~> I32 {
+            $(field_count(T))
+        }
+    }`);
 }
 ```
 
-`core`'s prelude provides `+`, `-`, `*`, prefix `-` and `|>` with their precedence groups. `digits` declares the operator `<>` in its own group between `Additive` and `Multiplicative`; its transformer binds the helper `combine`, which is not exported, where the literal is written. The block in `Point` injects code that uses `+`, parsed with `shapes`' operators, so `sum` returns 3; the attribute runs `add_fields` when `Point` is complete, so `fields` returns 2. `main` computes `((2 <> (3 * 2)) + -10) |> double`, that is `double(26 + -10)`: the program exits with status **32** on x86-64 Linux, and the interpreter gives the same result ([decision 0031 §15](../decisions/0031-milestone-4-plan.md#15-reference-program-and-companion-fixtures)). Companion fixtures cover each criterion: precedence, associativity and fixity; unrelated groups; an inactive operator and a conflicting import; an operator declaration in injected code; formatter grouping and idempotence; an invalid transformer output with its trace; hygiene against a shadowing name; overflow at compile time and at runtime.
+`core`'s prelude provides `+`, `-`, `*`, prefix `-` and `|>` with their precedence groups. `digits` declares the operator `<>` in its own group between `Additive` and `Multiplicative`; its transformer binds the helper `combine`, which is not exported, where the literal is written. The block in `Point` injects code that uses `+`, parsed with `shapes`' operators, so `sum` returns 3; the attribute runs `add_fields` when `Point` is complete, so `fields` returns 2. `main` computes `((2 <> (3 * 2)) + -10) |> double`, that is `double(26 + -10)`: the program exits with status **32** on x86-64 Linux, and the interpreter gives the same result ([decision 0031 §15](../decisions/0031-milestone-4-plan.md#15-reference-program-and-companion-fixtures)). Companion fixtures cover each criterion: precedence, associativity and fixity; unrelated groups; an inactive operator and a conflicting import; an operator declaration in injected code; formatter grouping and idempotence; an invalid transformer output with its trace; hygiene against a shadowing name; overflow at compile time and at runtime. *Added 2027-01-02* by [#500](https://github.com/mgerhold/backseat/issues/500): the example and its fixture copy `tests/operators/reference/`, and the companion fixtures listed in [development §7.1](development.md#71-fixture-conventions).
 
 ### Refined deliverables
 
