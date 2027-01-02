@@ -73,3 +73,60 @@ function mul_i32(lhs: I32, rhs: I32) ~> I32;
 /// at runtime.
 [[intrinsic::neg_i32]]
 function neg_i32(operand: I32) ~> I32;
+
+/// The lowest precedence group: the pipeline `|>`.
+export precedence Pipeline;
+
+/// The group of `+` and infix `-`.
+export precedence Additive above Pipeline;
+
+/// The group of `*`.
+export precedence Multiplicative above Additive;
+
+/// The group of prefix `-`, which binds tighter than every infix operator of `core`: `-a * b` is
+/// `(-a) * b`.
+export precedence Negation above Multiplicative;
+
+/// Checked addition of two `I32` values; an overflow is a program error at compile time and a trap
+/// at runtime.
+export infix operator + (Additive, left) = add;
+
+/// Checked subtraction of two `I32` values; an overflow is a program error at compile time and a
+/// trap at runtime.
+export infix operator - (Additive, left) = subtract;
+
+/// Checked multiplication of two `I32` values; an overflow is a program error at compile time and
+/// a trap at runtime.
+export infix operator * (Multiplicative, left) = multiply;
+
+/// Checked negation of an `I32` value; overflows only for `-2147483647 - 1`.
+export prefix operator - (Negation) = negate;
+
+/// The pipeline: `x |> f` calls `f(x)`, and `x |> f |> g` is `g(f(x))`.
+export infix operator |> (Pipeline, left) = pipe;
+
+/// The transformer of `+`: a call of `add_i32`.
+function add(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ #add_i32($(lhs), $(rhs)) }`
+}
+
+/// The transformer of infix `-`: a call of `sub_i32`.
+function subtract(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ #sub_i32($(lhs), $(rhs)) }`
+}
+
+/// The transformer of `*`: a call of `mul_i32`.
+function multiply(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ #mul_i32($(lhs), $(rhs)) }`
+}
+
+/// The transformer of prefix `-`: a call of `neg_i32`.
+function negate(operand: TokenSequence) ~> TokenSequence {
+    `{ #neg_i32($(operand)) }`
+}
+
+/// The transformer of `|>`: the right operand called with the left one. The right operand is an
+/// operand group, so `(f)(x)` means `f(x)`.
+function pipe(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ $(rhs)($(lhs)) }`
+}

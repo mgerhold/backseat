@@ -34,7 +34,7 @@ use backseat_diagnostics::Diagnostic;
 use crate::database::{Database, Definition};
 use crate::imports::{
     RELATIVE, Step, decl_kind, definition, is_exported, missing_decl, no_module, not_exported,
-    relative_path, segment as segment_step,
+    private_group, relative_path, segment as segment_step,
 };
 use crate::project::module_file_name;
 use crate::resolve::{node_span, with_primary};
@@ -212,6 +212,27 @@ pub(crate) fn resolve_segments(
                     return Some(resolved);
                 };
                 resolved.push(Qualified::Decl(definition));
+                return Some(resolved);
+            }
+            Step::Missing if index == outermost => {
+                // A precedence group is a declaration of its module (decision
+                // 0032, §6), named by a path like the others: `core::Additive`
+                // (decision 0033-core-library-and-prelude, §9).
+                let group = tree.module(&at).and_then(|module| {
+                    db.ast()
+                        .precedence_decls(module)
+                        .find(|(_, group)| group.name().text() == text)
+                        .map(|(id, group)| (id, group.is_exported()))
+                });
+                match group {
+                    Some((id, exported)) if exported || Some(&at) == own_path.as_ref() => {
+                        resolved.push(Qualified::Decl(Definition::Group(id)));
+                    }
+                    Some((id, _)) => {
+                        poison(&mut resolved, index, private_group(db, &at, id, text, span));
+                    }
+                    None => poison(&mut resolved, index, missing_decl(db, &at, text, span)),
+                }
                 return Some(resolved);
             }
             Step::Missing => {

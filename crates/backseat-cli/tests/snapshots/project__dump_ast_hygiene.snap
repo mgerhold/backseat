@@ -56,13 +56,13 @@ file @ file #2 0..146
             argument: expr5 call @ 87..100
               callee: expr4 name "emit_answer" @ 87..98
               arguments: list @ 98..100
-  function: fn16 @ file #1 64..122 injected by main::comptime@7:1 at 8:5
+  function: fn21 @ file #1 64..122 injected by main::comptime@7:1 at 8:5
     name: "answer" @ file #1 73..79
-    params: params16 @ file #1 79..81
-    return type: type32 name "I32" @ file #1 85..88
-    body: block17 @ file #1 89..122
-      tail: expr22 call @ file #1 103..112
-        callee: expr21 name #helper → derive::helper @ file #1 103..110
+    params: params21 @ file #1 79..81
+    return type: type46 name "I32" @ file #1 85..88
+    body: block22 @ file #1 89..122
+      tail: expr36 call @ file #1 103..112
+        callee: expr35 name #helper → derive::helper @ file #1 103..110
         arguments: list @ file #1 110..112
   function: fn3 @ 106..145
     name: "main" @ 115..119

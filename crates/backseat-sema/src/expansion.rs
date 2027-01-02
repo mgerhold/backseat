@@ -85,7 +85,9 @@
 //! level, innermost first, and "operator declared here" on the symbol of
 //! each distinct declaration ([`label_expanded`]). A label that would point
 //! into the literal of one of `core`'s transformers moves to the use as
-//! written, and a syntax error in `core`'s output is `E0034`.
+//! written, and a syntax error in `core`'s output is `E0034` (an internal
+//! compiler error) labeled the same way: on the use, ``in the expansion of
+//! this use of `<>` ``, with the expansion labels.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1335,17 +1337,15 @@ fn insert(
         let core = db.core_module().is_some()
             && db.program_now().module_of(transformer) == db.core_module();
         for diagnostic in parse.diagnostics() {
+            // In `core`'s output the error is an internal compiler error
+            // whose labels move to the use as written, like every label in
+            // `core`'s literal (decision 0034, §11).
             let diagnostic = if core {
-                crate::library::as_internal_error(diagnostic.clone())
+                core_output_error(diagnostic, found)
             } else {
-                with_labels(
-                    db,
-                    with_import_suggestions(db, diagnostic.clone(), found.module),
-                    found.id,
-                    Some((found, operator)),
-                    chain,
-                )
+                with_import_suggestions(db, diagnostic.clone(), found.module)
             };
+            let diagnostic = with_labels(db, diagnostic, found.id, Some((found, operator)), chain);
             tree.diagnostics.push(diagnostic);
         }
         return None;
@@ -1442,6 +1442,21 @@ fn needs_itself(
     .with_note(format!(
         "cycle: expansion of `{symbol}` → {name} → expansion of `{symbol}`"
     ))
+}
+
+/// The syntax error `diagnostic` in the output of one of `core`'s
+/// transformers for the use `found` as an internal compiler error
+/// (`E0034`, decision 0034, §11): its primary label keeps its span, which
+/// [`with_labels`] moves to the use, and says where the error arose.
+fn core_output_error(diagnostic: &Diagnostic, found: &Use) -> Diagnostic {
+    let internal = crate::library::as_internal_error(diagnostic.clone());
+    match diagnostic.primary_label() {
+        Some(label) => internal.with_primary_label_message(
+            label.span(),
+            format!("in the expansion of this use of `{}`", found.symbol.text()),
+        ),
+        None => internal,
+    }
 }
 
 /// The failure `diagnostic` of the run of the use `found` with the labels

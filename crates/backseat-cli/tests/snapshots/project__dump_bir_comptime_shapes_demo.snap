@@ -2,15 +2,15 @@
 source: crates/backseat-cli/tests/project.rs
 expression: bir
 ---
-function fn3 main::main() ~> I32 {
+function fn8 main::main() ~> I32 {
     local %0: I32 // return place
     bb0:
-        %0 = call const fn4() on_return bb1
+        %0 = call const fn9() on_return bb1
     bb1:
         return
 }
 
-function fn4 shapes::Point::fields() ~> I32 { // injected by shapes::Point::hook@7:5 at src/derive.bs:6:5
+function fn9 shapes::Point::fields() ~> I32 { // injected by shapes::Point::hook@7:5 at src/derive.bs:6:5
     local %0: I32 // return place
     bb0:
         %0 = const 3: I32
@@ -37,7 +37,7 @@ function shapes::Point::hook@7:5() ~> Unit {
 
 // functions called at compile time
 
-function fn1 derive::add_tag(%1: Type) ~> Unit {
+function fn6 derive::add_tag(%1: Type) ~> Unit {
     local %0: Unit // return place
     local %1: Type // parameter T
     local %2: Unit
@@ -48,7 +48,7 @@ function fn1 derive::add_tag(%1: Type) ~> Unit {
         return
 }
 
-function fn2 derive::add_fields(%1: Type) ~> Unit {
+function fn7 derive::add_fields(%1: Type) ~> Unit {
     local %0: Unit // return place
     local %1: Type // parameter T
     local %2: Unit
@@ -57,7 +57,7 @@ function fn2 derive::add_fields(%1: Type) ~> Unit {
     bb0:
         %4 = intrinsic field_count(copy %1) on_return bb1
     bb1:
-        %3 = splice literal0(copy %4) on_return bb2
+        %3 = splice literal5(copy %4) on_return bb2
     bb2:
         %2 = intrinsic inject(copy %3) on_return bb3
     bb3:

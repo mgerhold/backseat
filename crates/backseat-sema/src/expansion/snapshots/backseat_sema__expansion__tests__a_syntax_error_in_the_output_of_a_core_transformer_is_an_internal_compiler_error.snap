@@ -1,0 +1,21 @@
+---
+source: crates/backseat-sema/src/expansion/tests.rs
+expression: analyzed.rendered()
+---
+[E0034] Error: internal compiler error in the `core` library: expected an expression, found the end of the expansion (E0021)
+     ╭─[ test.bs:2:5 ]
+     │
+   2 │     1 <+> 2
+     │     ───┬───  
+     │        ╰───── expanded from this use of `<+>`
+     │        │     
+     │        ╰───── in the expansion of this use of `<+>`
+     │
+     ├─[ <core>/core.bs:135:23 ]
+     │
+ 135 │ export infix operator <+> (Additive, left) = broken;
+     │                       ─┬─  
+     │                        ╰─── operator declared here
+     │ 
+     │ Note: this is a bug in the Backseat compiler
+─────╯

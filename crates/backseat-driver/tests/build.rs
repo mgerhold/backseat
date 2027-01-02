@@ -396,7 +396,7 @@ fn modules_example_builds_and_exits_with_3() {
         ),
         "{bir}"
     );
-    assert!(bir.contains("function fn2 main::main() ~> I32 {"), "{bir}");
+    assert!(bir.contains("function fn7 main::main() ~> I32 {"), "{bir}");
 }
 
 /// Builds the project `directory` through the driver API into a fresh directory, runs the
@@ -438,7 +438,7 @@ fn shapes_demo_example_builds_and_exits_with_3() {
     let bir = bir(&compilation);
     let (_, fields) = bir
         .split_once(
-            "function fn4 shapes::Point::fields() ~> I32 { // injected by \
+            "function fn9 shapes::Point::fields() ~> I32 { // injected by \
              shapes::Point::hook@7:5 at src/derive.bs:6:5\n",
         )
         .unwrap();

@@ -1,0 +1,52 @@
+---
+source: crates/backseat-sema/tests/ide.rs
+expression: program.at_cursors()
+---
+at hover.bs:6:7: operator use `+`
+symbol: operator
+signature: export infix operator + (Additive, left) = add
+name: +
+module: `core`
+location: <core>/core.bs:92:23 `+`
+
+at hover.bs:6:11: operator use `*`
+symbol: operator
+signature: export infix operator * (Multiplicative, left) = multiply
+name: *
+module: `core`
+location: <core>/core.bs:100:23 `*`
+
+at hover.bs:6:13: operator use `-`
+symbol: operator
+signature: export prefix operator - (Negation) = negate
+name: -
+module: `core`
+location: <core>/core.bs:103:24 `-`
+
+at hover.bs:6:16: operator use `-`
+symbol: operator
+signature: export infix operator - (Additive, left) = subtract
+name: -
+module: `core`
+location: <core>/core.bs:96:23 `-`
+
+at hover.bs:6:20: operator use `|>`
+symbol: operator
+signature: export infix operator |> (Pipeline, left) = pipe
+name: |>
+module: `core`
+location: <core>/core.bs:106:23 `|>`
+
+at <core>/core.bs:110:9: marked segment `add_i32`
+symbol: intrinsic
+signature: function add_i32(lhs: I32, rhs: I32) ~> I32
+name: add_i32
+module: `core`
+location: <core>/core.bs:62:10 `add_i32`
+
+at <core>/core.bs:125:9: marked segment `neg_i32`
+symbol: intrinsic
+signature: function neg_i32(operand: I32) ~> I32
+name: neg_i32
+module: `core`
+location: <core>/core.bs:75:10 `neg_i32`

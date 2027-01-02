@@ -130,19 +130,19 @@ file @ file #3 0..212
                     callee: expr15 name "field_count" @ 178..189
                     arguments: list @ 189..195
                       argument: expr16 name "Self" @ 190..194
-    function: fn15 @ 152..198 injected by shapes::comptime@10:5 at 11:9
+    function: fn20 @ 152..198 injected by shapes::comptime@10:5 at 11:9
       name: "sum" @ 161..164
-      params: params15 @ 164..166
-      return type: type37 name "I32" @ 170..173
-      body: block17 @ 174..198
-        tail: expr32 int 2 @ 176..196
-    function: fn16 @ file #1 135..181 injected by shapes::Point::attribute@5:3 at src/derive.bs:6:5
+      params: params20 @ 164..166
+      return type: type51 name "I32" @ 170..173
+      body: block22 @ 174..198
+        tail: expr46 int 2 @ 176..196
+    function: fn21 @ file #1 135..181 injected by shapes::Point::attribute@5:3 at src/derive.bs:6:5
       name: "fields" @ file #1 144..150
-      params: params16 @ file #1 150..152
-      return type: type38 name "I32" @ file #1 156..159
-      body: block18 @ file #1 160..181
-        tail: expr33 int 2 @ file #1 162..179
+      params: params21 @ file #1 150..152
+      return type: type52 name "I32" @ file #1 156..159
+      body: block23 @ file #1 160..181
+        tail: expr47 int 2 @ file #1 162..179
     field: field2 "tag" @ file #1 57..66 injected by shapes::Point::hook@2:5 at src/derive.bs:2:5
-      type: type39 name "I32" @ file #1 62..65
+      type: type53 name "I32" @ file #1 62..65
     attribute: shapes::Point::attribute@5:3 derive::add_fields committed
     hook: shapes::Point::hook@2:5 derive::add_tag committed

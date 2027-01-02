@@ -3,17 +3,19 @@ source: crates/backseat-sema/tests/splices.rs
 expression: analyzed.rendered()
 ---
 [E0024] Error: unknown operator `-`
-   ╭─[ splices.bs:2:30 ]
-   │
- 2 │     `{ function f() ~> I32 { $(read_env(`{ N }`)) } }`
-   │                              ──────────┬─────────  
-   │                                        ╰─────────── not an active operator here
-   │ 
- 5 │ comptime {
-   │ ────┬───  
-   │     ╰───── evaluated at compile time here
-   │ 
- 7 │     inject(make());
-   │     ───────┬──────  
-   │            ╰──────── these tokens are injected here
-───╯
+    ╭─[ splices.bs:9:30 ]
+    │
+  9 │     `{ function f() ~> I32 { $(read_env(`{ N }`)) } }`
+    │                              ──────────┬─────────  
+    │                                        ╰─────────── not an active operator here
+    │ 
+ 12 │ comptime {
+    │ ────┬───  
+    │     ╰───── evaluated at compile time here
+    │ 
+ 14 │     inject(make());
+    │     ───────┬──────  
+    │            ╰──────── these tokens are injected here
+    │ 
+    │ Help: import it: `import core::operator -;`
+────╯

@@ -1,5 +1,5 @@
-# A file without operator declarations or imports has the empty operator environment, so every
-# run is an unknown operator (decision 0032 §3); the operators of `core` come with #492.
+# A run that no module of the program declares as an operator is an unknown operator (decision
+# 0032 §3): `core` declares no `/`.
 
 [compile]
 outcome = "failure"
@@ -7,6 +7,6 @@ outcome = "failure"
 [[diagnostics]]
 severity = "error"
 code = "E0024"
-message = "unknown operator `+`"
+message = "unknown operator `/`"
 line = 2
 column = 7

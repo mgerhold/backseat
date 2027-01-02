@@ -1,0 +1,22 @@
+---
+source: crates/backseat-sema/src/expansion/tests.rs
+expression: analyzed.rendered()
+---
+[E0012] Error: mismatched types: expected `I32`, found `Unit`
+     ╭─[ test.bs:2:5 ]
+     │
+   1 │ function main() ~> I32 {
+     │                    ─┬─  
+     │                     ╰─── return type declared here
+   2 │     1 <*> 2
+     │     ───┬───  
+     │        ╰───── expanded from this use of `<*>`
+     │        │     
+     │        ╰───── expected `I32`, found `Unit`
+     │
+     ├─[ <core>/core.bs:135:23 ]
+     │
+ 135 │ export infix operator <*> (Additive, left) = wrong;
+     │                       ─┬─  
+     │                        ╰─── operator declared here
+─────╯

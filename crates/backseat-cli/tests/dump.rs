@@ -287,6 +287,92 @@ fn dumps_bir_with_comptime_units_of_operator_uses() {
     insta::assert_snapshot!(dump);
 }
 
+/// A program with `core`'s arithmetic and pipeline (decision 0033, §4): `double` is reached
+/// at runtime, and `main` adds, negates and pipes.
+const ARITHMETIC_PROGRAM: &str = "function double(x: I32) ~> I32 {
+    x * 2
+}
+
+function main() ~> I32 {
+    1 + -2 |> double
+}
+";
+
+#[test]
+fn dumps_ast_of_cores_operators_as_written() {
+    // `dump ast` shows the written operators (decision 0034, §13), not the intrinsic calls.
+    let dump = dump_program("arithmetic.bs", ARITHMETIC_PROGRAM, &["ast"]);
+    assert!(!dump.contains("add_i32"), "{dump}");
+    insta::assert_snapshot!(dump);
+}
+
+#[test]
+fn dumps_bir_of_cores_arithmetic_with_the_intrinsic_calls() {
+    // `dump bir` shows the checked expansions: the calls of the arithmetic intrinsics and of
+    // `double` (decision 0033, §5; decision 0034, §13). The transformers are not lowered.
+    let dump = dump_program("arithmetic.bs", ARITHMETIC_PROGRAM, &["bir"]);
+    for call in [
+        "intrinsic add_i32(",
+        "intrinsic neg_i32(",
+        "intrinsic mul_i32(",
+    ] {
+        assert!(dump.contains(call), "{call}: {dump}");
+    }
+    assert!(!dump.contains("core::"), "{dump}");
+    insta::assert_snapshot!(dump);
+}
+
+#[test]
+fn dumps_bir_with_comptime_units_lists_the_transformers_of_core_that_ran() {
+    // `core::add`, `core::negate`, `core::multiply` and `core::pipe` ran, so they are among the
+    // functions called at compile time; `core::subtract` did not (decision 0033, §14).
+    let dump = dump_program("arithmetic.bs", ARITHMETIC_PROGRAM, &["bir", "--comptime"]);
+    for transformer in [
+        "core::add(",
+        "core::pipe(",
+        "core::negate(",
+        "core::multiply(",
+    ] {
+        assert!(dump.contains(transformer), "{transformer}: {dump}");
+    }
+    assert!(!dump.contains("core::subtract("), "{dump}");
+    insta::assert_snapshot!(dump);
+}
+
+#[test]
+fn dumps_bir_with_comptime_units_lists_an_injected_function_called_during_construction() {
+    // Regression test: while the program is constructed, BIR function IDs are arena indices,
+    // and `core`'s functions lie between the written and the injected ones; the call of the
+    // injected `seen` was recorded by such an ID and missing from the section of functions
+    // called at compile time (decision 0033, §14).
+    let dump = dump_program(
+        "seen.bs",
+        "comptime {\n    inject(`{ function seen() ~> I32 { 1 } }`);\n}\n\n\
+         comptime {\n    seen();\n}\n\nfunction main() ~> I32 {\n    0\n}\n",
+        &["bir", "--comptime"],
+    );
+    let (_, called) = dump
+        .split_once("// functions called at compile time\n")
+        .unwrap_or_else(|| panic!("{dump}"));
+    assert!(called.contains(" seen() ~> I32 {"), "{dump}");
+}
+
+#[test]
+fn dumps_llvm_ir_of_cores_arithmetic_with_the_overflow_checks() {
+    // Native code calls LLVM's overflow-checking intrinsics and branches to a trapping block
+    // (decision 0033, §5); `main` is no trapping body.
+    let dump = dump_program("arithmetic.bs", ARITHMETIC_PROGRAM, &["llvm-ir"]);
+    for needle in [
+        "@llvm.sadd.with.overflow.i32",
+        "@llvm.ssub.with.overflow.i32",
+        "@llvm.smul.with.overflow.i32",
+        "call void @llvm.trap()",
+    ] {
+        assert!(dump.contains(needle), "{needle}: {dump}");
+    }
+    insta::assert_snapshot!(dump);
+}
+
 #[test]
 fn dumps_cst_of_reference_program() {
     insta::assert_snapshot!(dump_reference_program("cst"));
@@ -829,9 +915,9 @@ fn dumps_ast_of_reflect_program() {
     let dump = dump_program("reflect.bs", REFLECT_PROGRAM, &["ast"]);
     insta::assert_snapshot!(dump);
     assert!(
-        // The functions of `core` (decision 0033-core-library-and-prelude, §2) are `fn1`–`fn12`
-        // in the store, so the injected function is `fn13`.
-        dump.contains("function: fn13 @ 72..147 injected by comptime@4:5 at 5:9"),
+        // The functions of `core` (decision 0033-core-library-and-prelude, §2, §4) are
+        // `fn1`–`fn17` in the store, so the injected function is `fn18`.
+        dump.contains("function: fn18 @ 72..147 injected by comptime@4:5 at 5:9"),
         "{dump}"
     );
 }
@@ -1032,8 +1118,8 @@ fn dumps_bir_of_static_functions_of_created_types() {
     let dump = dump_program("factory.bs", STATIC_FACTORY_PROGRAM, &["bir"]);
     insta::assert_snapshot!(dump);
     for expected in [
-        "function fn3 class@2:5#1::get() ~> I32 {",
-        "function fn4 class@2:5#2::get() ~> I32 {",
+        "function fn8 class@2:5#1::get() ~> I32 {",
+        "function fn9 class@2:5#2::get() ~> I32 {",
     ] {
         assert!(dump.contains(expected), "{expected}:\n{dump}");
     }

@@ -1,0 +1,9 @@
+# Under `prelude = false;`, `import core::operator +;` activates `+` (decision 0033 §8, §10), and
+# its expansion calls `core`'s `add_i32` through the bound name `#add_i32` (decision 0035 §4, §5),
+# not the module's own `add_i32`, which would return 1.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 3

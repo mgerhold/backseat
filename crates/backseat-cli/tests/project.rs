@@ -793,7 +793,7 @@ fn the_hygiene_example_dumps_the_bound_name_and_renders_the_help() {
     // The example "A non-exported helper, and a shadowing name at the insertion site" of
     // decision 0035: `dump tokens`, `dump cst` and `dump ast` show the marked path of the
     // literal, and the injected call's callee is the bound name with its referent
-    // (`name #helper → derive::helper`, §7); the BIR calls `derive::helper` (`fn1`), not the
+    // (`name #helper → derive::helper`, §7); the BIR calls `derive::helper` (`fn6`), not the
     // `helper` of `main`.
     let workspace = Workspace::with_files(&[]);
     copy_directory(
@@ -811,16 +811,16 @@ fn the_hygiene_example_dumps_the_bound_name_and_renders_the_help() {
     assert!(
         // The placeholder bodies of `core`'s body-less functions (decision
         // 0033-core-library-and-prelude, §2) precede the injected code in the store.
-        ast.contains("callee: expr21 name #helper → derive::helper @ file #1 103..110"),
+        ast.contains("callee: expr35 name #helper → derive::helper @ file #1 103..110"),
         "{ast}"
     );
     let bir = stdout(&workspace.backseat(&["dump", "bir", project]));
     assert!(
-        bir.contains("function fn1 derive::helper() ~> I32 {"),
+        bir.contains("function fn6 derive::helper() ~> I32 {"),
         "{bir}"
     );
     let answer = bir
-        .split("function fn3 main::answer() ~> I32 {")
+        .split("function fn8 main::answer() ~> I32 {")
         .nth(1)
         .unwrap();
     assert!(
@@ -828,7 +828,7 @@ fn the_hygiene_example_dumps_the_bound_name_and_renders_the_help() {
             .trim_start()
             .lines()
             .take(4)
-            .any(|line| line.contains("call const fn1()")),
+            .any(|line| line.contains("call const fn6()")),
         "{bir}"
     );
 
