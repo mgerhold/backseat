@@ -2,7 +2,7 @@
 
 ## Status
 
-*Proposed* (drafted 2027-01-02 for [#501](https://github.com/mgerhold/backseat/issues/501)). This is task 12 of [decision 0031 §20](0031-milestone-4-plan.md#20-task-plan), the closing evaluation that [decision 0031 §14](0031-milestone-4-plan.md#14-deferred-items) puts into Milestone 4 (owner Q14 on [#475](https://github.com/mgerhold/backseat/issues/475)): architecture [§9](../architecture/architecture.md#9-incremental-computation) and [§14](../architecture/architecture.md#14-remaining-architecture-work) and [roadmap §6](../architecture/roadmap.md#6-milestone-4--library-defined-language-extensions) defer the Salsa decision until representative examples exist, and ask that its result be recorded before anything is adopted.
+*Accepted* (approved by the project owner as a whole on 2027-01-02 in the review of PR [#536](https://github.com/mgerhold/backseat/pull/536), with the outcome of [§13](#13-the-result) as proposed; drafted 2027-01-02 for [#501](https://github.com/mgerhold/backseat/issues/501)). This is task 12 of [decision 0031 §20](0031-milestone-4-plan.md#20-task-plan), the closing evaluation that [decision 0031 §14](0031-milestone-4-plan.md#14-deferred-items) puts into Milestone 4 (owner Q14 on [#475](https://github.com/mgerhold/backseat/issues/475)): architecture [§9](../architecture/architecture.md#9-incremental-computation) and [§14](../architecture/architecture.md#14-remaining-architecture-work) and [roadmap §6](../architecture/roadmap.md#6-milestone-4--library-defined-language-extensions) defer the Salsa decision until representative examples exist, and ask that its result be recorded before anything is adopted.
 
 The project owner answered the questions of this evaluation before drafting, in one round on #501, recorded in the comment ["Owner decisions, question round (2027-01-02)"](https://github.com/mgerhold/backseat/issues/501#issuecomment-8302575485); the recommended option was chosen for every question. The column "Source" in the overview cites them as "owner (Qn)". Rules of earlier records are cited by their section. Everything else, in particular the outcome of [§13](#13-the-result), is what this evaluation found and proposes; it becomes binding when the owner accepts the record.
 
@@ -266,7 +266,7 @@ Checked 2027-01-02 (owner Q8): `master` has 56 commits after the 0.29.0 release 
 
 ### 16. Amendments
 
-Dated notes (2027-01-02, by this record, *proposed*) that name this record: architecture [§9](../architecture/architecture.md#9-incremental-computation) and [§14](../architecture/architecture.md#14-remaining-architecture-work) (the Salsa row), and [roadmap §6](../architecture/roadmap.md#6-milestone-4--library-defined-language-extensions). Development §3's row "Incremental computation" stays unchanged, since nothing is adopted (owner Q5). `AGENTS.md` §2 stays unchanged.
+Dated notes (2027-01-02, by this record, *accepted*) that name this record: architecture [§9](../architecture/architecture.md#9-incremental-computation) and [§14](../architecture/architecture.md#14-remaining-architecture-work) (the Salsa row), and [roadmap §6](../architecture/roadmap.md#6-milestone-4--library-defined-language-extensions). Development §3's row "Incremental computation" stays unchanged, since nothing is adopted (owner Q5). `AGENTS.md` §2 stays unchanged.
 
 ## Alternatives
 
