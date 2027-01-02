@@ -960,7 +960,9 @@ pub(crate) fn comptime_keyword_span(db: &Database, start: NodeId) -> Option<Span
     let end = TextSize::try_from(KEYWORD.len())
         .ok()
         .and_then(|length| start.checked_add(length))?;
-    Some(Span::new(span.file(), TextRange::new(start, end)))
+    // A keyword in expanded code keeps the tag of its node's span (decision
+    // 0034, §11).
+    Some(span.with_range(TextRange::new(start, end)))
 }
 
 /// Sets the primary label of `diagnostic` to `span` with `message` if the

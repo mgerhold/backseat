@@ -1,0 +1,23 @@
+function a() ~> I32 {
+    1 + 1
+}
+
+function over() ~> I32 {
+    comptime 2147483647 + 1
+}
+
+function pick(x: I32, y: I32) ~> I32 {
+    y
+}
+
+function same() ~> I32 {
+    comptime pick(3 + 3, 2147483647 + 2)
+}
+
+function nested() ~> I32 {
+    comptime (4 + 4) * (2147483647 + 3)
+}
+
+function main() ~> I32 {
+    0
+}

@@ -1316,7 +1316,9 @@ pub(crate) fn keyword_span(db: &Database, node: NodeId, keyword: &str) -> Option
     let end = TextSize::try_from(keyword.len())
         .ok()
         .and_then(|length| start.checked_add(length))?;
-    Some(Span::new(span.file(), TextRange::new(start, end)))
+    // A keyword in expanded code keeps the tag of its node's span (decision
+    // 0034, §11).
+    Some(span.with_range(TextRange::new(start, end)))
 }
 
 /// The source text of the expression `expr` for quoting it in a diagnostic

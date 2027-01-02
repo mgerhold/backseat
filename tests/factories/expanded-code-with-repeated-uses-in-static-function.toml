@@ -1,0 +1,12 @@
+# Regression test for #534 with the note of #533: the arithmetic overflow (`E0082`) in `get` is
+# labeled at its use of `+`, not at `1 + 1` in `other`, and the note names `get`, "in `get` of
+# `class@2:5`", which `crates/backseat-driver/tests/expansion_labels.rs` checks.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0082"
+message = "arithmetic overflow: `2147483647 + 1` does not fit in `I32`"
+line = 8
+column = 22

@@ -1,6 +1,7 @@
 //! Spans: a byte range within a specific source file.
 
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use text_size::{TextRange, TextSize};
@@ -9,19 +10,85 @@ use crate::source::{FileId, SourceMap};
 
 /// A half-open byte range `[start, end)` within the file identified by a
 /// [`FileId`].
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+///
+/// A span can carry a **tag** ([`with_tag`](Self::with_tag)): an opaque
+/// number by which semantic analysis tells apart nodes of generated code
+/// that share the span of the tokens they come from, such as the nodes of
+/// two expansions of one operator (decision 0034, §10, §11). The tag is not
+/// part of the span's identity: spans that differ only in their tags are
+/// equal, hash alike and print alike, so every comparison of positions
+/// ignores it.
+#[derive(Clone, Copy)]
 pub struct Span {
     /// The file the span refers to.
     file: FileId,
     /// The byte range within the file.
     range: TextRange,
+    /// The tag of the span, if any; not part of its identity.
+    tag: Option<u32>,
+}
+
+impl PartialEq for Span {
+    fn eq(&self, other: &Self) -> bool {
+        self.file == other.file && self.range == other.range
+    }
+}
+
+impl Eq for Span {}
+
+impl Hash for Span {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.file.hash(state);
+        self.range.hash(state);
+    }
+}
+
+/// Formats the span as `Span { file, range }`, without its tag, which is
+/// not part of its identity.
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "the tag is not part of the span's identity and prints like it is absent"
+)]
+impl fmt::Debug for Span {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Span")
+            .field("file", &self.file)
+            .field("range", &self.range)
+            .finish()
+    }
 }
 
 impl Span {
-    /// Creates a span covering `range` in `file`.
+    /// Creates a span covering `range` in `file`, without a tag.
     #[must_use]
     pub const fn new(file: FileId, range: TextRange) -> Self {
-        Self { file, range }
+        Self {
+            file,
+            range,
+            tag: None,
+        }
+    }
+
+    /// The span with the tag `tag` (see [`Span`]).
+    #[must_use]
+    pub const fn with_tag(self, tag: u32) -> Self {
+        Self {
+            tag: Some(tag),
+            ..self
+        }
+    }
+
+    /// The tag of the span, if it has one (see [`Span`]).
+    #[must_use]
+    pub const fn tag(self) -> Option<u32> {
+        self.tag
+    }
+
+    /// The span of `range` in the same file, with the same tag: a part of
+    /// the span, or one derived from it.
+    #[must_use]
+    pub const fn with_range(self, range: TextRange) -> Self {
+        Self { range, ..self }
     }
 
     /// The file the span refers to.
@@ -130,6 +197,29 @@ mod tests {
 
     fn range(start: u32, end: u32) -> TextRange {
         TextRange::new(TextSize::new(start), TextSize::new(end))
+    }
+
+    #[test]
+    fn tags_are_kept_but_not_part_of_the_identity() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("main.bs", "fn main() {}").unwrap();
+        let plain = Span::new(file, range(0, 2));
+        let tagged = plain.with_tag(7);
+        assert_eq!(plain.tag(), None);
+        assert_eq!(tagged.tag(), Some(7));
+        assert_eq!(plain, tagged);
+        assert_eq!(plain, Span::new(file, range(0, 2)).with_tag(8));
+        assert_ne!(tagged, Span::new(file, range(0, 3)).with_tag(7));
+        let hash = |span: Span| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            span.hash(&mut hasher);
+            hasher.finish()
+        };
+        assert_eq!(hash(plain), hash(tagged));
+        let part = tagged.with_range(range(3, 7));
+        assert_eq!(part.tag(), Some(7));
+        assert_eq!(sources.resolve(part).unwrap(), "main");
+        assert_eq!(format!("{tagged:?}"), format!("{plain:?}"));
     }
 
     #[test]

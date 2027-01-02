@@ -19,7 +19,10 @@
 //!   file. Resolving a span to text ([`SourceMap::resolve`]) checks that the
 //!   file exists, that the range lies within the file and that both
 //!   boundaries fall on UTF-8 character boundaries, and returns a
-//!   [`SpanError`] otherwise instead of panicking.
+//!   [`SpanError`] otherwise instead of panicking. A span can carry an
+//!   opaque **tag** ([`Span::with_tag`]) by which semantic analysis tells
+//!   apart nodes of generated code that share a span; the tag is not part
+//!   of the span's identity, so equal positions compare equal.
 //! - **Maximum file size**: because offsets are `u32`, a source file can hold
 //!   at most `u32::MAX` bytes (4 GiB − 1). The end-of-file offset, which
 //!   equals the file length, is then still representable.

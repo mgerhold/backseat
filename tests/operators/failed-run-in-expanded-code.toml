@@ -1,0 +1,14 @@
+# Regression test for #537: the run of `<+>` fails with an arithmetic overflow (`E0082`) in the
+# expansion of `core`'s `+` in the transformer. The diagnostic is labeled "while expanding this
+# use of `<+>`" on the use; "overflows here" moves from `core`'s literal to `2147483647 + 1` on
+# line 11, with "expanded from this use of `+`" (decision 0034, §11), which
+# `crates/backseat-driver/tests/expansion_labels.rs` checks.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0082"
+message = "arithmetic overflow: `2147483647 + 1` does not fit in `I32`"
+line = 16
+column = 7
