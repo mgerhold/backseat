@@ -1,0 +1,45 @@
+# A precedence group is a declaration of its module, named by a path like a class (decision 0032,
+# §6; #526): as a value it is `E0008` (not a value), also in its own module; in a type position
+# `E0007` (not a type); without `export` in another module `E0067` (not exported).
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0008"
+message = "precedence group `Hidden` is not a value"
+file = "src/digits.bs"
+line = 5
+column = 5
+
+[[diagnostics]]
+severity = "error"
+code = "E0007"
+message = "expected a type, found precedence group `digits::Joining`"
+file = "src/main.bs"
+line = 1
+column = 15
+
+[[diagnostics]]
+severity = "error"
+code = "E0008"
+message = "precedence group `Joining` is not a value"
+file = "src/main.bs"
+line = 6
+column = 5
+
+[[diagnostics]]
+severity = "error"
+code = "E0008"
+message = "precedence group `Joining` is not a value"
+file = "src/main.bs"
+line = 7
+column = 14
+
+[[diagnostics]]
+severity = "error"
+code = "E0067"
+message = "precedence group `Hidden` of module `digits` is not exported"
+file = "src/main.bs"
+line = 8
+column = 13

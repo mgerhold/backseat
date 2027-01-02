@@ -31,7 +31,9 @@ use backseat_ir::Intrinsic;
 use crate::database::{Database, Definition, type_name};
 use crate::intrinsics::CANNOT_BE_SPLICED;
 use crate::qualified::is_name;
-use crate::resolve::{callable_name, callable_name_span, check_name_use, node_span, with_primary};
+use crate::resolve::{
+    callable_name, callable_name_span, check_name_use, check_path_use, node_span, with_primary,
+};
 use crate::runtime::in_compile_time_only;
 use crate::scope::{Context, Owner, member_type_positions, site_expr, type_position_expr};
 use crate::ty::{Callable, Type};
@@ -747,7 +749,10 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
             // The walk does not enter the left side of a path, which is a
             // type position of its own; its problems are reported with the
             // path's.
-            Some(Expr::Path { .. }) => path::check(db, id, diagnostics),
+            Some(Expr::Path { .. }) => {
+                path::check(db, id, diagnostics);
+                diagnostics.extend(check_path_use(db, id, callees.contains(&id)));
+            }
             Some(Expr::Class(class)) => check_members(db, *class, diagnostics),
             Some(Expr::TokenSequence(tokens)) => {
                 // The marked paths, resolved where the literal is written

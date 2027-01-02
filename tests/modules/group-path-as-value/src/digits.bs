@@ -1,0 +1,7 @@
+export precedence Joining;
+precedence Hidden;
+
+export function own() ~> I32 {
+    digits::Hidden;
+    0
+}

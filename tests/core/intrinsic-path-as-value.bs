@@ -1,0 +1,12 @@
+function id(x: I32) ~> I32 {
+    x
+}
+
+function main() ~> I32 {
+    comptime core::same_type;
+    core::read_env;
+    comptime let r = core::read_env;
+    id(core::read_env);
+    comptime same_type(core::I32, core::field_count);
+    comptime core::same_type(core::I32, core::I32)
+}

@@ -842,6 +842,72 @@ function main() ~> I32 {
 }
 
 #[test]
+fn an_intrinsic_named_by_a_path_used_as_a_value_reports_e0008() {
+    // Regression test for #526: `core::same_type` as a value passed `check` and made the BIR
+    // builder fail. Each position where the plain name is `E0008` is `E0008` for the path too:
+    // compile-time and runtime statements, a binding and the arguments of a function and of an
+    // intrinsic.
+    let text = "\
+function id(x: I32) ~> I32 {
+    x
+}
+
+function main() ~> I32 {
+    comptime core::same_type;
+    core::read_env;
+    comptime let r = core::read_env;
+    id(core::read_env);
+    comptime same_type(core::I32, core::field_count);
+    comptime core::same_type(core::I32, core::I32)
+}
+";
+    let analyzed = Analyzed::new(text);
+    let diagnostics = analyzed.db.diagnostics().unwrap();
+    let found: Vec<_> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic.code().unwrap().as_str(),
+                diagnostic.message(),
+                analyzed.primary(diagnostic),
+                diagnostic.help().to_vec(),
+            )
+        })
+        .collect();
+    let expected = |intrinsic: &str, path: &'static str| {
+        (
+            "E0008",
+            format!("intrinsic `{intrinsic}` is not a value"),
+            (path, "intrinsics can only be called".to_owned()),
+            vec![format!("call it: `{path}(…)`")],
+        )
+    };
+    let expected = [
+        expected("same_type", "core::same_type"),
+        expected("read_env", "core::read_env"),
+        expected("read_env", "core::read_env"),
+        expected("read_env", "core::read_env"),
+        expected("field_count", "core::field_count"),
+    ];
+    assert_eq!(found.len(), expected.len(), "{diagnostics:#?}");
+    for (found, expected) in found.iter().zip(&expected) {
+        assert_eq!(found.0, expected.0);
+        assert_eq!(found.1, expected.1);
+        assert_eq!(found.2, expected.2);
+        assert_eq!(found.3, expected.3);
+    }
+}
+
+#[test]
+fn an_intrinsic_named_by_a_path_in_a_type_position_is_e0007_only() {
+    // The path is a type position there, not a value: no `E0008` beside the `E0007` (#526).
+    let analyzed =
+        Analyzed::new("function f() ~> core::read_env { 1 }\nfunction main() ~> I32 { 0 }\n");
+    let diagnostic = analyzed.single_diagnostic();
+    assert_eq!(diagnostic.code().unwrap().as_str(), "E0007");
+}
+
+#[test]
 fn an_intrinsic_as_a_return_type_reports_e0007() {
     let analyzed = Analyzed::new("function f() ~> read_env { 1 }\nfunction main() ~> I32 { 0 }\n");
     let diagnostic = analyzed.single_diagnostic();

@@ -82,6 +82,48 @@ pub(crate) fn written_decl(input: &Ast, module: ModuleId, name: &str) -> Option<
     })
 }
 
+/// The precedence group named `name` of the module `module` of the input
+/// `input`, with whether it is written with `export`: a group is a
+/// declaration of its module (decision 0032, §6), but no [`DeclId`].
+pub(crate) fn written_group(
+    input: &Ast,
+    module: ModuleId,
+    name: &str,
+) -> Option<(PrecedenceId, bool)> {
+    input
+        .precedence_decls(module)
+        .find(|(_, group)| group.name().text() == name)
+        .map(|(id, group)| (id, group.is_exported()))
+}
+
+/// The diagnostic `E0067` for the precedence group `group`, named `name` at
+/// `span`, of the module `module`, which is not exported.
+pub(crate) fn group_not_exported(
+    db: &Database,
+    module: &ModulePath,
+    group: PrecedenceId,
+    name: &str,
+    span: Option<Span>,
+) -> Diagnostic {
+    let diagnostic = with_primary(
+        Diagnostic::error(format!(
+            "precedence group `{name}` of module `{module}` is not exported"
+        ))
+        .with_code(NOT_EXPORTED),
+        span,
+        "not exported",
+    );
+    let declared = db
+        .ast()
+        .precedence(group)
+        .and_then(|group| group.name().provenance().span());
+    let diagnostic = match declared {
+        Some(span) => diagnostic.with_secondary_label(span, "declared here without `export`"),
+        None => diagnostic,
+    };
+    diagnostic.with_help("add `export` to its declaration")
+}
+
 /// Whether the declaration `decl` of `ast` is written with `export`.
 pub(crate) fn is_exported(ast: &Ast, decl: DeclId) -> bool {
     match decl {
@@ -319,15 +361,11 @@ fn resolve(
             Step::Missing if index == last && !at.is_empty() => {
                 // A precedence group is a declaration of its module
                 // (decision 0032, §6), imported by name.
-                let group = tree.module(&at).and_then(|module| {
-                    input
-                        .precedence_decls(module)
-                        .find(|(_, group)| group.name().text() == name.text())
-                });
+                let group = tree
+                    .module(&at)
+                    .and_then(|module| written_group(input, module, name.text()));
                 return match group {
-                    Some((id, group)) if group.is_exported() || at == *importing => {
-                        Outcome::Group(id)
-                    }
+                    Some((id, exported)) if exported || at == *importing => Outcome::Group(id),
                     Some((id, _)) => Outcome::PrivateGroup(at, id),
                     None => Outcome::NoDecl(at),
                 };
@@ -403,26 +441,13 @@ fn outcome_diagnostic(
         Outcome::Erroneous | Outcome::Resolved(_) | Outcome::Group(_) => None,
         Outcome::PrivateGroup(module, group) => {
             let name = segments.last()?;
-            let diagnostic = with_primary(
-                Diagnostic::error(format!(
-                    "precedence group `{}` of module `{module}` is not exported",
-                    name.text()
-                ))
-                .with_code(NOT_EXPORTED),
+            Some(group_not_exported(
+                db,
+                module,
+                *group,
+                name.text(),
                 name.provenance().span(),
-                "not exported",
-            );
-            let declared = db
-                .ast()
-                .precedence(*group)
-                .and_then(|group| group.name().provenance().span());
-            let diagnostic = match declared {
-                Some(span) => {
-                    diagnostic.with_secondary_label(span, "declared here without `export`")
-                }
-                None => diagnostic,
-            };
-            Some(diagnostic.with_help("add `export` to its declaration"))
+            ))
         }
         Outcome::SingleFile => Some(
             with_primary(
