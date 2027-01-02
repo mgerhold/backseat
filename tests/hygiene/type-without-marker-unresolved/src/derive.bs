@@ -1,0 +1,11 @@
+class Point {
+    x: I32;
+}
+
+export function make() ~> TokenSequence {
+    `{
+        function origin(p: Point) ~> I32 {
+            0
+        }
+    }`
+}

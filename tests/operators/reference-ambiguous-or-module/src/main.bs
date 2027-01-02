@@ -1,0 +1,13 @@
+precedence Joining;
+
+infix operator <> (Joining, left) = helpers::join;
+
+infix operator <+> (Joining, left) = geometry::shapes;
+
+function helpers() ~> I32 {
+    0
+}
+
+function main() ~> I32 {
+    1 <> 2 <+> 3
+}

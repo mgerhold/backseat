@@ -1,0 +1,43 @@
+# Transformer output is parsed with the operator set of the use's module, the insertion site
+# (decision 0034 §4, §16, the row of `E0022`, `E0024`, `E0025` and `E0079`): `<>` returns a use of
+# `<*>`, which `main` does not import (`E0024`, an operator that is not active, with the import help
+# for `main`); `<<>>` mixes `%%` with `core`'s `+`, whose groups have no relation (`E0079`,
+# operators that need parentheses); `<|>` returns an unclosed `(` (`E0021`, an unexpected token:
+# the literal's delimiters are balanced, so the output can only end too early, never hold an
+# unclosed delimiter, `E0022`); `<=>` returns 300 nested parentheses (`E0025`, an expression nested
+# too deeply). Each is labeled in the transformer's literal with the expansion labels.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0024"
+message = "unknown operator `<*>`"
+file = "src/digits.bs"
+line = 18
+column = 15
+
+[[diagnostics]]
+severity = "error"
+code = "E0079"
+message = "the operators `%%` and `+` cannot be combined without parentheses"
+file = "src/digits.bs"
+line = 22
+column = 25
+
+[[diagnostics]]
+severity = "error"
+code = "E0021"
+message = "expected `)`, found the end of the expansion"
+file = "src/digits.bs"
+line = 26
+column = 15
+
+[[diagnostics]]
+severity = "error"
+code = "E0025"
+message = "expression is nested too deeply"
+file = "src/digits.bs"
+line = 34
+column = 263

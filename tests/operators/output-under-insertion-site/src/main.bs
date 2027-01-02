@@ -1,0 +1,21 @@
+import digits::operator %%;
+import digits::operator <<>>;
+import digits::operator <=>;
+import digits::operator <>;
+import digits::operator <|>;
+
+function main() ~> I32 {
+    1 <> 2
+}
+
+function mixed() ~> I32 {
+    1 <<>> 2
+}
+
+function unclosed() ~> I32 {
+    1 <|> 2
+}
+
+function deep() ~> I32 {
+    1 <=> 2
+}

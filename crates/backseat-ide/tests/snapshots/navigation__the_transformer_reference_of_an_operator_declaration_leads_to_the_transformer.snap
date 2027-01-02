@@ -1,0 +1,23 @@
+---
+source: crates/backseat-ide/tests/navigation.rs
+expression: session.at_cursors()
+---
+## src/digits.bs:3:44
+hover on `join`:
+```backseat
+function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence
+```
+in module `digits`, [src/digits.bs:7:10](file:///ROOT/src/digits.bs#L7,10)
+definition: file:///ROOT/src/digits.bs:7:10 `join`
+
+## src/digits.bs:5:45
+hover: null
+definition: null
+
+## src/digits.bs:5:54
+hover on `join`:
+```backseat
+export function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence
+```
+in module `helpers`, [src/helpers.bs:1:17](file:///ROOT/src/helpers.bs#L1,17)
+definition: file:///ROOT/src/helpers.bs:1:17 `join`

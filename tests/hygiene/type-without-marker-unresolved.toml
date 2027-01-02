@@ -1,0 +1,15 @@
+# A type name in injected code from another module (decision 0035 §11, §16, the row of `E0006`):
+# `Point` is declared in `derive`, where the literal is written, but resolved in `main`, where it
+# is inserted, so it is `E0006` (an undeclared type name) with the help
+# ``bind it where the literal is written: `#Point` `` (pinned by `backseat-cli/tests/project.rs`).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0006"
+message = "unknown type `Point`"
+file = "src/derive.bs"
+line = 7
+column = 28

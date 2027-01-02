@@ -259,6 +259,34 @@ mod tests {
     }
 
     #[test]
+    fn the_arithmetic_intrinsics_are_the_only_intrinsics_added_by_milestone_4() {
+        // Decision 0031 §16 (C17): the eight intrinsics of Milestones 2 and 3, and the four
+        // arithmetic intrinsics of decision 0033 §5; a new intrinsic must be documented in
+        // development §6 and added here.
+        let names: Vec<&str> = Intrinsic::ALL
+            .iter()
+            .map(|intrinsic| intrinsic.name())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "read_env",
+                "inject",
+                "field_count",
+                "FieldType",
+                "field_name",
+                "same_type",
+                "Memoize",
+                "on_class_complete",
+                "add_i32",
+                "sub_i32",
+                "mul_i32",
+                "neg_i32",
+            ]
+        );
+    }
+
+    #[test]
     fn the_arithmetic_intrinsics_have_the_signatures_of_decision_0033() {
         let binary = [
             (Intrinsic::AddI32, "add_i32"),

@@ -1,0 +1,22 @@
+# The example "`core`'s transformers" of decision 0035: the literal of `core`'s `+` in a program
+# module. `#add_i32` is `E0005` (an undeclared name), since `core`'s arithmetic intrinsics are not
+# exported and so not in the prelude, and `#core::add_i32` is `E0067` (a declaration that is not
+# exported), without the help to add `export`, which a program cannot do in `core` (pinned by
+# `backseat-cli/tests/commands.rs`). `#core::I32` is valid.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0005"
+message = "cannot find `add_i32` in this file"
+line = 2
+column = 8
+
+[[diagnostics]]
+severity = "error"
+code = "E0067"
+message = "function `add_i32` of module `core` is not exported"
+line = 2
+column = 30

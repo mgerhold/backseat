@@ -13,8 +13,9 @@ mod generate;
 
 use std::path::{Path, PathBuf};
 
+use backseat_base::{ModulePath, SourceMap};
 use generate::{Random, declarations};
-use guarantees::{assert_guarantees, format};
+use guarantees::{assert_guarantees, assert_guarantees_with, format};
 
 /// The Milestone 1 reference program `examples/answer.bs`.
 const REFERENCE_PROGRAM: &str = include_str!("../../../examples/answer.bs");
@@ -84,6 +85,79 @@ fn every_source_file_in_the_repository_satisfies_the_guarantees() {
         println!("{}", file.display());
         assert_guarantees(&text);
     }
+}
+
+/// The project directory of `file`, the nearest ancestor with a `project.bs`, and the path of
+/// `file`'s module, if `file` is a module of a project: a `.bs` file below the project's `src/`
+/// (decision 0025, §2, §4).
+fn module_of(file: &Path) -> Option<(PathBuf, ModulePath)> {
+    let project = file
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.join("project.bs").is_file())?;
+    let relative = file.strip_prefix(project.join("src")).ok()?;
+    let segments: Vec<String> = relative
+        .with_extension("")
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    Some((project.to_path_buf(), ModulePath::new(segments)))
+}
+
+#[test]
+fn every_source_file_in_the_repository_satisfies_the_guarantees_with_its_operator_set() {
+    // Decision 0031 §16 (C15): the formatter is idempotent on every fixture and example, also
+    // with the operator set that `backseat fmt` uses for it (decision 0033, §11): the set of its
+    // project for a module, the single-file set (the prelude and its own operators) otherwise.
+    // With the empty environment of the test above, bodies that use operators are kept as
+    // written, so this test is the one that formats them.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    collect_sources(&root, &mut files);
+    let mut projects: std::collections::BTreeMap<PathBuf, Vec<(ModulePath, PathBuf)>> =
+        std::collections::BTreeMap::new();
+    let mut single = Vec::new();
+    for file in files {
+        if file.file_name().is_some_and(|name| name == "project.bs") {
+            continue;
+        }
+        match module_of(&file) {
+            Some((project, module)) => projects.entry(project).or_default().push((module, file)),
+            None => single.push(file),
+        }
+    }
+    assert!(projects.len() > 10, "too few projects found: {projects:?}");
+    let mut formatted_with_operators = 0;
+    for file in single {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let id = SourceMap::new().add("test.bs", &text).unwrap();
+        let environment = backseat_fmt::single_file_operator_set(id, &text).unwrap();
+        println!("{}", file.display());
+        assert_guarantees_with(&text, &environment);
+        formatted_with_operators += 1;
+    }
+    for modules in projects.values() {
+        let texts: Vec<String> = modules
+            .iter()
+            .map(|(_, file)| std::fs::read_to_string(file).unwrap())
+            .collect();
+        let mut sources = SourceMap::new();
+        let inputs: Vec<(ModulePath, backseat_base::FileId, &str)> = modules
+            .iter()
+            .zip(&texts)
+            .map(|((module, file), text)| {
+                let id = sources.add(file.display().to_string(), text).unwrap();
+                (module.clone(), id, text.as_str())
+            })
+            .collect();
+        let environments = backseat_fmt::project_operator_sets(&inputs).unwrap();
+        for (((_, file), text), environment) in modules.iter().zip(&texts).zip(&environments) {
+            println!("{}", file.display());
+            assert_guarantees_with(text, environment);
+            formatted_with_operators += 1;
+        }
+    }
+    assert!(formatted_with_operators > 100, "too few files formatted");
 }
 
 #[test]

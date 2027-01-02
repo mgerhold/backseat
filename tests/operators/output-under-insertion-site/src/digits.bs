@@ -1,0 +1,35 @@
+export precedence Joining;
+
+export precedence Apart;
+
+export infix operator <> (Joining, left) = join;
+
+export infix operator <*> (Joining, left) = first;
+
+export infix operator <<>> (Joining, left) = mix;
+
+export infix operator %% (Apart, left) = first;
+
+export infix operator <|> (Joining, left) = open;
+
+export infix operator <=> (Joining, left) = deep;
+
+function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ $(lhs) <*> $(rhs) }`
+}
+
+function mix(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ $(lhs) %% $(rhs) + 1 }`
+}
+
+function open(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ ($(lhs) }`
+}
+
+function first(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    lhs
+}
+
+function deep(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((($(lhs))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) }`
+}

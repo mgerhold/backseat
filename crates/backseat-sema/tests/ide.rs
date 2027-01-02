@@ -279,6 +279,7 @@ fn node_kind(node: NameNode) -> &'static str {
         NameNode::OperatorUse(_) => "operator use",
         NameNode::OperatorImport(_) => "operator import",
         NameNode::OperatorDeclaration(_) => "operator declaration",
+        NameNode::TransformerReference(_) => "transformer reference",
     }
 }
 

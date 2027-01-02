@@ -411,6 +411,36 @@ fn operator_uses_imports_and_declarations_are_hovered_with_the_declaration() {
 }
 
 #[test]
+fn the_transformer_reference_of_an_operator_declaration_leads_to_the_transformer() {
+    // Decision 0034, §12: the transformer is one go-to-definition away from a use, on the
+    // reference in the declaration, a name that resolves to a function, also by a path into
+    // another module; the earlier segments of a path have no answer. Regression test: the
+    // reference had no hover and no definition (found during the validation of Milestone 4,
+    // #502).
+    let mut session = Session::project(&[
+        (
+            "digits.bs",
+            "export precedence Joining;\n\n\
+             export infix operator <> (Joining, left) = ⌖join;\n\n\
+             export infix operator <+> (Joining, left) = ⌖helpers::⌖join;\n\n\
+             function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {\n    \
+             lhs\n}\n",
+        ),
+        (
+            "helpers.bs",
+            "export function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {\n    \
+             rhs\n}\n",
+        ),
+        (
+            "main.bs",
+            "import digits::operator <+>;\nimport digits::operator <>;\n\n\
+             function main() ~> I32 {\n    1 <> 2 <+> 3\n}\n",
+        ),
+    ]);
+    insta::assert_snapshot!(session.at_cursors());
+}
+
+#[test]
 fn the_operators_of_core_lead_into_the_core_document() {
     // Decision 0034, §12, with decision 0033, §13: hover on a use of an operator of `core`,
     // active through the prelude, shows its declaration as written in `core` with its doc

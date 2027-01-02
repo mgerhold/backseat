@@ -373,6 +373,33 @@ fn the_smallest_value_written_as_a_literal_gets_the_help() {
 }
 
 #[test]
+fn a_declaration_of_core_that_is_not_exported_gets_no_help_to_export_it() {
+    // Decision 0035 §5 and its example "`core`'s transformers": `#core::add_i32` and
+    // `core::add_i32` in a program are `E0067` (a declaration that is not exported), with
+    // "declared here without `export`" in `core`, but without the help to add `export`, since
+    // a program cannot change `core` (decision 0033 §2). Regression test: the help was given
+    // (found during the validation of Milestone 4, #502).
+    let workspace = Workspace::with_file(
+        "private.bs",
+        "function emit() ~> TokenSequence {\n    `{ #core::add_i32(1, 2) }`\n}\n\n\
+         function main() ~> I32 {\n    core::add_i32(1, 2)\n}\n",
+    );
+    let output = workspace.backseat(&["check", "private.bs"]);
+    let error = assert_failure(
+        &output,
+        "E0067",
+        "function `add_i32` of module `core` is not exported",
+    );
+    assert_eq!(error.matches("[E0067]").count(), 2, "{error}");
+    assert_eq!(
+        error.matches("declared here without `export`").count(),
+        2,
+        "{error}"
+    );
+    assert!(!error.contains("add `export`"), "{error}");
+}
+
+#[test]
 fn build_writes_executable_to_default_output() {
     let workspace = Workspace::with_file("answer.bs", REFERENCE_PROGRAM);
     assert_silent_success(&workspace.backseat(&["build", "answer.bs"]));

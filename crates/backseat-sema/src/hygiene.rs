@@ -28,8 +28,8 @@ use backseat_diagnostics::Diagnostic;
 
 use crate::database::{Database, Definition};
 use crate::imports::{
-    RELATIVE, Step, definition, is_exported, missing_decl, no_module, not_exported, relative_path,
-    segment,
+    RELATIVE, Step, definition, is_exported, missing_decl, no_module, not_exported, private_group,
+    relative_path, segment, written_group,
 };
 use crate::qualified::Candidate;
 use crate::resolve::with_primary;
@@ -203,6 +203,23 @@ fn qualified(
                 return on_definition(db, definition, segments, index + 1, targets);
             }
             Step::Missing => {
+                // A precedence group is named by a path like a class
+                // (decision 0032, §6), and a marker on it is `E0086`
+                // (decision 0035, §4), as for the same path outside a
+                // literal.
+                if let Some((group, exported)) = tree
+                    .module(&at)
+                    .and_then(|module| written_group(db.ast(), module, text))
+                {
+                    if !exported && Some(&at) != own_path.as_ref() {
+                        return Outcome::Error(private_group(db, &at, group, text, span(name)));
+                    }
+                    let definition = Definition::Group(group);
+                    if let Some(target) = targets.get_mut(index) {
+                        *target = Some(Target::Definition(definition.clone()));
+                    }
+                    return on_definition(db, definition, segments, index + 1, targets);
+                }
                 let declaration =
                     index + 1 == segments.len() || text.starts_with(char::is_uppercase);
                 return Outcome::Error(if declaration {
@@ -353,8 +370,9 @@ pub(crate) fn check(db: &Database, literal: ExprId, diagnostics: &mut Vec<Diagno
 }
 
 /// The diagnostic for the marked path `marked` at `at` that names
-/// `definition`, if it cannot be bound: `E0086` for a parameter or a
-/// compile-time binding, `E0023` for `Self` of an anonymous class.
+/// `definition`, if it cannot be bound: `E0086` for a parameter, a
+/// compile-time binding or a precedence group, `E0023` for `Self` of an
+/// anonymous class.
 fn cannot_bind(
     db: &Database,
     definition: &Definition,
@@ -373,12 +391,30 @@ fn cannot_bind(
                 "not supported yet",
             ));
         }
+        // A group is named like a module, by its path as written, with the
+        // note of §4 and no help (decision 0035 §16).
+        Definition::Group(_) => {
+            let group = marked
+                .segments()
+                .iter()
+                .map(Ident::text)
+                .collect::<Vec<_>>()
+                .join("::");
+            return Some(
+                with_primary(
+                    Diagnostic::error(format!("the precedence group `{group}` cannot be bound"))
+                        .with_code(CANNOT_BE_BOUND),
+                    at,
+                    "a precedence group",
+                )
+                .with_note(ONLY_DECLARATIONS),
+            );
+        }
         Definition::Function(_)
         | Definition::ExternFunction(_)
         | Definition::BuiltinType(_)
         | Definition::Class(_)
-        | Definition::Intrinsic(_)
-        | Definition::Group(_) => return None,
+        | Definition::Intrinsic(_) => return None,
     };
     let mut diagnostic = with_primary(
         Diagnostic::error(format!("the {kind} `{name}` cannot be bound"))

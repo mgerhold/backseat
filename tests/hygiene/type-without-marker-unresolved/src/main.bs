@@ -1,0 +1,7 @@
+comptime {
+    inject(derive::make());
+}
+
+function main() ~> I32 {
+    0
+}

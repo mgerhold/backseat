@@ -552,6 +552,61 @@ function main() ~> I32 {
 }
 
 #[test]
+fn an_attribute_run_counts_as_one_level_of_nesting() {
+    // Decision 0036 §13, §22: an attribute run is one nesting level, as a hook run
+    // (`hooks.rs`); `E0044` (evaluations nested too deeply) in it gets the attribute labels,
+    // and its chain starts at the attribute's unit.
+    let text = "[[nested]]
+class A { }
+
+function f0() ~> I32 {
+    comptime f1()
+}
+
+function f1() ~> I32 {
+    comptime 1
+}
+
+function nested(T: Type) ~> Unit {
+    f0();
+}
+
+function main() ~> I32 {
+    f0()
+}
+";
+    let limit = |max_evaluation_nesting| {
+        Analyzed::with_policy(
+            text,
+            ExecutionPolicy {
+                max_evaluation_nesting,
+                ..ExecutionPolicy::default()
+            },
+        )
+    };
+    let analyzed = limit(3);
+    analyzed.assert_builds();
+    assert_eq!(
+        analyzed.runs(),
+        [("A::attribute@1:3".to_owned(), "committed")]
+    );
+    let analyzed = limit(2);
+    assert_eq!(analyzed.codes(), ["E0044"], "{}", analyzed.rendered());
+    assert_eq!(
+        analyzed.runs(),
+        [("A::attribute@1:3".to_owned(), "rolled back")]
+    );
+    let rendered = analyzed.rendered();
+    for text in [
+        "this class is complete here; the attribute `nested` runs for it",
+        "written here",
+        "A::attribute@1:3",
+    ] {
+        assert!(rendered.contains(text), "{text}\n{rendered}");
+    }
+}
+
+#[test]
 fn an_attribute_run_keeps_the_diagnostics_of_its_handler_with_its_label() {
     let analyzed = Analyzed::parse(
         "attributes.bs",

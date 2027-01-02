@@ -532,6 +532,8 @@ Other hosts (aarch64 Linux, macOS, Windows), bundling anything for the gnu targe
 
 **Goal:** Implement at least one meaningful language convenience in Backseat itself rather than hardcoding it in Rust.
 
+*Implemented* by #489–#500 and *validated* by [#502](https://github.com/mgerhold/backseat/issues/502) (2027-01-02): every acceptance criterion below, C12–C17 and the refined ones, is covered by a test, a fixture in `tests/operators/`, `tests/arithmetic/`, `tests/core/`, `tests/hygiene/` or `tests/attributes/`, a scripted session with the built `backseat lsp` on a copy of [`examples/operators/`](../../examples/operators/) or a recorded manual check in VS Code; the reference program exits with status 32, and the interpreter gives the same result. The evidence is recorded on the epic [#488](https://github.com/mgerhold/backseat/issues/488). The Salsa evaluation is recorded in [decision 0037](../decisions/0037-salsa-evaluation.md) ([#501](https://github.com/mgerhold/backseat/issues/501)).
+
 ### Deliverables
 
 - Declarative operator syntax metadata and explicit activation/prelude handling.

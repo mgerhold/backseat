@@ -1,0 +1,23 @@
+# Transformer references that name a path into another module (decision 0034 §1, §16):
+# `helpers::join`, where `helpers` is both a module and a function of the file, is `E0068` (an
+# ambiguous first segment), and `geometry::shapes`, a path that ends at a module, is `E0023`
+# ("modules are not values or types", as for any path that ends at a module, decision 0025).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0068"
+message = "the name `helpers` is ambiguous"
+file = "src/main.bs"
+line = 3
+column = 37
+
+[[diagnostics]]
+severity = "error"
+code = "E0023"
+message = "modules are not values or types"
+file = "src/main.bs"
+line = 5
+column = 38

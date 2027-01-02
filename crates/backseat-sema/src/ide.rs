@@ -15,7 +15,8 @@
 //!   code, which has no text of its own.
 //! - **Operators** (decision 0034, §12): the operator token of a use, the symbol of an operator
 //!   import and the symbol of an operator declaration denote the operator declaration
-//!   ([`Symbol::Operator`]); an import that brings both fixities denotes both. A use stands for
+//!   ([`Symbol::Operator`]); an import that brings both fixities denotes both. The last name of
+//!   a declaration's transformer reference denotes the transformer. A use stands for
 //!   its expansion: the names of its operands, whose expanded nodes keep their spans at the use,
 //!   keep their answers, and nothing from a transformer's literal is a name at the use.
 //! - **Locations** (§9): a written declaration is located at its name; an injected one at its
@@ -72,6 +73,9 @@ pub enum NameNode {
     OperatorImport(ImportId),
     /// The symbol of an operator declaration (decision 0034, §12).
     OperatorDeclaration(OperatorId),
+    /// The last name of the transformer reference of an operator declaration, `join` in
+    /// `= join;` (decision 0034, §12: a name that resolves to a function).
+    TransformerReference(OperatorId),
 }
 
 /// A name at a position, with the span of its text.
@@ -289,6 +293,9 @@ impl Database {
                 declaration,
                 other: None,
             }),
+            NameNode::TransformerReference(declaration) => {
+                crate::expansion::transformer_of(self, declaration).map(Symbol::Function)
+            }
         })
     }
 
@@ -1044,6 +1051,10 @@ impl<'db> Names<'db> {
         }
         for (operator, node) in ast.operators(module) {
             names.span(node.symbol_span(), NameNode::OperatorDeclaration(operator));
+            names.ident(
+                node.transformer().last(),
+                NameNode::TransformerReference(operator),
+            );
         }
         for (_, init) in ast.inits(module) {
             names.pending.push(Visit::Block(init.body()));

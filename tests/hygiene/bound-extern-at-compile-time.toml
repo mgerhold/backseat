@@ -1,0 +1,13 @@
+# A bound extern function called at compile time in injected code (decision 0035 §6, §16, the row
+# of `E0048`, `E0050` and `E0051`): `E0050` (an extern function called at compile time), labeled at
+# the bound token's origin in the literal, with the injection labels.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0050"
+message = "`putchar` can't be called at compile time"
+line = 7
+column = 17
