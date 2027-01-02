@@ -2,9 +2,9 @@
 
 ## Status
 
-*Proposed* (drafted 2027-01-02 for [#540](https://github.com/mgerhold/backseat/issues/540)). The project owner answered the scope and detail questions before drafting; the answers Q1–Q18 are recorded on #540. In this record, "owner (Qn)" cites such an answer, "owner (K)" the general rule on contextual keywords of [decision 0032](0032-operator-syntax.md), and "proposed" marks a rule of this draft that the review accepts or changes. [Open points](#19-open-points-for-the-owner) lists the proposals that deserve a closer look.
+*Proposed* (drafted 2027-01-02 for [#540](https://github.com/mgerhold/backseat/issues/540)). The project owner answered the scope and detail questions before drafting; the answers Q1–Q18 are recorded on #540. Q19–Q22 settled the open points of the first draft. In this record, "owner (Qn)" cites such an answer, "owner (K)" the general rule on contextual keywords of [decision 0032](0032-operator-syntax.md), and "proposed" marks a rule of this draft that the review accepts or changes.
 
-This is both the plan of the milestone and its only topic record. The records and documents it amends are listed in [§18](#18-amendments); they get their dated notes when this record is accepted.
+This is both the plan of the milestone and its only topic record. The records and documents it amends are listed in [§19](#19-amendments); they get their dated notes when this record is accepted.
 
 ## Context
 
@@ -28,13 +28,14 @@ The goal is a language in which small algorithms and library-like code can be wr
 | 6 | Blocks and `if` | `if` is an expression; plain blocks are expressions | owner (Q2), proposed (plain blocks) |
 | 7 | Loops | `while` and `loop`; no `for` | owner (Q1, Q15) |
 | 8 | Exits and `Never` | `return`, `break`, `continue` are expressions of the writable type `Never` | owner (Q11, Q14) |
-| 9 | Semicolons | optional after a block-like statement of type `Unit` | owner (Q9) |
+| 9 | Semicolons | optional after a block-like statement of type `Unit` | owner (Q9, Q19) |
 | 10 | Word operators | any word as an operator symbol; `and`, `or`, `not` in `core` | owner (Q10) |
 | 11 | Omitted return type | means `Unit` | owner (Q17) |
 | 12 | Text output | string literals only as arguments of `print`; `print_i32` | owner (Q3) |
 | 13 | Compile time | everything works there, also directly in blocks; types in immutable `let` only | owner (Q5, Q18) |
 | 14 | Compile-time output | one note per evaluation | owner (Q12, Q13) |
-| 15 | Keywords | `if`, `while`, `return`, `break`, `continue` reserved; the rest contextual | owner (K), proposed |
+| 15 | Name tools | `print_tokens` and `join_names`, at compile time only | owner (Q22), proposed (details) |
+| 16 | Keywords | `if`, `while`, `return`, `break`, `continue` reserved; the rest contextual | owner (K), proposed |
 
 ### 1. The milestone
 
@@ -46,7 +47,7 @@ Milestone 4.1 is one slice without sub-slices. Interim states between its tasks 
 - **Comparisons** (proposed): `==`, `!=`, `<`, `<=`, `>` and `>=` are operators of `core` over `I32` intrinsics. They are in one non-associative group, so `a < b < c` is `E0079` (operators that need parentheses).
 - **No `==` on `Bool` yet** (proposed): a transformer sees tokens, not types, and there is no overloading, so `==` can only mean the `I32` comparison. `a == b` on `Bool` is a type mismatch. This is resolved with concepts.
 - A `Bool` can be transferred from compile time to runtime, and `$(…)` inserts it as `true` or `false` (proposed). `Bool` is not allowed in the signature of an extern function (proposed).
-- `same_type` returns `Bool` instead of `I32` (proposed; [§19](#19-open-points-for-the-owner), point 1).
+- `same_type` returns `Bool` instead of `I32` (owner Q21). Programs that use its number have to change.
 
 ### 3. Division
 
@@ -99,7 +100,7 @@ let mutable i = 0;
 ### 9. Semicolons
 
 - **Block-like expressions** are `if`, `while`, `loop`, `unsafe { … }` and plain blocks. One that begins a statement ends at its closing brace. If its type is `Unit` or `Never`, no `;` is needed (owner Q9); with any other type it must be the tail of its block or be followed by `;`.
-- The statement ends there **regardless of what follows** (proposed), as in Rust. To continue the expression, put it in parentheses: `(if a { 1 } else { 2 }) + 3`.
+- The statement ends there **regardless of what follows** (owner Q19), as in Rust. To continue the expression, put it in parentheses: `(if a { 1 } else { 2 }) + 3`.
 - This amends the statement rule of [decision 0017 §5](0017-first-output-slice.md#5-unsafe-blocks) and #510: at the beginning of a statement, `unsafe { f }()` and `unsafe { g() } + 1` now need parentheses. Programs that relied on the old reading are rejected with that help; none changes its meaning silently.
 
 ### 10. Word operators
@@ -118,7 +119,7 @@ function both(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
 }
 ```
 
-- **No `let` in transformer output yet** (proposed): a variable declared there could capture a name in an operand without any message, because bound names ([decision 0035](0035-hygiene-bound-names.md)) cover references, not declarations. It is `E0023` until hygiene covers it. Injected function bodies are unaffected.
+- **No `let` in transformer output yet** (owner Q20): a variable declared there could capture a name in an operand without any message, because bound names ([decision 0035](0035-hygiene-bound-names.md)) cover references, not declarations. It is `E0023` until hygiene covers it. Injected function bodies are unaffected.
 
 ### 11. Omitted return type
 
@@ -169,19 +170,27 @@ This generates `PointIndex::x()`, which returns 0, and `PointIndex::y()`, which 
 - The language server shows it as an information diagnostic and never writes it to its own standard output.
 - This needs no capability, because the text goes to the compiler's diagnostics and not to the environment (proposed). Other compile-time I/O stays in Milestone 6 ([#350](https://github.com/mgerhold/backseat/issues/350)).
 
-### 15. Keywords
+### 15. Printing and joining names
+
+Two compile-time-only intrinsics of `core` (owner Q22; details proposed):
+
+- **`print_tokens(tokens: TokenSequence) ~> Unit`** writes the text of a token sequence to the compile-time output, in the form that messages and dumps use. It adds no line break.
+- **`join_names(first: TokenSequence, second: TokenSequence) ~> TokenSequence`** returns one identifier that joins two: ``join_names(`{ get_ }`, field_name(Point, i))`` is `get_x` for the field `x`. Each argument must be exactly one identifier. Another argument, a bound name, or a result that is a keyword or no valid identifier is the program error `E0092`. The result is a plain name, resolved where it is inserted, and the naming convention is checked there as for any name.
+- Calling either at runtime is `E0048` (a compile-time-only intrinsic called at runtime).
+
+### 16. Keywords
 
 - **Reserved** (proposed, by owner K): `if`, `while`, `return`, `break` and `continue`. A contextual reading is ambiguous: `if (a)` and `return (a)` read as calls, and `break` alone as a name.
 - **Contextual:** `mutable` (after `let`, before a name), `else` (after the block of an `if`), `loop` (before `{`), and the word operators.
 
-### 16. Representation
+### 17. Representation
 
 - BIR gains the types `Bool` and `Never`, Boolean constants, and the terminators `goto`, `branch` and `unreachable`. Variables are ordinary locals, and assignment is the existing assignment statement. Functions become real control-flow graphs, as architecture [§3.3](../architecture/architecture.md#33-bir) planned.
 - The comparisons, `/`, `%` and byte output are intrinsics that the interpreter and native code both implement. The differential tests compare the two for every new operation.
 - Every executed terminator costs one step of the budget, so each pass of a loop is counted.
 - Values are copied. Moves, drops and storage markers come with Milestone 5; no rule here promises that a future class value is copied by `let` or assignment.
 
-### 17. Diagnostics
+### 18. Diagnostics
 
 Codes are assigned here; wordings are initial. `E0087` was reserved for decision 0036 and stays unused.
 
@@ -191,20 +200,13 @@ Codes are assigned here; wordings are initial. `E0087` was reserved for decision
 | `E0089` | an exit that has nothing to leave: `break` or `continue` outside a loop, or an exit out of a `comptime` operand | `function f() { break; }` |
 | `E0090` | a malformed string literal | `"abc` |
 | `E0091` | a string literal outside a call of `print`, or `print` without one | `let s = "a";` |
+| `E0092` | names that cannot be joined | ``join_names(`{ 1 }`, name)`` |
 
 The existing codes keep their meanings; `E0012` (mismatched types) covers conditions, branches and missing semicolons with a dedicated help.
 
-### 18. Amendments
+### 19. Amendments
 
 When this record is accepted, dated notes are added to: decisions 0005 (keywords, string literals, optional return type), 0008 (formatting of the new forms), 0009 (runtime `let`, scopes), 0010 (control flow in the interpreter), 0013 (bindings in blocks, statements), 0017 (§5), 0021 (splicing `Bool`, `same_type`), 0022 (class expressions and variables), 0031 (§14), 0032 (word symbols), 0033 (new items of `core`) and 0034 (transformer output); the design record (§2.1, §19, §20, §25.4) and the architecture document (§3.3). The roadmap is changed with this draft.
-
-### 19. Open points for the owner
-
-1. **`same_type` returns `Bool`** ([§2](#2-bool-and-comparisons)). Proposed: change it now, while few programs use it. Alternative: keep `I32`, which needs `== 1` in every condition.
-2. **The end of a block-like statement** ([§9](#9-semicolons)). Proposed: always at its brace, which rejects `unsafe { f }()` at the beginning of a statement, a form that #510 enabled. Alternative: keep continuing such expressions, where `if a { … } -x` and `unsafe { … } (x)` depend on what the next line begins with.
-3. **`let` in transformer output** ([§10](#10-word-operators)). Proposed: rejected until hygiene covers declared names. Alternative: allow it and document the capture.
-4. **Printing names at compile time.** `print` takes only literals, so a metaprogram cannot print `field_name(T, i)`. Proposed: leave it out. Alternative: a compile-time-only `print_tokens(tokens: TokenSequence)`, useful for debugging generated code.
-5. **Building names.** A metaprogram cannot join names, so it cannot generate `get_x` from the field `x`, and a function named after a field clashes with that field. Proposed: leave it out and plan it separately. Alternative: add a compile-time-only intrinsic such as `join_names(a, b)` to this milestone.
 
 ### 20. Reference program
 
@@ -260,7 +262,7 @@ It prints `primes up to 100: 25` and `primes up to 1000: 168`. The first count i
 ### 21. Acceptance criteria
 
 - **C18:** The reference program prints the expected text and exits with status 0; the interpreter and native code agree on every new operation.
-- **C19:** Branches, loops, exits and variables behave the same at compile time and at runtime, and a compile-time block generates declarations in a loop.
+- **C19:** Branches, loops, exits and variables behave the same at compile time and at runtime, and a compile-time block generates declarations in a loop, with names built by `join_names`.
 - **C20:** `and`, `or` and `not` are declared in `core`, evaluate lazily, and a user library can declare a word operator of its own.
 - **C21:** Ill-typed conditions and branches, assignments to immutable variables, misplaced exits and misplaced string literals are diagnosed.
 - **C22:** Compile-time output appears once per evaluation, as a note in the terminal and as an information diagnostic in the editor.
@@ -278,7 +280,7 @@ It prints `primes up to 100: 25` and `primes up to 1000: 168`. The first count i
 | 5 | Loops, exits and `Never` | 4 |
 | 6 | Comparisons, `/`, `%`, and `and`, `or`, `not` in `core` | 3, 4 |
 | 7 | Compile-time blocks with control flow; `Type` and `TokenSequence` variables | 5 |
-| 8 | `print`, `print_i32` and compile-time output | 3, 5, 6 |
+| 8 | `print`, `print_i32`, compile-time output, `print_tokens` and `join_names` | 3, 5, 6 |
 | 9 | Language server and TextMate grammar | 2, 3, 4 |
 | 10 | Reference program, examples and companion fixtures | 5–8 |
 | 11 | Validation, including the manual checks in VS Code | 9, 10 |
@@ -295,6 +297,8 @@ Tasks 1, 2 and 3 can start at once.
 - **Start with Milestone 5** and add control flow on the way: mixes two large designs, and a borrow checker cannot be tested well without branches and loops.
 - **Include simple class values** (owner Q4, rejected): needs copy rules before ownership is designed.
 - **Built-in `and`, `or`, `not`** (owner Q10, rejected): simpler, but departs from library-defined operators.
+- **Block-like statements that may continue after the brace** (owner Q19, rejected): the next line could change what a block means.
+- **`let` in transformer output now** (owner Q20, rejected): a name clash would silently give a wrong result.
 - **Exits as statements only** (Q11, not chosen): simpler, but a library-defined `?` needs them as expressions.
 - **`while true` as an endless loop** (Q15, not chosen): needs no new form, but gives one literal condition a special type.
 - **An error for `print` at compile time** (Q12, not chosen): less work, but metaprograms would have no output for debugging.

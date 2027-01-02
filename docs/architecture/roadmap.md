@@ -659,7 +659,7 @@ The source-level edit API, edit capabilities as values, `export` in injected cod
 
 **Goal:** Make it possible to write, run and try out ordinary small programs, at compile time and at runtime, before the ownership design of Milestone 5.
 
-**Deliverables:** `Bool`, comparisons, `/` and `%`; `let`, `let mutable` and assignment; `if` as an expression, `while` and `loop`; `return`, `break`, `continue` and the type `Never`; word operators, with `and`, `or` and `not` in `core`; string literals for `print`, and `print_i32`; compile-time output as notes; formatter and editor support; a release of the compiler and the VS Code extension.
+**Deliverables:** `Bool`, comparisons, `/` and `%`; `let`, `let mutable` and assignment; `if` as an expression, `while` and `loop`; `return`, `break`, `continue` and the type `Never`; word operators, with `and`, `or` and `not` in `core`; string literals for `print`, and `print_i32`; compile-time output as notes, `print_tokens` and `join_names`; formatter and editor support; a release of the compiler and the VS Code extension.
 
 The acceptance criteria C18–C24, the reference program and the tasks are in [decision 0038 §20–§22](../decisions/0038-milestone-4-1-everyday-programs.md#20-reference-program).
 
