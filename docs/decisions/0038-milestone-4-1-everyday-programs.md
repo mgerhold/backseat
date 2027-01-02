@@ -120,6 +120,14 @@ let mutable i = 0;
 - **Module level** (owner Q24): word operators share the namespace of the module's declarations and imports, as precedence groups do ([decision 0032 §6](0032-operator-syntax.md#6-precedence-group-declarations)). A declaration or import shadows a word operator of the prelude silently. Two of them with one name in one module, such as an imported operator `xor` and a function `xor`, are `E0004` (defined more than once). An infix and a prefix operator may still share a word. Symbol operators keep their own rules.
 - **The parser decides this without running code:** it sees written declarations, imports, parameters and `let`s. An injected function does not change how its module is parsed, because the grammar is fixed by then ([decision 0034 §9](0034-transformers-and-expansion.md#9-generated-code)). One that has the name of an active word operator can only be called by its path (proposed).
 - **Generated code** follows the names at the insertion site, as for every plain name. Transformer output that uses `and` is therefore an error where a local variable `and` is visible. The transformers of `core` use no word operators, so they always work.
+- **`#` does not bind a word operator yet** (agreed with the owner in the review): a marked name that resolves to an operator in the literal's module, such as `#and`, is `E0023` (not supported yet), ``binding an operator is not supported yet``, as `#+` is ([decision 0035 §2](0035-hygiene-bound-names.md#2-what-follows-the-marker)). The inserting module's parser would need the operator's precedence group, which it may not know. [#544](https://github.com/mgerhold/backseat/issues/544) designs this for symbol and word operators together, after this milestone. Until then, a library writes the operation without the operator:
+
+  ```text
+  `{ $(lhs) and $(rhs) }`                    // an error where a variable `and` is visible
+  `{ if $(lhs) { $(rhs) } else { false } }`  // always works, and is lazy like `and`
+  `{ #both($(lhs), $(rhs)) }`                // always works, but evaluates both operands
+  ```
+
 - `core` declares, with the new groups in relation to the existing ones (lowest first): `Pipeline`, `Disjunction` (`or`), `Conjunction` (`and`), `Inversion` (`not`), `Comparison`, `Additive`, `Multiplicative`, `Negation` (proposed). So `not a == b` is `not (a == b)`, and `a or b and c` is `a or (b and c)`.
 - Their transformers expand to `if`, which makes `and` and `or` lazy:
 
@@ -218,7 +226,7 @@ The existing codes keep their meanings; `E0012` (mismatched types) covers condit
 
 ### 19. Amendments
 
-When this record is accepted, dated notes are added to: decisions 0005 (keywords, string literals, optional return type), 0008 (formatting of the new forms), 0009 (runtime `let`, scopes), 0010 (control flow in the interpreter), 0013 (bindings in blocks, statements), 0017 (§5), 0021 (splicing `Bool`, `same_type`), 0022 (class expressions and variables), 0031 (§14), 0032 (word symbols), 0033 (new items of `core`) and 0034 (transformer output); the design record (§2.1, §19, §20, §25.4) and the architecture document (§3.3). The roadmap is changed with this draft.
+When this record is accepted, dated notes are added to: decisions 0005 (keywords, string literals, optional return type), 0008 (formatting of the new forms), 0009 (runtime `let`, scopes), 0010 (control flow in the interpreter), 0013 (bindings in blocks, statements), 0017 (§5), 0021 (splicing `Bool`, `same_type`), 0022 (class expressions and variables), 0031 (§14), 0032 (word symbols), 0033 (new items of `core`), 0034 (transformer output) and 0035 (§2 and §4: marked word operators); the design record (§2.1, §19, §20, §25.4) and the architecture document (§3.3). The roadmap is changed with this draft.
 
 ### 20. Reference program
 
@@ -302,7 +310,7 @@ Tasks 1, 2 and 3 can start at once.
 
 ### 23. Out of scope
 
-`for` and iterators; compound assignment; further integer types; a string type and operations on strings; class values, fields and methods; `match`; labeled loops and `break` with a value; `==` on `Bool`; mutable parameters; panics and messages for traps; effects, permissions and other compile-time I/O.
+`for` and iterators; compound assignment; further integer types; a string type and operations on strings; class values, fields and methods; `match`; labeled loops and `break` with a value; binding operators with `#` ([#544](https://github.com/mgerhold/backseat/issues/544)); `==` on `Bool`; mutable parameters; panics and messages for traps; effects, permissions and other compile-time I/O.
 
 ## Alternatives
 
