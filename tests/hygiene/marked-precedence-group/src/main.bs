@@ -1,0 +1,12 @@
+import core::Additive;
+import digits::Joining;
+
+precedence Mine;
+
+function emit() ~> TokenSequence {
+    `{ #Mine #Additive #Joining #digits::Joining #core::Multiplicative #digits::Hidden }`
+}
+
+function main() ~> I32 {
+    0
+}

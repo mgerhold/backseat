@@ -1,0 +1,57 @@
+# A marker on a precedence group is `E0086` (a marker on something that cannot be bound) with the
+# note ``only functions, classes and intrinsics can be bound`` (decision 0035 §4, §16): a group of
+# the module, one imported from `core` and from another module, and the same groups named by a
+# path. A path to a group that is not exported is `E0067` (a declaration that is not exported), as
+# outside a literal. Regression test: groups were bound without a diagnostic, and a path to a
+# group was `E0066` (found during the validation of Milestone 4, #502).
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0086"
+message = "the precedence group `Mine` cannot be bound"
+file = "src/main.bs"
+line = 7
+column = 8
+
+[[diagnostics]]
+severity = "error"
+code = "E0086"
+message = "the precedence group `Additive` cannot be bound"
+file = "src/main.bs"
+line = 7
+column = 14
+
+[[diagnostics]]
+severity = "error"
+code = "E0086"
+message = "the precedence group `Joining` cannot be bound"
+file = "src/main.bs"
+line = 7
+column = 24
+
+[[diagnostics]]
+severity = "error"
+code = "E0086"
+message = "the precedence group `digits::Joining` cannot be bound"
+file = "src/main.bs"
+line = 7
+column = 33
+
+[[diagnostics]]
+severity = "error"
+code = "E0086"
+message = "the precedence group `core::Multiplicative` cannot be bound"
+file = "src/main.bs"
+line = 7
+column = 50
+
+[[diagnostics]]
+severity = "error"
+code = "E0067"
+message = "precedence group `Hidden` of module `digits` is not exported"
+file = "src/main.bs"
+line = 7
+column = 81
