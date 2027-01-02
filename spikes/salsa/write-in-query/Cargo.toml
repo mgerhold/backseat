@@ -1,0 +1,12 @@
+[package]
+name = "write-in-query"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Spike for #501: can a running query write an input (an injection)?"
+
+[dependencies]
+salsa = "=0.29.0"
+
+# A standalone workspace: this spike is not a member of the Backseat workspace.
+[workspace]

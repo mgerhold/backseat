@@ -1,0 +1,12 @@
+[package]
+name = "undo-write"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Spike for #501: what does undoing an input write (a rollback) re-execute?"
+
+[dependencies]
+salsa = "=0.29.0"
+
+# A standalone workspace: this spike is not a member of the Backseat workspace.
+[workspace]
