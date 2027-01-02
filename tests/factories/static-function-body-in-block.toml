@@ -1,0 +1,14 @@
+# Regression test for #529: the body of a static function of a created type that only a module-level
+# compile-time block calls is checked for the type (decision 0022-factories-and-identity, §6), so
+# its `E0008` (an intrinsic is not a value) is reported, labeled "needed when this compile-time
+# block runs" and noted "in `get` of `class@2:5`", and no internal compiler error follows.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0008"
+message = "intrinsic `read_env` is not a value"
+line = 4
+column = 13

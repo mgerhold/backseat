@@ -1,0 +1,14 @@
+# The body of a static function of a declared class that only a compile-time block calls is
+# checked with the program (decision 0020 §4): its `E0008` (an intrinsic is not a value) is
+# reported. The counterpart of `factories/static-function-body-in-block` (#529), which already
+# passed.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0008"
+message = "intrinsic `read_env` is not a value"
+line = 3
+column = 9

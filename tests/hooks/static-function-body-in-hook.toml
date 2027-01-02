@@ -1,0 +1,14 @@
+# Regression test for #529: the body of a static function of a created type that only a hook run
+# calls (decision 0026-initialization-hooks-and-edit-ownership, §9) is checked for the type: its
+# `E0008` (an intrinsic is not a value) is reported, labeled "needed when this hook runs for
+# `Point`", and no internal compiler error follows.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0008"
+message = "intrinsic `read_env` is not a value"
+line = 4
+column = 13

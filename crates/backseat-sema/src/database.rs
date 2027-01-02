@@ -2146,11 +2146,7 @@ impl Database {
                 );
             }
             for diagnostic in analysis.evaluation.diagnostics() {
-                // The function whose body contains the primary label.
-                let function = functions.iter().copied().find(|&function| {
-                    node_span(self, function.into())
-                        .is_some_and(|span| span_owns_error(span, &diagnostic))
-                });
+                let function = self.instance_function_at(handle, &diagnostic);
                 found.push((function, diagnostic));
             }
             for (function, diagnostic) in found {
@@ -2158,17 +2154,67 @@ impl Database {
                     continue;
                 }
                 seen.push(diagnostic.clone());
-                let name = function
-                    .and_then(|function| ast.function(function)?.name())
-                    .map(|name| name.text().to_owned());
-                let type_name = self.type_marker(handle);
-                diagnostics.push(match name {
-                    Some(name) => diagnostic.with_note(format!("in `{name}` of `{type_name}`")),
-                    None => diagnostic.with_note(format!("in `{type_name}`")),
-                });
+                diagnostics.push(self.with_instance_note(handle, function, diagnostic));
             }
         }
         diagnostics
+    }
+
+    /// The static function of the class of the created type `handle` whose
+    /// body contains the primary label of `diagnostic`, if any.
+    pub(crate) fn instance_function_at(
+        &self,
+        handle: TypeHandle,
+        diagnostic: &Diagnostic,
+    ) -> Option<FunctionId> {
+        let class = self.creations().class_of(handle)?;
+        anonymous_functions(self.program_now(), class)
+            .into_iter()
+            .find(|&function| {
+                node_span(self, function.into())
+                    .is_some_and(|span| span_owns_error(span, diagnostic))
+            })
+    }
+
+    /// `diagnostic` of the body of the static function `function` checked
+    /// or evaluated for the created type `handle`, with the note ``in `get`
+    /// of `class@3:5#2` ``, or ``in `class@3:5#2` `` without a function
+    /// (decision 0022-factories-and-identity, §6).
+    pub(crate) fn with_instance_note(
+        &self,
+        handle: TypeHandle,
+        function: Option<FunctionId>,
+        diagnostic: Diagnostic,
+    ) -> Diagnostic {
+        let name = function
+            .and_then(|function| self.program_now().function(function)?.name())
+            .map(|name| name.text().to_owned());
+        let type_name = self.type_marker(handle);
+        match name {
+            Some(name) => diagnostic.with_note(format!("in `{name}` of `{type_name}`")),
+            None => diagnostic.with_note(format!("in `{type_name}`")),
+        }
+    }
+
+    /// The diagnostics of the check of the function `function` whose BIR a
+    /// unit read for the created type `instance`, or for none (see
+    /// [`evaluation::read_results`]): for a type, those of the check of the
+    /// body for that type, each with the note of
+    /// [`with_instance_note`](Self::with_instance_note).
+    pub(crate) fn read_check_diagnostics(
+        &self,
+        function: FunctionId,
+        instance: Option<TypeHandle>,
+    ) -> Vec<Diagnostic> {
+        let own = self.with_instance(instance, || self.own_check_diagnostics(function));
+        own.iter()
+            .map(|diagnostic| {
+                instance.map_or_else(
+                    || diagnostic.clone(),
+                    |handle| self.with_instance_note(handle, Some(function), diagnostic.clone()),
+                )
+            })
+            .collect()
     }
 
     /// The function whose body contains the expression `expr`, if any.

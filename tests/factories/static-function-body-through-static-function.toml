@@ -1,0 +1,13 @@
+# Regression test for #529: a body that a compile-time block reaches only through another static
+# function of the created type (`Self::inner()`) is checked for the type too: its `E0008` (an
+# intrinsic is not a value) is reported with the note "in `inner` of `class@2:5`".
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0008"
+message = "intrinsic `read_env` is not a value"
+line = 8
+column = 13

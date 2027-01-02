@@ -1,0 +1,15 @@
+function Make() ~> Type {
+    class {
+        function get() ~> Unit {
+            read_env;
+        }
+    }
+}
+
+comptime {
+    Make()::get();
+}
+
+function main() ~> I32 {
+    0
+}

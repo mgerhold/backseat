@@ -683,6 +683,36 @@ fn an_intrinsic_named_by_a_path_as_a_value_is_reported_by_every_semantic_stage()
 }
 
 #[test]
+fn a_created_static_function_called_only_by_a_block_is_checked_by_every_semantic_stage() {
+    // Regression test for #529: the body of `get`, which only the block calls, was not checked:
+    // `check` reported nothing, and `dump bir` an internal compiler error (`E0034`).
+    let workspace = Workspace::with_file(
+        "block.bs",
+        "function Make() ~> Type {\n    class {\n        function get() ~> Unit {\n            \
+         read_env;\n        }\n    }\n}\n\ncomptime {\n    Make()::get();\n}\n\n\
+         function main() ~> I32 {\n    0\n}\n",
+    );
+    let check = workspace.backseat(&["check", "block.bs"]);
+    assert_eq!(check.status.code(), Some(EXIT_FAILURE));
+    let error = stderr(&check);
+    assert!(
+        error.contains("[E0008] Error: intrinsic `read_env` is not a value"),
+        "{error}"
+    );
+    assert!(error.contains("in `get` of `class@2:5`"), "{error}");
+    assert!(!error.contains("E0034"), "{error}");
+    for stage in ["bir", "llvm-ir"] {
+        let output = workspace.backseat(&["dump", stage, "block.bs"]);
+        assert_eq!(output.status.code(), Some(EXIT_FAILURE), "{stage}");
+        assert_eq!(stdout(&output), "", "{stage}");
+        assert_eq!(stderr(&output), error, "{stage}");
+    }
+    let build = workspace.backseat(&["build", "block.bs"]);
+    assert_eq!(build.status.code(), Some(EXIT_FAILURE));
+    assert_eq!(stderr(&build), error);
+}
+
+#[test]
 fn semantic_errors_do_not_affect_syntax_stages() {
     let workspace = Workspace::with_file("unresolved.bs", SEMANTIC_ERROR_PROGRAM);
     for stage in ["tokens", "cst", "ast"] {
