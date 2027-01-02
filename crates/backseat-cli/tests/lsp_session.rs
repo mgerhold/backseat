@@ -1228,8 +1228,9 @@ fn diagnostics_in_the_operators_example_have_their_related_information() {
 #[test]
 fn quick_fixes_import_an_operator_and_move_an_attribute_before_export() {
     // Validation of Milestone 4 (#502): the quick fixes of `E0024` (an operator that is not
-    // active, decision 0033 §10) and of `E0021` (an attribute after `export`, decision 0036
-    // §3) on `examples/operators`.
+    // active, decision 0033 §10), of `E0006` (an undeclared type name) under
+    // `prelude = false;` (decision 0033 §9) and of `E0021` (an attribute after `export`,
+    // decision 0036 §3) on `examples/operators`.
     let (_root, directory) = operators_example();
     let main = directory.join("src/main.bs");
     let shapes = directory.join("src/shapes.bs");
@@ -1266,6 +1267,28 @@ fn quick_fixes_import_an_operator_and_move_an_attribute_before_export() {
         }
     };
     assert_eq!(published["diagnostics"], json!([]), "{published}");
+
+    // Under `prelude = false;`, a type of `core` is `E0006` (an undeclared type name) with the
+    // quick fix that imports it from `core` (decision 0033 §9).
+    let derive = directory.join("src/derive.bs");
+    let text = std::fs::read_to_string(&derive).unwrap();
+    session.open(&derive, 1);
+    session.change(&derive, &format!("prelude = false;\n\n{text}"), 2);
+    let published = session
+        .diagnostics_until_some(&uri(&derive), 2)
+        .pop()
+        .unwrap();
+    assert_eq!(
+        codes(&published),
+        ["E0006", "E0006", "E0005", "E0005"],
+        "{published}"
+    );
+    let actions = code_actions(&mut session, &derive, 2, 31);
+    assert_eq!(actions[0]["title"], "import `Type` from `core`");
+    assert_eq!(
+        actions[0]["edit"]["documentChanges"][0]["edits"],
+        json!([{ "range": range((2, 0), (2, 0)), "newText": "import core::Type;\n\n" }])
+    );
 
     let text = std::fs::read_to_string(&shapes).unwrap();
     session.open(&shapes, 1);
