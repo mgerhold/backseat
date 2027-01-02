@@ -532,7 +532,7 @@ Other hosts (aarch64 Linux, macOS, Windows), bundling anything for the gnu targe
 
 **Goal:** Implement at least one meaningful language convenience in Backseat itself rather than hardcoding it in Rust.
 
-*Implemented* by #489–#500 and *validated* by [#502](https://github.com/mgerhold/backseat/issues/502) (2027-01-02): every acceptance criterion below, C12–C17 and the refined ones, is covered by a test, a fixture in `tests/operators/`, `tests/arithmetic/`, `tests/core/`, `tests/hygiene/` or `tests/attributes/`, a scripted session with the built `backseat lsp` on a copy of [`examples/operators/`](../../examples/operators/) or a recorded manual check in VS Code; the reference program exits with status 32, and the interpreter gives the same result. The evidence is recorded on the epic [#488](https://github.com/mgerhold/backseat/issues/488). The Salsa evaluation ([#501](https://github.com/mgerhold/backseat/issues/501)) is still being drafted as decision record 0037; the milestone closes once that record is accepted.
+*Implemented* by #489–#500 and *validated* by [#502](https://github.com/mgerhold/backseat/issues/502) (2027-01-02): every acceptance criterion below, C12–C17 and the refined ones, is covered by a test, a fixture in `tests/operators/`, `tests/arithmetic/`, `tests/core/`, `tests/hygiene/` or `tests/attributes/`, a scripted session with the built `backseat lsp` on a copy of [`examples/operators/`](../../examples/operators/) or a recorded manual check in VS Code; the reference program exits with status 32, and the interpreter gives the same result. The evidence is recorded on the epic [#488](https://github.com/mgerhold/backseat/issues/488). The Salsa evaluation is recorded in [decision 0037](../decisions/0037-salsa-evaluation.md) ([#501](https://github.com/mgerhold/backseat/issues/501)).
 
 ### Deliverables
 
@@ -647,6 +647,8 @@ export function add_fields(T: Type) ~> Unit {
 Thirteen tasks along their dependencies ([decision 0031 §20](../decisions/0031-milestone-4-plan.md#20-task-plan)): tokenization; the expression parser with grouping parentheses and operator entries; operator and precedence declarations with the module operator sets and the prelude; mounting `core`; the arithmetic intrinsics; hygiene; transformers and expansion; `core`'s operators; attributes; the formatter and the editor; the reference program and its fixtures; the Salsa evaluation; and the validation, which also does the manual checks in VS Code. Mounting `core` and the arithmetic intrinsics can start at once; hygiene and attributes need only tokenization.
 
 *Accepted 2026-12-29* by [decision 0036](../decisions/0036-attributes.md#18-tasks-and-interim-states) ([#483](https://github.com/mgerhold/backseat/issues/483)): attributes need no lexer change, so their syntax part (task 9a) can start at once and comes before mounting `core` ([decision 0033 §3](../decisions/0033-core-library-and-prelude.md#3-intrinsic-declarations)); class handlers (task 9b) follow it.
+
+*Proposed 2027-01-02* by [decision 0037](../decisions/0037-salsa-evaluation.md) ([#501](https://github.com/mgerhold/backseat/issues/501)): the Salsa evaluation (task 12) is recorded: a written comparison backed by spikes against salsa 0.29.0 on the unmerged branch `501-salsa-spikes`; the result is not to adopt Salsa, with triggers for a re-evaluation ([decision 0037 §13](../decisions/0037-salsa-evaluation.md#13-the-result), [§14](../decisions/0037-salsa-evaluation.md#14-re-evaluation)).
 
 ### Explicitly out of scope
 

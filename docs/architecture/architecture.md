@@ -345,6 +345,8 @@ Evaluate Salsa after representative examples exist for transactional AST changes
 
 Implemented by #408 (see §6): dependency tracking within one input revision, with lazy discarding on read; a new input still rebuilds everything. The language server builds a fresh database for every analysis, so nothing is reused across edits ([decision 0028 §3](../decisions/0028-ide-semantic-services.md#3-the-worker)). Validated with Milestone 3c.3 ([#414](https://github.com/mgerhold/backseat/issues/414)) by the counter tests of `backseat-sema` and the differential test of `backseat-driver`.
 
+*Proposed 2027-01-02* by [decision 0037](../decisions/0037-salsa-evaluation.md) ([#501](https://github.com/mgerhold/backseat/issues/501)): Salsa is evaluated against the examples of Milestones 3 and 4, with spikes against salsa 0.29.0, and is **not adopted**. Construction (block runs, transactions, the read and creation logs, the scheduler and cycle detection) cannot be expressed as Salsa queries without changing observable behavior or replaying actions; the final analysis fits Salsa's model but gains nothing until construction can be reused across input revisions, which needs a replay policy of Backseat's own. Decision 0027's mechanism stays and is extended when reuse across revisions, early cutoff, durability or eviction are planned; named triggers reopen the evaluation ([decision 0037 §13](../decisions/0037-salsa-evaluation.md#13-the-result), [§14](../decisions/0037-salsa-evaluation.md#14-re-evaluation)).
+
 ## 10. Modules and dependency scheduling
 
 **Decision 8 — Agreed:** Track module relationships separately from declaration-level semantic dependencies, with an initially single-threaded deterministic scheduler.
@@ -447,6 +449,8 @@ The ten decisions above establish the overall architecture. The following still 
 
 *Planned 2026-12-29* by [decision 0031](../decisions/0031-milestone-4-plan.md) (accepted 2026-12-29): the operator row is Milestone 4's ([decision 0031 §2](../decisions/0031-milestone-4-plan.md#2-tokenization)–[decision 0031 §8](../decisions/0031-milestone-4-plan.md#8-operator-sets-without-executing-code)); the Salsa evaluation is the closing task of Milestone 4, against the examples of Milestones 3 and 4, and its result is recorded before anything is adopted ([decision 0031 §14](../decisions/0031-milestone-4-plan.md#14-deferred-items)).
 
-*Implemented* by #489–#500 and validated with Milestone 4 by [#502](https://github.com/mgerhold/backseat/issues/502) (2027-01-02): the operator row is done for infix and prefix library operators; postfix and word operators are deferred ([roadmap §6](roadmap.md#6-milestone-4--library-defined-language-extensions)). The Salsa evaluation ([#501](https://github.com/mgerhold/backseat/issues/501)) is being drafted as decision record 0037; Milestone 4 closes once that record is accepted.
+*Implemented* by #489–#500 and validated with Milestone 4 by [#502](https://github.com/mgerhold/backseat/issues/502) (2027-01-02): the operator row is done for infix and prefix library operators; postfix and word operators are deferred ([roadmap §6](roadmap.md#6-milestone-4--library-defined-language-extensions)).
+
+*Proposed 2027-01-02* by [decision 0037](../decisions/0037-salsa-evaluation.md) ([#501](https://github.com/mgerhold/backseat/issues/501)): the row "Salsa suitability" is answered: Salsa is not adopted, and the evaluation is reopened by the triggers of [decision 0037 §14](../decisions/0037-salsa-evaluation.md#14-re-evaluation) (§9).
 
 Implementation choices may be refined as evidence emerges. Changes to agreed architectural decisions should be recorded explicitly rather than treated as incidental implementation details.
