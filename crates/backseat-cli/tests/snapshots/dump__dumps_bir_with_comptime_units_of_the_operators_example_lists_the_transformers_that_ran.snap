@@ -89,7 +89,7 @@ function shapes::comptime@6:5() ~> Unit {
 function shapes::Point::attribute@1:3() ~> Unit {
     local %0: Unit // return place
     bb0:
-        %0 = call const fn0(const shapes::Point: Type) on_return bb1
+        %0 = call const fn5(const shapes::Point: Type) on_return bb1
     bb1:
         return
 }

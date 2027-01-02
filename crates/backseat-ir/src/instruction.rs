@@ -79,6 +79,17 @@ impl Operand {
     }
 }
 
+impl Operand {
+    /// The operand with the function ID of its constant, if it has one,
+    /// replaced by `map` of it (see [`Function::map_func_ids`]).
+    pub(crate) fn map_func_id(self, map: impl Fn(FuncId) -> FuncId) -> Self {
+        match self {
+            Self::Constant(constant) => Self::Constant(constant.map_func_id(map)),
+            Self::Copy(_) => self,
+        }
+    }
+}
+
 impl From<Constant> for Operand {
     fn from(constant: Constant) -> Self {
         Self::Constant(constant)

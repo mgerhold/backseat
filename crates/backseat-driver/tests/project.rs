@@ -479,3 +479,88 @@ fn the_import_help_of_generated_code_inserts_into_the_file_of_the_insertion_site
     assert_eq!(u32::from(edit.span().range().start()), 0);
     assert_eq!(edit.new_text(), "import digits::operator <>;\n\n");
 }
+
+#[test]
+fn compile_time_units_call_functions_by_their_ids_in_the_dumped_program() {
+    // Regression test for #530: the units of a block, a field type, a hook and an attribute
+    // were built during the construction, with the functions' arena indices as their IDs. The
+    // dump shows them with the IDs of the constructed program, as the section of the functions
+    // called at compile time and a unit built afterwards (the `comptime` in `main`) do.
+    let modules = [
+        (
+            "util",
+            "export function helper() ~> I32 {\n    7\n}\n\n\
+             export function handler(T: Type) ~> Unit {\n    helper();\n}\n\n\
+             export function Wrap() ~> Type {\n    I32\n}\n\n\
+             export function Box(T: Type) ~> Type {\n    class {\n        value: T;\n    }\n}\n",
+        ),
+        (
+            "main",
+            "import util::Box;\nimport util::Wrap;\nimport util::handler;\nimport util::helper;\n\n\
+             init {\n    on_class_complete(handler);\n}\n\n\
+             comptime {\n    helper();\n}\n\n\
+             [[util::handler]]\nclass Point {\n    x: Wrap();\n\n    \
+             comptime {\n        Memoize(Box)(I32);\n    }\n}\n\n\
+             function main() ~> I32 {\n    comptime helper()\n}\n",
+        ),
+    ];
+    let compilation = Compilation::load_project_in_memory(
+        "",
+        "project demo;\n",
+        modules.map(|(path, text)| (ModulePath::new([path]), text.to_owned())),
+    )
+    .unwrap();
+    let text = dump(&compilation, DumpStage::BirWithComptime);
+    let (units, called) = text
+        .split_once("// functions called at compile time")
+        .unwrap();
+    // The ID of the function `name` in the section of the functions called at compile time.
+    let id = |name: &str| {
+        let line = called
+            .lines()
+            .find(|line| line.contains(&format!(" util::{name}(")))
+            .unwrap();
+        line.split_whitespace().nth(1).unwrap().to_owned()
+    };
+    let (helper, handler, wrap, boxed) = (id("helper"), id("handler"), id("Wrap"), id("Box"));
+    // The line of each unit that calls or names a function.
+    let calls: Vec<(&str, String)> = units
+        .split("\nfunction ")
+        .skip(1)
+        .filter_map(|unit| {
+            let name = unit.split('(').next().unwrap();
+            let call = unit.lines().find(|line| line.contains("const fn"))?;
+            Some((name, call.trim().to_owned()))
+        })
+        .collect();
+    let point = "const main::Point: Type";
+    assert_eq!(
+        calls,
+        [
+            (
+                "main::comptime@10:1",
+                format!("%1 = call const {helper}() on_return bb1")
+            ),
+            (
+                "main::type@16:8",
+                format!("%0 = call const {wrap}() on_return bb1")
+            ),
+            (
+                "main::comptime@18:5",
+                format!("%1 = intrinsic Memoize(const {boxed}, const I32: Type) on_return bb1"),
+            ),
+            (
+                "main::Point::attribute@14:3",
+                format!("%0 = call const {handler}({point}) on_return bb1"),
+            ),
+            (
+                "main::Point::hook@7:5",
+                format!("%0 = call const {handler}({point}) on_return bb1"),
+            ),
+            (
+                "main::comptime@24:5",
+                format!("%0 = call const {helper}() on_return bb1")
+            ),
+        ]
+    );
+}
