@@ -883,3 +883,118 @@ fn core_and_intrinsic_are_reserved_module_names() {
          Error: could not compile `demo` due to 4 errors\n"
     );
 }
+
+/// The repository's directory `relative`, e.g. `examples/operators`.
+fn repository_directory(relative: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(relative)
+}
+
+/// The files of the project in the repository's directory `relative`: `project.bs` and the
+/// modules directly in `src/`, as (path below `name`, contents), sorted.
+fn project_files(relative: &str, name: &str) -> Vec<(String, String)> {
+    let directory = repository_directory(relative);
+    let mut files: Vec<(String, String)> = ["", "src"]
+        .iter()
+        .flat_map(|sub| std::fs::read_dir(directory.join(sub)).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .map(|path| {
+            let relative = path.strip_prefix(&directory).unwrap().to_str().unwrap();
+            (
+                format!("{name}/{relative}"),
+                std::fs::read_to_string(&path).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// A workspace with a copy of the project in the repository's directory `relative` under `name`.
+fn copy_of_project(relative: &str, name: &str) -> (Workspace, Vec<(String, String)>) {
+    let files = project_files(relative, name);
+    let borrowed: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    (Workspace::with_files(&borrowed), files)
+}
+
+#[test]
+fn fmt_leaves_the_operators_example_unchanged() {
+    // The reference program of Milestone 4 is formatted (C15; decision 0031, §15): `fmt --check`
+    // accepts the example itself, and formatting a copy changes no file.
+    let workspace = Workspace::with_files(&[]);
+    let example = repository_directory("examples/operators");
+    assert_silent_success(&workspace.backseat(&["fmt", "--check", example.to_str().unwrap()]));
+    let (workspace, files) = copy_of_project("examples/operators", "operators");
+    assert_eq!(files.len(), 5, "{files:?}");
+    assert_silent_success(&workspace.backseat(&["fmt", "operators"]));
+    for (path, text) in &files {
+        assert_eq!(&workspace.read(path), text, "{path}");
+    }
+}
+
+#[test]
+fn fmt_of_a_project_keeps_the_grouping_of_cores_operators_and_is_idempotent() {
+    // `1+2*( 3-4 )` formats to `1 + 2 * (3 - 4)` with the prelude's operators, and the formatted
+    // project is left as it is (C15; decision 0031, §15).
+    let workspace = Workspace::with_files(&[
+        ("grouping/project.bs", "project grouping;\n"),
+        (
+            "grouping/src/main.bs",
+            "function main() ~> I32 { 1+2*( 3-4 ) }\n",
+        ),
+    ]);
+    assert_silent_success(&workspace.backseat(&["fmt", "grouping"]));
+    let formatted = "function main() ~> I32 {\n    1 + 2 * (3 - 4)\n}\n";
+    assert_eq!(workspace.read("grouping/src/main.bs"), formatted);
+    assert_silent_success(&workspace.backseat(&["fmt", "--check", "grouping"]));
+    assert_silent_success(&workspace.backseat(&["fmt", "grouping"]));
+    assert_eq!(workspace.read("grouping/src/main.bs"), formatted);
+}
+
+#[test]
+fn fmt_formats_a_project_whose_transformer_never_terminates() {
+    // The fixture `tests/operators/non-terminating-transformer`, whose transformer `spin` calls
+    // itself without end (`E0043` when compiled), with the use in `main` unformatted. The
+    // formatter parses `<*>` with the operator set of `main`, which it reads from the modules'
+    // texts, and runs no transformer (C15; decision 0031, §8, §15).
+    let (workspace, files) = copy_of_project("tests/operators/non-terminating-transformer", "spin");
+    let main = "spin/src/main.bs";
+    let formatted = workspace.read(main);
+    assert!(formatted.contains("    1 <*> 2\n"), "{formatted}");
+    workspace.write(main, &formatted.replace("    1 <*> 2\n", "    1<*>2\n"));
+    assert_silent_success(&workspace.backseat(&["fmt", "spin"]));
+    for (path, text) in &files {
+        assert_eq!(&workspace.read(path), text, "{path}");
+    }
+    let error = assert_failure(&workspace.backseat(&["check", "--color", "never", "spin"]));
+    assert!(
+        error.starts_with(
+            "[E0043] Error: compile-time evaluation exceeded the call depth limit of 1024"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_invalid_transformer_output_is_traced_to_the_use_and_the_declaration() {
+    // The fixture `tests/operators/invalid-output` (C16; decision 0031, §15; decision 0034, §9,
+    // §11): `E0021` (an unexpected token) and `E0012` (mismatched types) have their primary
+    // labels in the transformers' literals in `digits.bs`, "operator declared here" at the
+    // declaration and "expanded from this use of `<+>`" (or `<->`) at the use in `main.bs`.
+    let (workspace, _) = copy_of_project("tests/operators/invalid-output", "invalid_output");
+    let error =
+        assert_failure(&workspace.backseat(&["check", "--color", "never", "invalid_output"]));
+    for label in [
+        "operator declared here",
+        "expanded from this use of `<+>`",
+        "expanded from this use of `<->`",
+    ] {
+        assert!(error.contains(label), "{label}\n{error}");
+    }
+    insta::assert_snapshot!(error);
+}

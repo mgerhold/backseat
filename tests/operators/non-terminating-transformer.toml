@@ -1,0 +1,14 @@
+# A transformer that never terminates (C15; decision 0031, §15): `spin` calls itself without
+# end, which the compiler stops with `E0043` (the call depth limit exceeded) while it expands
+# `1 <*> 2`. `backseat-cli/tests/project.rs` formats this project all the same, which shows that
+# the formatter runs no transformer (decision 0031, §8).
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0043"
+message = "compile-time evaluation exceeded the call depth limit of 1024"
+file = "src/main.bs"
+line = 4
+column = 7

@@ -1,0 +1,11 @@
+export precedence Joining above Additive below Multiplicative;
+
+export infix operator <> (Joining, left) = join;
+
+function join(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ #combine($(lhs), $(rhs)) }`
+}
+
+function combine(high: I32, low: I32) ~> I32 {
+    high * 10 + low
+}

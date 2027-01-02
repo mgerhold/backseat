@@ -1,0 +1,42 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: error
+---
+[E0021] Error: expected an expression, found the end of the expansion
+   ╭─[ invalid_output/src/digits.bs:8:15 ]
+   │
+ 3 │ export infix operator <+> (Joining, left) = broken;
+   │                       ─┬─  
+   │                        ╰─── operator declared here
+   │ 
+ 8 │     `{ $(lhs) + }`
+   │               ┬  
+   │               ╰── expected an expression
+   │
+   ├─[ invalid_output/src/main.bs:6:7 ]
+   │
+ 6 │     1 <+> 2
+   │       ─┬─  
+   │        ╰─── expanded from this use of `<+>`
+───╯
+[E0012] Error: mismatched types: expected `I32`, found `Unit`
+    ╭─[ invalid_output/src/digits.bs:12:8 ]
+    │
+  4 │ export infix operator <-> (Joining, left) = wrong;
+    │                       ─┬─  
+    │                        ╰─── operator declared here
+    │ 
+ 12 │     `{ unit }`
+    │        ──┬─  
+    │          ╰─── expected `I32`, found `Unit`
+    │
+    ├─[ invalid_output/src/main.bs:9:21 ]
+    │
+  9 │ function other() ~> I32 {
+    │                     ─┬─  
+    │                      ╰─── return type declared here
+ 10 │     1 <-> 2
+    │       ─┬─  
+    │        ╰─── expanded from this use of `<->`
+────╯
+Error: could not compile `invalid_output` due to 2 errors

@@ -1,0 +1,9 @@
+# An attribute (owner #475, Q11; decision 0031, §15): the reference program's `Point` with the
+# block removed and the attribute kept. The handler `derive::add_fields` runs when `Point` is
+# complete, sees two fields and injects `function fields() ~> I32 { 2 }`. Built, run and
+# interpreted; `reference-without-block-sum` shows that `sum` is missing.
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 2

@@ -1,0 +1,10 @@
+import digits::operator <>;
+import shapes::Point;
+
+function double(x: I32) ~> I32 {
+    x * 2
+}
+
+function main() ~> I32 {
+    Point::fields() <> Point::sum() * (1 + 1) + -10 |> double
+}

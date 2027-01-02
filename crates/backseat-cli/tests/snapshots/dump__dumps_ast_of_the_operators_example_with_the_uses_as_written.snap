@@ -1,0 +1,207 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: dump
+---
+// module derive (src/derive.bs)
+file @ file #1 0..146
+  function: fn0 export @ 0..145
+    name: "add_fields" @ 16..26
+    params: params0 @ 26..35
+      param: param0 @ 27..34
+        name: "T" @ 27..28
+        type: type0 name "Type" @ 30..34
+    return type: type1 name "Unit" @ 39..43
+    body: block0 @ 44..145
+      statement: stmt0 expression @ 50..143
+        expression: expr5 call @ 50..142
+          callee: expr0 name "inject" @ 50..56
+          arguments: list @ 56..142
+            argument: expr4 tokens @ 57..141
+              token: Whitespace "\n        " @ 59..68
+              token: FunctionKw "function" @ 68..76
+              token: Whitespace " " @ 76..77
+              token: Ident "fields" @ 77..83
+              token: LParen "(" @ 83..84
+              token: RParen ")" @ 84..85
+              token: Whitespace " " @ 85..86
+              token: Arrow "~>" @ 86..88
+              token: Whitespace " " @ 88..89
+              token: Ident "I32" @ 89..92
+              token: Whitespace " " @ 92..93
+              token: LBrace "{" @ 93..94
+              token: Whitespace "\n            " @ 94..107
+              token: SpliceOpen "$(" @ 107..109
+              token: Ident "field_count" @ 109..120
+              token: LParen "(" @ 120..121
+              token: Ident "T" @ 121..122
+              token: RParen ")" @ 122..123
+              token: RParen ")" @ 123..124
+              token: Whitespace "\n        " @ 124..133
+              token: RBrace "}" @ 133..134
+              token: Whitespace "\n    " @ 134..139
+              splice @ 107..124
+                expression: expr3 call @ 109..123
+                  callee: expr1 name "field_count" @ 109..120
+                  arguments: list @ 120..123
+                    argument: expr2 name "T" @ 121..122
+
+// module digits (src/digits.bs)
+file @ file #2 0..294
+  precedence: group0 export "Joining" @ 0..62
+    above: path "Additive" @ 32..40
+    below: path "Multiplicative" @ 47..61
+  operator: op0 export infix "<>" @ 64..112
+    group: path "Joining" @ 90..97
+    associativity: left
+    transformer: path "join" @ 107..111
+  function: fn1 @ 114..223
+    name: "join" @ 123..127
+    params: params1 @ 127..167
+      param: param1 @ 128..146
+        name: "lhs" @ 128..131
+        type: type2 name "TokenSequence" @ 133..146
+      param: param2 @ 148..166
+        name: "rhs" @ 148..151
+        type: type3 name "TokenSequence" @ 153..166
+    return type: type4 name "TokenSequence" @ 171..184
+    body: block1 @ 185..223
+      tail: expr8 tokens @ 191..221
+        token: Whitespace " " @ 193..194
+        token: Punct "#" @ 194..195
+        token: Ident "combine" @ 195..202
+        token: LParen "(" @ 202..203
+        token: SpliceOpen "$(" @ 203..205
+        token: Ident "lhs" @ 205..208
+        token: RParen ")" @ 208..209
+        token: Comma "," @ 209..210
+        token: Whitespace " " @ 210..211
+        token: SpliceOpen "$(" @ 211..213
+        token: Ident "rhs" @ 213..216
+        token: RParen ")" @ 216..217
+        token: RParen ")" @ 217..218
+        token: Whitespace " " @ 218..219
+        splice @ 203..209
+          expression: expr6 name "lhs" @ 205..208
+        splice @ 211..217
+          expression: expr7 name "rhs" @ 213..216
+        marked: path "combine" @ 194..202
+  function: fn2 @ 225..293
+    name: "combine" @ 234..241
+    params: params2 @ 241..262
+      param: param3 @ 242..251
+        name: "high" @ 242..246
+        type: type5 name "I32" @ 248..251
+      param: param4 @ 253..261
+        name: "low" @ 253..256
+        type: type6 name "I32" @ 258..261
+    return type: type7 name "I32" @ 266..269
+    body: block2 @ 270..293
+      tail: expr13 operator infix "+" @ 276..291
+        operand: expr11 operator infix "*" @ 276..285
+          operand: expr9 name "high" @ 276..280
+          operand: expr10 int 10 @ 283..285
+        operand: expr12 name "low" @ 288..291
+
+// module main (src/main.bs)
+file @ file #3 0..186
+  import: import0 digits::operator "<>" @ 0..27
+  import: import1 shapes::Point @ 28..49
+  function: fn3 @ 51..95
+    name: "double" @ 60..66
+    params: params3 @ 66..74
+      param: param5 @ 67..73
+        name: "x" @ 67..68
+        type: type8 name "I32" @ 70..73
+    return type: type9 name "I32" @ 78..81
+    body: block3 @ 82..95
+      tail: expr16 operator infix "*" @ 88..93
+        operand: expr14 name "x" @ 88..89
+        operand: expr15 int 2 @ 92..93
+  function: fn4 @ 97..185
+    name: "main" @ 106..110
+    params: params4 @ 110..112
+    return type: type10 name "I32" @ 116..119
+    body: block4 @ 120..185
+      tail: expr31 operator infix "|>" @ 126..183
+        operand: expr29 operator infix "+" @ 126..173
+          operand: expr26 operator infix "<>" @ 126..167
+            operand: expr18 call @ 126..141
+              callee: expr17 path @ 126..139
+                left: type11 name "Point" @ 126..131
+                name: "fields" @ 133..139
+              arguments: list @ 139..141
+            operand: expr25 operator infix "*" @ 145..167
+              operand: expr20 call @ 145..157
+                callee: expr19 path @ 145..155
+                  left: type12 name "Point" @ 145..150
+                  name: "sum" @ 152..155
+                arguments: list @ 155..157
+              operand: expr24 group @ 160..167
+                inner: expr23 operator infix "+" @ 161..166
+                  operand: expr21 int 1 @ 161..162
+                  operand: expr22 int 1 @ 165..166
+          operand: expr28 operator prefix "-" @ 170..173
+            operand: expr27 int 10 @ 171..173
+        operand: expr30 name "double" @ 177..183
+
+// module shapes (src/shapes.bs)
+file @ file #4 0..214
+  class: class0 "Point" export @ 0..213
+    attribute: attr0 derive::add_fields @ 0..22
+    field: field0 "x" @ 48..55
+      type: type13 name "I32" @ 51..54
+    field: field1 "y" @ 60..67
+      type: type14 name "I32" @ 63..66
+    comptime block: comptime0 shapes::comptime@6:5 @ 73..211 committed
+      body: block5 @ 82..211
+        statement: stmt1 expression @ 92..205
+          expression: expr37 call @ 92..204
+            callee: expr32 name "inject" @ 92..98
+            arguments: list @ 98..204
+              argument: expr36 tokens @ 99..203
+                token: Whitespace "\n            " @ 101..114
+                token: FunctionKw "function" @ 114..122
+                token: Whitespace " " @ 122..123
+                token: Ident "sum" @ 123..126
+                token: LParen "(" @ 126..127
+                token: RParen ")" @ 127..128
+                token: Whitespace " " @ 128..129
+                token: Arrow "~>" @ 129..131
+                token: Whitespace " " @ 131..132
+                token: Ident "I32" @ 132..135
+                token: Whitespace " " @ 135..136
+                token: LBrace "{" @ 136..137
+                token: Whitespace "\n                " @ 137..154
+                token: SpliceOpen "$(" @ 154..156
+                token: Ident "field_count" @ 156..167
+                token: LParen "(" @ 167..168
+                token: Ident "Self" @ 168..172
+                token: RParen ")" @ 172..173
+                token: RParen ")" @ 173..174
+                token: Whitespace " " @ 174..175
+                token: Punct "+" @ 175..176
+                token: Whitespace " " @ 176..177
+                token: IntLiteral "1" @ 177..178
+                token: Whitespace "\n            " @ 178..191
+                token: RBrace "}" @ 191..192
+                token: Whitespace "\n        " @ 192..201
+                splice @ 154..174
+                  expression: expr35 call @ 156..173
+                    callee: expr33 name "field_count" @ 156..167
+                    arguments: list @ 167..173
+                      argument: expr34 name "Self" @ 168..172
+    function: fn22 @ 114..192 injected by shapes::comptime@6:5 at 7:9
+      name: "sum" @ 123..126
+      params: params22 @ 126..128
+      return type: type57 name "I32" @ 132..135
+      body: block23 @ 136..192
+        tail: expr66 operator infix "+" @ 154..178
+          operand: expr64 int 2 @ 154..174
+          operand: expr65 int 1 @ 177..178
+    function: fn23 @ file #1 68..134 injected by shapes::Point::attribute@1:3 at src/derive.bs:2:5
+      name: "fields" @ file #1 77..83
+      params: params23 @ file #1 83..85
+      return type: type58 name "I32" @ file #1 89..92
+      body: block24 @ file #1 93..134
+        tail: expr67 int 2 @ file #1 107..124
+    attribute: shapes::Point::attribute@1:3 derive::add_fields committed

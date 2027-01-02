@@ -1,0 +1,9 @@
+# A right-associative library operator (C12; decision 0031, §15): `1 ~~ 2 ~~ 3` parses as
+# `1 ~~ (2 ~~ 3)`, which expands to `combine(1, combine(2, 3))` = 1 * 10 + 23 = 33 (left-
+# associative, it would be `combine(combine(1, 2), 3)` = 123). The transformer binds the helper
+# `#combine`, which `digits` does not export. Built, run and interpreted.
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 33

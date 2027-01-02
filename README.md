@@ -439,6 +439,34 @@ function main() ~> I32 {
 
 The fixtures in [`tests/hooks/`](tests/hooks/) show more cases with their diagnostics.
 
+### Library operators
+
+The example project [`examples/operators/`](examples/operators/) is the reference program of [Milestone 4](docs/architecture/roadmap.md#6-milestone-4--library-defined-language-extensions) ([decision 0031 §15](docs/decisions/0031-milestone-4-plan.md#15-reference-program-and-companion-fixtures)). Its module `digits` declares the operator `<>` in a precedence group of its own, whose transformer function turns each use into a call of its helper `#combine`; `main` imports it with `import digits::operator <>;` and combines it with the operators `+`, `*`, prefix `-` and `|>` that the library `core` provides through its prelude:
+
+```text
+// examples/operators/src/main.bs
+import digits::operator <>;
+import shapes::Point;
+
+function double(x: I32) ~> I32 {
+    x * 2
+}
+
+function main() ~> I32 {
+    Point::fields() <> Point::sum() * (1 + 1) + -10 |> double
+}
+```
+
+`main` parses as `((fields() <> (sum() * (1 + 1))) + (-10)) |> double`. `sum` is injected by a compile-time block of `shapes::Point` and returns 3, and `fields` by the attribute `[[derive::add_fields]]` on `Point` and returns 2, so `main` returns `double(26 + -10)`:
+
+```sh
+cargo run -q -p backseat-cli -- run examples/operators; echo $?   # builds and runs it: 32
+cargo run -q -p backseat-cli -- dump bir examples/operators        # the expanded uses: calls and core's arithmetic intrinsics
+cargo run -q -p backseat-cli -- fmt --check examples/operators     # formatted, without running a transformer
+```
+
+The fixtures in [`tests/operators/`](tests/operators/), [`tests/arithmetic/`](tests/arithmetic/), [`tests/hygiene/`](tests/hygiene/) and [`tests/attributes/`](tests/attributes/) show more cases with their diagnostics.
+
 ### Using the CLI
 
 In the commands below, `backseat` stands for the built executable `target/debug/backseat` (after `cargo build`) or for `cargo run -q -p backseat-cli --`.

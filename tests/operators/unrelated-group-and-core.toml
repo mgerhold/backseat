@@ -1,0 +1,12 @@
+# An operator of a group without a relation to `core`'s `Additive`, mixed with the prelude's `+`
+# without parentheses, is `E0079` (operators that need parentheses; C12, C14; decision 0031,
+# §15; decision 0032, §8). `unrelated-group-and-core-parenthesized` builds with parentheses.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0079"
+message = "the operators `+` and `%%` cannot be combined without parentheses"
+line = 10
+column = 11

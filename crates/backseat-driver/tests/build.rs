@@ -506,6 +506,93 @@ fn the_shapes_demo_fixture_is_a_copy_of_the_example() {
 }
 
 #[test]
+fn operators_example_builds_and_exits_with_32() {
+    // The reference program of Milestone 4 (#500; decision 0031, §15): `main` parses as
+    // `((fields() <> (sum() * (1 + 1))) + (-10)) |> double`. Every operator use expands through
+    // its transformer, so the checked BIR of `main` holds only calls and `core`'s arithmetic
+    // intrinsics in evaluation order: `fields` (2), `sum` (3), `1 + 1`, the product (6),
+    // `digits::combine` through the bound `#combine` (26), `-10`, the sum (16) and `double`
+    // (32). `sum` is injected by the block of `Point`, `fields` by the attribute's handler.
+    let (compilation, status, interpreted) = build_and_run_project(&example("operators"));
+    assert_eq!(status, Some(32));
+    assert_eq!(interpreted, InterpretOutcome::Returned(32));
+    let bir = bir(&compilation);
+    let (_, main) = bir
+        .split_once("function fn9 main::main() ~> I32 {\n")
+        .unwrap();
+    let (main, _) = main.split_once("\n}\n").unwrap();
+    let steps: Vec<&str> = main
+        .lines()
+        .filter_map(|line| line.trim().split_once(" = "))
+        .map(|(_, step)| step)
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "call const fn11() on_return bb1",
+            "call const fn10() on_return bb2",
+            "intrinsic add_i32(const 1: I32, const 1: I32) on_return bb3",
+            "intrinsic mul_i32(copy %5, copy %6) on_return bb4",
+            "call const fn7(copy %3, copy %4) on_return bb5",
+            "intrinsic neg_i32(const 10: I32) on_return bb6",
+            "intrinsic add_i32(copy %2, copy %7) on_return bb7",
+            "call const fn8(copy %1) on_return bb8",
+        ],
+        "{bir}"
+    );
+    for header in [
+        "function fn7 digits::combine(%1: I32, %2: I32) ~> I32 {\n",
+        "function fn8 main::double(%1: I32) ~> I32 {\n",
+        "function fn10 shapes::Point::sum() ~> I32 { // injected by shapes::comptime@6:5 at 7:9\n",
+        "function fn11 shapes::Point::fields() ~> I32 { // injected by \
+         shapes::Point::attribute@1:3 at src/derive.bs:2:5\n",
+    ] {
+        assert!(bir.contains(header), "{header}\n{bir}");
+    }
+}
+
+#[test]
+fn the_operators_fixture_is_a_copy_of_the_example() {
+    // The fixture that builds, runs and interprets the reference program of Milestone 4 must not
+    // drift from the example.
+    let files = [
+        "project.bs",
+        "src/derive.bs",
+        "src/digits.bs",
+        "src/main.bs",
+        "src/shapes.bs",
+    ];
+    for file in files {
+        assert_eq!(
+            std::fs::read_to_string(example("operators").join(file)).unwrap(),
+            std::fs::read_to_string(fixture_directory("operators/reference").join(file)).unwrap(),
+            "{file}"
+        );
+    }
+    // Neither has a file that the other lacks.
+    for directory in [
+        example("operators"),
+        fixture_directory("operators/reference"),
+    ] {
+        let mut found: Vec<String> = ["", "src"]
+            .iter()
+            .flat_map(|sub| std::fs::read_dir(directory.join(sub)).unwrap())
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file())
+            .map(|path| {
+                path.strip_prefix(&directory)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        found.sort();
+        assert_eq!(found, files, "{}", directory.display());
+    }
+}
+
+#[test]
 fn example_fixtures_are_copies_of_the_examples() {
     // The fixtures that build, run and interpret the examples of Milestone 3b (decision 0002)
     // must not drift from the examples that the README describes.

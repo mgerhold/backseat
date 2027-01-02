@@ -1,0 +1,11 @@
+precedence Mixing;
+
+infix operator %% (Mixing, left) = mix;
+
+function mix(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ $(lhs) * 10 + $(rhs) }`
+}
+
+function main() ~> I32 {
+    1 + (2 %% 3)
+}

@@ -1,0 +1,9 @@
+# Hygiene against a shadowing name (C13; decision 0031, §15): the transformer of `<>` returns
+# `#combine($(lhs), $(rhs))`, whose marked name binds `digits::combine`, which is not exported,
+# where the literal is written. `main` declares its own `combine`, which returns 0; the expansion
+# of `1 <> 2` does not see it and calls `digits::combine(1, 2)` = 12. Built, run and interpreted.
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 12
