@@ -51,3 +51,4 @@
   - [0034 — Transformers, expansion and generated code](decisions/0034-transformers-and-expansion.md)
   - [0035 — Hygiene: bound names](decisions/0035-hygiene-bound-names.md)
   - [0036 — Attributes](decisions/0036-attributes.md)
+  - [0037 — Salsa evaluation](decisions/0037-salsa-evaluation.md)
