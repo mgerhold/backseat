@@ -1,0 +1,15 @@
+function Make() ~> Type {
+    class {
+        function get() ~> I32 {
+            comptime 2147483647 + 1
+        }
+    }
+}
+
+comptime {
+    Memoize(Make)()::get();
+}
+
+function main() ~> I32 {
+    0
+}

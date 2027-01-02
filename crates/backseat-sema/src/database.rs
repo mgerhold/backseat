@@ -2161,19 +2161,27 @@ impl Database {
     }
 
     /// The static function of the class of the created type `handle` whose
-    /// body contains the primary label of `diagnostic`, if any.
+    /// body contains the primary label of `diagnostic`, if any. A label in
+    /// expanded code, such as the literal of one of `core`'s transformers,
+    /// lies in the body that contains the outermost use of the expansion to
+    /// which the diagnostic is traced (decision 0034, §11; #533).
     pub(crate) fn instance_function_at(
         &self,
         handle: TypeHandle,
         diagnostic: &Diagnostic,
     ) -> Option<FunctionId> {
         let class = self.creations().class_of(handle)?;
-        anonymous_functions(self.program_now(), class)
-            .into_iter()
-            .find(|&function| {
-                node_span(self, function.into())
-                    .is_some_and(|span| span_owns_error(span, diagnostic))
-            })
+        let functions = anonymous_functions(self.program_now(), class);
+        let direct = functions.iter().copied().find(|&function| {
+            node_span(self, function.into()).is_some_and(|span| span_owns_error(span, diagnostic))
+        });
+        if direct.is_some() || diagnostic.severity() != Severity::Error {
+            return direct;
+        }
+        let label = diagnostic.primary_label()?.span();
+        let use_ = crate::expansion::ExpandedSpans::new(self).outermost_use_at(self, label)?;
+        let function = self.expr_function(use_)?;
+        functions.contains(&function).then_some(function)
     }
 
     /// `diagnostic` of the body of the static function `function` checked
