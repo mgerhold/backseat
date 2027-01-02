@@ -72,6 +72,9 @@ pub enum NameNode {
     OperatorImport(ImportId),
     /// The symbol of an operator declaration (decision 0034, §12).
     OperatorDeclaration(OperatorId),
+    /// The last name of the transformer reference of an operator declaration, `join` in
+    /// `= join;` (decision 0034, §12: a name that resolves to a function).
+    TransformerReference(OperatorId),
 }
 
 /// A name at a position, with the span of its text.
@@ -289,6 +292,9 @@ impl Database {
                 declaration,
                 other: None,
             }),
+            NameNode::TransformerReference(declaration) => {
+                crate::expansion::transformer_of(self, declaration).map(Symbol::Function)
+            }
         })
     }
 
@@ -1044,6 +1050,10 @@ impl<'db> Names<'db> {
         }
         for (operator, node) in ast.operators(module) {
             names.span(node.symbol_span(), NameNode::OperatorDeclaration(operator));
+            names.ident(
+                node.transformer().last(),
+                NameNode::TransformerReference(operator),
+            );
         }
         for (_, init) in ast.inits(module) {
             names.pending.push(Visit::Block(init.body()));

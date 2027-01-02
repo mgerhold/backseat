@@ -224,9 +224,11 @@
 //!   written, ``in module `digits` `` with its link and its `///`
 //!   documentation (an import of a symbol with both fixities shows both),
 //!   and lead to the declaration's symbol (into the virtual document of
-//!   `core` for its operators). An inactive operator and an operator token
-//!   inside a literal have neither; the names in operands keep their
-//!   answers through the expansion.
+//!   `core` for its operators). The last name of a declaration's
+//!   transformer reference is hovered as the transformer and leads to it.
+//!   An inactive operator and an operator token inside a literal have
+//!   neither; the names in operands keep their answers through the
+//!   expansion.
 //! - **Quick fixes** ([`Query::QuickFixes`], [`QuickFix`], §10): the
 //!   suggestions of the diagnostics of the last analysis whose primary
 //!   label lies in the document and intersects a byte range, one
