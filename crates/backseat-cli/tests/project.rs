@@ -981,6 +981,58 @@ fn fmt_formats_a_project_whose_transformer_never_terminates() {
 }
 
 #[test]
+fn a_type_name_in_injected_code_of_another_module_gets_the_help_to_bind_it() {
+    // The fixture `tests/hygiene/type-without-marker-unresolved` (decision 0035 §11, §16):
+    // `E0006` (an undeclared type name) on `Point` in `derive`'s literal, with the help that
+    // names the marked path and the note on where the tokens come from.
+    let (workspace, _) = copy_of_project(
+        "tests/hygiene/type-without-marker-unresolved",
+        "type_without_marker_unresolved",
+    );
+    let error = assert_failure(&workspace.backseat(&[
+        "check",
+        "--color",
+        "never",
+        "type_without_marker_unresolved",
+    ]));
+    for text in [
+        "[E0006] Error: unknown type `Point`",
+        "Help: bind it where the literal is written: `#Point`",
+        "these tokens come from module `derive`",
+    ] {
+        assert!(error.contains(text), "{text}\n{error}");
+    }
+}
+
+#[test]
+fn transformer_output_is_parsed_with_the_operators_of_the_insertion_site() {
+    // The fixture `tests/operators/output-under-insertion-site` (decision 0034, §4, §16): the
+    // syntax errors of transformer output under the operator set of the use's module, each in
+    // the transformer's literal with the expansion labels. The import help of `E0024` (an
+    // operator that is not active) names the operator for the insertion site, `main`.
+    let (workspace, _) = copy_of_project(
+        "tests/operators/output-under-insertion-site",
+        "output_under_insertion_site",
+    );
+    let error = assert_failure(&workspace.backseat(&[
+        "check",
+        "--color",
+        "never",
+        "output_under_insertion_site",
+    ]));
+    for label in [
+        "import it: `import digits::operator <*>;`",
+        "expanded from this use of `<>`",
+        "expanded from this use of `<<>>`",
+        "expanded from this use of `<|>`",
+        "expanded from this use of `<=>`",
+    ] {
+        assert!(error.contains(label), "{label}\n{error}");
+    }
+    insta::assert_snapshot!(error);
+}
+
+#[test]
 fn an_invalid_transformer_output_is_traced_to_the_use_and_the_declaration() {
     // The fixture `tests/operators/invalid-output` (C16; decision 0031, §15; decision 0034, §9,
     // §11): `E0021` (an unexpected token) and `E0012` (mismatched types) have their primary

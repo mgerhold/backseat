@@ -1,0 +1,83 @@
+---
+source: crates/backseat-cli/tests/project.rs
+expression: error
+---
+[E0024] Error: unknown operator `<*>`
+    ╭─[ output_under_insertion_site/src/digits.bs:18:15 ]
+    │
+  5 │ export infix operator <> (Joining, left) = join;
+    │                       ─┬  
+    │                        ╰── operator declared here
+    │ 
+ 18 │     `{ $(lhs) <*> $(rhs) }`
+    │               ─┬─  
+    │                ╰─── not an active operator here
+    │
+    ├─[ output_under_insertion_site/src/main.bs:8:7 ]
+    │
+  8 │     1 <> 2
+    │       ─┬  
+    │        ╰── expanded from this use of `<>`
+    │ 
+    │ Help: import it: `import digits::operator <*>;`
+────╯
+[E0079] Error: the operators `%%` and `+` cannot be combined without parentheses
+    ╭─[ output_under_insertion_site/src/digits.bs:22:25 ]
+    │
+  9 │ export infix operator <<>> (Joining, left) = mix;
+    │                       ──┬─  
+    │                         ╰─── operator declared here
+    │ 
+ 22 │     `{ $(lhs) %% $(rhs) + 1 }`
+    │               ─┬        ┬  
+    │                ╰─────────── the earlier operator
+    │                         │  
+    │                         ╰── cannot follow `%%` without parentheses
+    │
+    ├─[ output_under_insertion_site/src/main.bs:12:7 ]
+    │
+ 12 │     1 <<>> 2
+    │       ──┬─  
+    │         ╰─── expanded from this use of `<<>>`
+    │ 
+    │ Help: add parentheses around the operation that comes first
+    │ 
+    │ Note: `%%` is in group `Apart` and `+` in group `Additive`, which have no declared relation
+────╯
+[E0021] Error: expected `)`, found the end of the expansion
+    ╭─[ output_under_insertion_site/src/digits.bs:26:15 ]
+    │
+ 13 │ export infix operator <|> (Joining, left) = open;
+    │                       ─┬─  
+    │                        ╰─── operator declared here
+    │ 
+ 26 │     `{ ($(lhs) }`
+    │               │ 
+    │               ╰─ expected `)`
+    │
+    ├─[ output_under_insertion_site/src/main.bs:16:7 ]
+    │
+ 16 │     1 <|> 2
+    │       ─┬─  
+    │        ╰─── expanded from this use of `<|>`
+────╯
+[E0025] Error: expression is nested too deeply
+    ╭─[ output_under_insertion_site/src/digits.bs:34:263 ]
+    │
+ 15 │ export infix operator <=> (Joining, left) = deep;
+    │                       ─┬─  
+    │                        ╰─── operator declared here
+    │ 
+ 34 │     `{ (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((($(lhs))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) }`
+    │                                                                                                                                                                                                                                                                       ┬  
+    │                                                                                                                                                                                                                                                                       ╰── exceeds the nesting limit
+    │
+    ├─[ output_under_insertion_site/src/main.bs:20:7 ]
+    │
+ 20 │     1 <=> 2
+    │       ─┬─  
+    │        ╰─── expanded from this use of `<=>`
+    │ 
+    │ Help: the syntax tree of an expression can be at most 256 levels deep; each call, each operator, each pair of parentheses and each `comptime` adds a level, and each argument list another
+────╯
+Error: could not compile `output_under_insertion_site` due to 4 errors
