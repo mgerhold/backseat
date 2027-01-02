@@ -411,6 +411,25 @@ fn operator_uses_imports_and_declarations_are_hovered_with_the_declaration() {
 }
 
 #[test]
+fn the_operators_of_core_lead_into_the_core_document() {
+    // Decision 0034, §12, with decision 0033, §13: hover on a use of an operator of `core`,
+    // active through the prelude, shows its declaration as written in `core` with its doc
+    // comment and the link into `backseat-core:/core.bs`; go-to-definition leads there, in a
+    // project and in a single file.
+    let mut session = Session::project(&[(
+        "main.bs",
+        "function double(x: I32) ~> I32 {\n    x ⌖* 2\n}\n\n\
+         function main() ~> I32 {\n    1 ⌖+ ⌖-2 ⌖|> double\n}\n",
+    )]);
+    insta::assert_snapshot!(session.at_cursors());
+    let mut session = Session::single("hover.bs", "function main() ~> I32 {\n    3 ⌖- 1\n}\n");
+    insta::assert_snapshot!(
+        "the_operators_of_core_lead_into_the_core_document_single",
+        session.at_cursors()
+    );
+}
+
+#[test]
 fn an_operator_use_in_a_single_file_has_a_link_without_a_module() {
     let mut session = Session::single(
         "hover.bs",

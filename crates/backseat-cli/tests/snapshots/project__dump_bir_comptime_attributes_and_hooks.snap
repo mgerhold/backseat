@@ -2,15 +2,15 @@
 source: crates/backseat-cli/tests/project.rs
 expression: bir
 ---
-function fn2 main::main() ~> I32 {
+function fn7 main::main() ~> I32 {
     local %0: I32 // return place
     bb0:
-        %0 = call const fn4() on_return bb1
+        %0 = call const fn9() on_return bb1
     bb1:
         return
 }
 
-function fn4 shapes::Point::fields() ~> I32 { // injected by shapes::Point::attribute@5:3 at src/derive.bs:6:5
+function fn9 shapes::Point::fields() ~> I32 { // injected by shapes::Point::attribute@5:3 at src/derive.bs:6:5
     local %0: I32 // return place
     bb0:
         %0 = const 2: I32
@@ -27,7 +27,7 @@ function shapes::comptime@10:5() ~> Unit {
     bb0:
         %3 = intrinsic field_count(const shapes::Point: Type) on_return bb1
     bb1:
-        %2 = splice literal1(copy %3) on_return bb2
+        %2 = splice literal6(copy %3) on_return bb2
     bb2:
         %1 = intrinsic inject(copy %2) on_return bb3
     bb3:
@@ -53,7 +53,7 @@ function shapes::Point::hook@2:5() ~> Unit {
 
 // functions called at compile time
 
-function fn0 derive::add_tag(%1: Type) ~> Unit {
+function fn5 derive::add_tag(%1: Type) ~> Unit {
     local %0: Unit // return place
     local %1: Type // parameter T
     local %2: Unit
@@ -64,7 +64,7 @@ function fn0 derive::add_tag(%1: Type) ~> Unit {
         return
 }
 
-function fn1 derive::add_fields(%1: Type) ~> Unit {
+function fn6 derive::add_fields(%1: Type) ~> Unit {
     local %0: Unit // return place
     local %1: Type // parameter T
     local %2: Unit
@@ -73,7 +73,7 @@ function fn1 derive::add_fields(%1: Type) ~> Unit {
     bb0:
         %4 = intrinsic field_count(copy %1) on_return bb1
     bb1:
-        %3 = splice literal0(copy %4) on_return bb2
+        %3 = splice literal5(copy %4) on_return bb2
     bb2:
         %2 = intrinsic inject(copy %3) on_return bb3
     bb3:

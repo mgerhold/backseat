@@ -1,0 +1,14 @@
+---
+source: crates/backseat-ide/tests/navigation.rs
+expression: session.at_cursors()
+---
+## hover.bs:2:7
+hover on `-`:
+```backseat
+export infix operator - (Additive, left) = subtract
+```
+[<core>/core.bs:96:23](backseat-core:/core.bs#L96,23)
+
+Checked subtraction of two `I32` values; an overflow is a program error at compile time and a
+trap at runtime.
+definition: backseat-core:/core.bs:96:23 `-`

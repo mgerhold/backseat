@@ -22,11 +22,12 @@ use std::collections::{HashMap, HashSet};
 
 use backseat_ast::{
     ArgumentList, Ast, Block, ClassId, ComptimeBlockId, DeclId, Expr, ExprId, ExternFunction,
-    Function, FunctionId, IntValue, NodeId, Param, Splice, Stmt, TypeExpr, TypeExprId,
+    Function, FunctionId, IntValue, NodeId, Param, Provenance, Splice, Stmt, TypeExpr, TypeExprId,
 };
 use backseat_base::{Span, TextRange, TextSize};
 use backseat_diagnostics::Diagnostic;
 use backseat_ir::Intrinsic;
+use backseat_syntax::Fixity;
 
 use crate::database::{Database, Definition, type_name};
 use crate::intrinsics::CANNOT_BE_SPLICED;
@@ -338,6 +339,35 @@ fn is_compile_time(db: &Database, expr: ExprId) -> bool {
 /// Whether an integer literal with the value fits into `I32`.
 fn in_range(value: &IntValue) -> bool {
     value.to_u64().is_some_and(|value| value <= MAX_LITERAL)
+}
+
+/// The help of `E0009` (an integer literal out of range) for the written operand of a prefix `-`
+/// (decision 0032, §16): there are no negative literals, so `-2147483648` is the prefix `-`
+/// applied to `2147483648`.
+const SMALLEST_I32_HELP: &str = "the smallest `I32` is written `-2147483647 - 1`";
+
+/// Whether the integer literal `literal` is the written operand of a prefix `-`: a node of the
+/// expansion of a prefix `-` use whose operand, as written, is that literal itself (decision
+/// 0032, §16; decision 0034, §10). A parenthesized operand, `-(2147483648)`, does not count.
+fn is_operand_of_prefix_minus(db: &Database, literal: ExprId) -> bool {
+    let ast = db.program_now();
+    let Some((use_, _, _)) = ast.provenance(literal).and_then(Provenance::expansion) else {
+        return false;
+    };
+    let Some(Expr::Operator {
+        symbol,
+        fixity: Fixity::Prefix,
+        operands,
+    }) = ast.expr(use_)
+    else {
+        return false;
+    };
+    let [operand] = operands.as_slice() else {
+        return false;
+    };
+    symbol.text() == "-"
+        && matches!(ast.expr(*operand), Some(Expr::IntLiteral(_)))
+        && node_span(db, (*operand).into()) == node_span(db, literal.into())
 }
 
 /// Reports the problems of the body of `function` (with ID `id`): those of
@@ -701,18 +731,20 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
             }
             Some(Expr::IntLiteral(value)) => {
                 if !in_range(value) {
-                    diagnostics.push(
-                        with_primary(
-                            Diagnostic::error(format!(
-                                "integer literal `{}` is out of range for `I32`",
-                                quote(db, id)
-                            ))
-                            .with_code(LITERAL_OUT_OF_RANGE),
-                            node_span(db, id.into()),
-                            "does not fit into `I32`",
-                        )
-                        .with_note(format!("the maximum value is {MAX_LITERAL}")),
-                    );
+                    let mut diagnostic = with_primary(
+                        Diagnostic::error(format!(
+                            "integer literal `{}` is out of range for `I32`",
+                            quote(db, id)
+                        ))
+                        .with_code(LITERAL_OUT_OF_RANGE),
+                        node_span(db, id.into()),
+                        "does not fit into `I32`",
+                    )
+                    .with_note(format!("the maximum value is {MAX_LITERAL}"));
+                    if is_operand_of_prefix_minus(db, id) {
+                        diagnostic = diagnostic.with_help(SMALLEST_I32_HELP);
+                    }
+                    diagnostics.push(diagnostic);
                 }
             }
             Some(Expr::Call { callee, args }) => {
@@ -735,7 +767,7 @@ fn check_expr(db: &Database, root: ExprId, diagnostics: &mut Vec<Diagnostic>) {
                     continue;
                 }
                 if let Some(intrinsic) = intrinsic_callee(db, *callee) {
-                    check_intrinsic_arguments(db, intrinsic, args, diagnostics);
+                    check_intrinsic_arguments(db, id, intrinsic, args, diagnostics);
                     continue;
                 }
                 diagnostics.extend(check_callable(db, *callee));
@@ -1091,7 +1123,7 @@ pub(crate) fn param_type_exprs(db: &Database, function: Callable) -> Vec<TypeExp
         .collect()
 }
 
-/// Reports the problems of the argument list `args` of a call of
+/// Reports the problems of the argument list `args` of the call `call` of
 /// `intrinsic` (decision 0015-capability-gate, §2, decision
 /// 0016-token-sequences-and-inject, §3): a wrong number of arguments
 /// (`E0010`), or else each argument whose type is not the type of its
@@ -1102,6 +1134,7 @@ pub(crate) fn param_type_exprs(db: &Database, function: Callable) -> Vec<TypeExp
 /// argument with the error type.
 fn check_intrinsic_arguments(
     db: &Database,
+    call: ExprId,
     intrinsic: Intrinsic,
     args: &ArgumentList,
     diagnostics: &mut Vec<Diagnostic>,
@@ -1122,10 +1155,45 @@ fn check_intrinsic_arguments(
     }
     let params = params.iter().map(|&param| intrinsic_type(param));
     for (_, expected, diagnostic) in mismatched_arguments(db, args, params) {
-        diagnostics.push(diagnostic.with_note(format!(
-            "the parameter of `{intrinsic}` has type {}",
-            describe(db, &expected)
+        diagnostics.push(diagnostic.with_note(intrinsic_parameter_note(
+            db,
+            call,
+            intrinsic,
+            &describe(db, &expected),
         )));
+    }
+}
+
+/// The note of `E0012` (mismatched types) on an argument of the call
+/// `call` of `intrinsic` whose parameter has the type `expected`, as
+/// described: ``the parameter of `read_env` has type `I32` ``. A call
+/// written in the literal of one of `core`'s transformers names the
+/// operator of the use instead of the intrinsic, which the user can neither
+/// see nor call (decision 0034, §11): ``the operands of `+` have type
+/// `I32` ``, ``the operand of `-` has type `I32` ``.
+pub(crate) fn intrinsic_parameter_note(
+    db: &Database,
+    call: ExprId,
+    intrinsic: Intrinsic,
+    expected: &str,
+) -> String {
+    let ast = db.program_now();
+    let operator_use = ast
+        .provenance(call)
+        .and_then(Provenance::expansion)
+        .filter(|&(_, _, transformer)| {
+            db.core_module().is_some() && ast.module_of(transformer) == db.core_module()
+        })
+        .and_then(|(use_, _, _)| match ast.expr(use_) {
+            Some(Expr::Operator {
+                symbol, operands, ..
+            }) => Some((symbol.text(), operands.len())),
+            _ => None,
+        });
+    match operator_use {
+        Some((symbol, 1)) => format!("the operand of `{symbol}` has type {expected}"),
+        Some((symbol, _)) => format!("the operands of `{symbol}` have type {expected}"),
+        None => format!("the parameter of `{intrinsic}` has type {expected}"),
     }
 }
 

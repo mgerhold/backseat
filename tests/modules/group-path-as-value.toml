@@ -7,7 +7,7 @@ outcome = "failure"
 [[diagnostics]]
 severity = "error"
 code = "E0008"
-message = "precedence group `Hidden` is not a value"
+message = "precedence group `digits::Hidden` is not a value"
 file = "src/digits.bs"
 line = 5
 column = 5
@@ -23,7 +23,7 @@ column = 15
 [[diagnostics]]
 severity = "error"
 code = "E0008"
-message = "precedence group `Joining` is not a value"
+message = "precedence group `digits::Joining` is not a value"
 file = "src/main.bs"
 line = 6
 column = 5
@@ -31,7 +31,7 @@ column = 5
 [[diagnostics]]
 severity = "error"
 code = "E0008"
-message = "precedence group `Joining` is not a value"
+message = "precedence group `digits::Joining` is not a value"
 file = "src/main.bs"
 line = 7
 column = 14

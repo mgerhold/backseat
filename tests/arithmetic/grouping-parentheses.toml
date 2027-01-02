@@ -1,0 +1,9 @@
+# Grouping parentheses override precedence and associativity (decision 0032 §11): `(2 + 3) *
+# (4 - 1)` is 15, `10 - 4 - 3` is `(10 - 4) - 3`, which is 3, and the parenthesized `(4 - 3)` is
+# subtracted as a whole: 15 - 3 - 10 - 1 is 1.
+
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 1

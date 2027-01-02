@@ -1,0 +1,45 @@
+---
+source: crates/backseat-ide/tests/navigation.rs
+expression: session.at_cursors()
+---
+## src/main.bs:2:7
+hover on `*`:
+```backseat
+export infix operator * (Multiplicative, left) = multiply
+```
+in module `core`, [<core>/core.bs:100:23](backseat-core:/core.bs#L100,23)
+
+Checked multiplication of two `I32` values; an overflow is a program error at compile time and
+a trap at runtime.
+definition: backseat-core:/core.bs:100:23 `*`
+
+## src/main.bs:6:7
+hover on `+`:
+```backseat
+export infix operator + (Additive, left) = add
+```
+in module `core`, [<core>/core.bs:92:23](backseat-core:/core.bs#L92,23)
+
+Checked addition of two `I32` values; an overflow is a program error at compile time and a trap
+at runtime.
+definition: backseat-core:/core.bs:92:23 `+`
+
+## src/main.bs:6:9
+hover on `-`:
+```backseat
+export prefix operator - (Negation) = negate
+```
+in module `core`, [<core>/core.bs:103:24](backseat-core:/core.bs#L103,24)
+
+Checked negation of an `I32` value; overflows only for `-2147483647 - 1`.
+definition: backseat-core:/core.bs:103:24 `-`
+
+## src/main.bs:6:12
+hover on `|>`:
+```backseat
+export infix operator |> (Pipeline, left) = pipe
+```
+in module `core`, [<core>/core.bs:106:23](backseat-core:/core.bs#L106,23)
+
+The pipeline: `x |> f` calls `f(x)`, and `x |> f |> g` is `g(f(x))`.
+definition: backseat-core:/core.bs:106:23 `|>`

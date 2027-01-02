@@ -275,11 +275,7 @@ fn a_label_inside_core_renders_with_the_core_source_name() {
         "E0010",
         "intrinsic `same_type` takes 2 arguments but 1 argument was supplied",
     );
-    let line = include_str!("../../../library/core/core.bs")
-        .lines()
-        .position(|line| line.starts_with("export function same_type("))
-        .unwrap()
-        + 1;
+    let line = core_line("export function same_type(");
     assert!(
         error.contains(&format!("[ <core>/core.bs:{line}:17 ]")),
         "{error}"
@@ -289,6 +285,91 @@ fn a_label_inside_core_renders_with_the_core_source_name() {
         "{error}"
     );
     assert!(error.contains("intrinsic declared here"), "{error}");
+}
+
+/// The line of `core`'s source that starts with `start`, counted from 1.
+fn core_line(start: &str) -> usize {
+    include_str!("../../../library/core/core.bs")
+        .lines()
+        .position(|line| line.starts_with(start))
+        .unwrap()
+        + 1
+}
+
+/// `error` with the line `line` of `core` written as `L`, so that a snapshot survives changes
+/// of `core` above the declaration it shows.
+fn with_core_line(error: &str, line: usize) -> String {
+    error
+        .replace(&format!("<core>/core.bs:{line}:"), "<core>/core.bs:L:")
+        .replace(
+            &format!(" {line} │"),
+            &format!(" {:>width$} │", "L", width = line.to_string().len()),
+        )
+}
+
+#[test]
+fn an_operand_of_the_wrong_type_in_cores_arithmetic_is_labeled_at_the_use() {
+    // Decision 0034 §11, Examples "An operand of the wrong type in `core`'s arithmetic":
+    // `E0012` (mismatched types) on `unit`, "expanded from this use of `+`" on the `+` and
+    // "operator declared here" at `<core>/core.bs:L:C`; nothing points into `core`'s literal.
+    let workspace = Workspace::with_file("unit.bs", "function main() ~> I32 {\n    unit + 1\n}\n");
+    let output = workspace.backseat(&["check", "unit.bs"]);
+    let error = assert_failure(
+        &output,
+        "E0012",
+        "mismatched types: expected `I32`, found `Unit`",
+    );
+    let line = core_line("export infix operator + ");
+    assert!(
+        error.contains(&format!("[ <core>/core.bs:{line}:23 ]")),
+        "{error}"
+    );
+    assert!(!error.contains("add_i32($(lhs)"), "{error}");
+    insta::assert_snapshot!(with_core_line(&error, line));
+}
+
+#[test]
+fn an_overflow_of_cores_arithmetic_is_labeled_at_the_use() {
+    // Decision 0033 §6, decision 0034 §11: `E0082` (arithmetic overflow), "overflows here" on
+    // the use as written, then the frame labels of decision 0010 §8 and the expansion labels.
+    let workspace = Workspace::with_file(
+        "overflow.bs",
+        "function f(x: I32) ~> I32 {\n    x * 2\n}\n\n\
+         function main() ~> I32 {\n    comptime f(2147483647)\n}\n",
+    );
+    let output = workspace.backseat(&["check", "overflow.bs"]);
+    let error = assert_failure(
+        &output,
+        "E0082",
+        "arithmetic overflow: `2147483647 * 2` does not fit in `I32`",
+    );
+    let line = core_line("export infix operator * ");
+    assert!(error.contains("overflows here"), "{error}");
+    assert!(error.contains("in `f`, called here"), "{error}");
+    assert!(!error.contains("mul_i32($(lhs)"), "{error}");
+    insta::assert_snapshot!(with_core_line(&error, line));
+}
+
+#[test]
+fn the_smallest_value_written_as_a_literal_gets_the_help() {
+    // Decision 0032 §16: `-2147483648` is `E0009` (an integer literal out of range) on
+    // `2147483648`, with the help for the smallest `I32`.
+    let workspace = Workspace::with_file(
+        "smallest.bs",
+        "function main() ~> I32 {\n    -2147483648\n}\n",
+    );
+    let output = workspace.backseat(&["check", "smallest.bs"]);
+    let error = assert_failure(
+        &output,
+        "E0009",
+        "integer literal `2147483648` is out of range for `I32`",
+    );
+    let line = core_line("export prefix operator - ");
+    assert!(
+        error.contains("Help: the smallest `I32` is written `-2147483647 - 1`"),
+        "{error}"
+    );
+    insta::assert_snapshot!(with_core_line(&error, line));
 }
 
 #[test]

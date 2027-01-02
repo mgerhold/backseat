@@ -621,6 +621,19 @@ pub(crate) fn unknown_type_in(
     )
 }
 
+/// The diagnostic `E0008` for the precedence group `name` at `span`, used as
+/// a value: a group is only named by operator and precedence declarations
+/// (decision 0032, §6), by a plain name or a path (`core::Additive`).
+pub(crate) fn group_as_value(name: &str, span: Option<Span>) -> Diagnostic {
+    with_primary(
+        Diagnostic::error(format!("precedence group `{name}` is not a value"))
+            .with_code(INTRINSIC_AS_VALUE),
+        span,
+        "a precedence group",
+    )
+    .with_note("precedence groups are named only in operator and precedence declarations")
+}
+
 /// The diagnostic for the name expression `id` with the text `name`, if the
 /// name is not declared, denotes an intrinsic but is not the callee of a call (`callee` is false; decision
 /// 0015-capability-gate, §5), denotes a compile-time-only binding but is
@@ -649,6 +662,8 @@ pub(crate) fn check_name_use(
             &intrinsic.to_string(),
             span,
         )),
+        // A precedence group is only named by operator and precedence
+        // declarations (decision 0032, §6).
         Some(Definition::Group(_)) => Some(group_as_value(name, span)),
         Some(Definition::Binding(binding))
             if context == Context::Runtime && !in_compile_time_only(db, id) =>
@@ -710,15 +725,12 @@ pub(crate) fn check_path_use(db: &Database, path: ExprId, callee: bool) -> Optio
                 crate::qualified::path_text(db, path).unwrap_or_else(|| intrinsic.to_string());
             Some(intrinsic_as_value(&intrinsic.to_string(), &written, span))
         }
-        Definition::Group(_) => {
-            let Some(Expr::Path {
-                name: Some(name), ..
-            }) = db.program_now().expr(path)
-            else {
-                return None;
-            };
-            Some(group_as_value(name.text(), span))
-        }
+        // The message names the group as written, with its path:
+        // ``precedence group `core::Additive` is not a value``.
+        Definition::Group(_) => Some(group_as_value(
+            &crate::qualified::path_text(db, path).unwrap_or_default(),
+            span,
+        )),
         Definition::Intrinsic(_)
         | Definition::Function(_)
         | Definition::ExternFunction(_)
@@ -741,19 +753,6 @@ fn intrinsic_as_value(intrinsic: &str, written: &str, span: Option<Span>) -> Dia
         "intrinsics can only be called",
     )
     .with_help(format!("call it: `{written}(…)`"))
-}
-
-/// The diagnostic `E0008` for the precedence group `name` at `span` in an
-/// expression: a group is only named by operator and precedence
-/// declarations (decision 0032, §6).
-fn group_as_value(name: &str, span: Option<Span>) -> Diagnostic {
-    with_primary(
-        Diagnostic::error(format!("precedence group `{name}` is not a value"))
-            .with_code(INTRINSIC_AS_VALUE),
-        span,
-        "a precedence group",
-    )
-    .with_note("precedence groups are named only in operator and precedence declarations")
 }
 
 /// The diagnostic `E0005` for the name expression `id` with the text
@@ -1061,8 +1060,11 @@ mod tests {
         }
         // The expressions, the body block, the function, its header and
         // its return type, whose `I32` is found in the prelude of the
-        // function's module.
-        let nodes = 2 * DEPTH + 11;
+        // function's module, after the nodes of `core`'s transformers,
+        // which an empty file has as well.
+        let empty = database("");
+        empty.diagnostics().unwrap();
+        let nodes = 2 * DEPTH + 11 + empty.module_memo().steps();
         assert!(
             modules.steps() <= nodes,
             "{} steps for {nodes} nodes",

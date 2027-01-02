@@ -1,0 +1,11 @@
+function double(x: I32) ~> I32 {
+    x * 2
+}
+
+function increment(x: I32) ~> I32 {
+    x + 1
+}
+
+function main() ~> I32 {
+    1 + 2 |> double |> increment
+}

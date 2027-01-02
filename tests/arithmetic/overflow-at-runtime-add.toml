@@ -1,0 +1,9 @@
+# An overflowing addition (`add_i32`) at runtime builds; the executable traps, and the
+# interpreter fails with `E0082` (arithmetic overflow; decision 0033 §6, §7).
+
+[compile]
+outcome = "success"
+
+[run]
+trap = true
+program-error = "E0082"

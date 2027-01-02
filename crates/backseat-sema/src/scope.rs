@@ -53,8 +53,7 @@ pub(crate) struct FileScope {
     /// intrinsic, the declaration as written.
     decls: HashMap<ModuleId, HashMap<String, DeclId>>,
     /// The declaring functions in module-path order, each module's in
-    /// source order, without extern functions and the intrinsic functions
-    /// of `core`.
+    /// source order, without extern functions and the functions of `core`.
     declared: Vec<FunctionId>,
     /// The members of each declared class of a module root.
     members: HashMap<ClassId, Members>,
@@ -104,7 +103,12 @@ impl FileScope {
                 crate::library::intrinsic_definition(ast, module, decl).unwrap_or(definition);
             let names = scope.by_name.entry(module).or_default();
             if !names.contains_key(name.text()) {
-                if let Definition::Function(id) = definition {
+                // `core`'s functions, its transformers, are no functions
+                // that the program declares (decision
+                // 0033-core-library-and-prelude, §4).
+                if let Definition::Function(id) = definition
+                    && !crate::library::is_core(ast, module)
+                {
                     scope.declared.push(id);
                 }
                 names.insert(name.text().to_owned(), definition);
@@ -1566,8 +1570,16 @@ mod tests {
             assert_eq!(scopes.name(callee), Some(&Definition::Function(main)));
             assert!(modules.knows(callee));
         }
-        // The expressions, the body block, the function and its header.
-        let nodes = 2 * DEPTH + 10;
+        // The expressions, the body block, the function and its header,
+        // after the nodes of `core`'s transformers, which an empty file has
+        // as well.
+        let empty = Database::new(
+            "",
+            lower(&backseat_syntax::parse(file, "").unwrap()).unwrap(),
+            Diagnostics::new(),
+        );
+        BodyScopes::build(&empty);
+        let nodes = 2 * DEPTH + 10 + empty.module_memo().steps();
         assert!(
             modules.steps() <= nodes,
             "{} steps for {nodes} nodes",

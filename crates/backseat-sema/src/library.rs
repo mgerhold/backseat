@@ -706,14 +706,11 @@ mod tests {
                 ],
             ),
             (
-                core_with(
-                    "export class TokenSequence;",
-                    "export class TokenSequence {}",
-                ),
+                // `Type`, since the transformers use `TokenSequence` as a type.
+                core_with("export class Type;", "export class Type {}"),
                 vec![
-                    "the intrinsic type `TokenSequence` is not declared `class TokenSequence;` \
-                     at `TokenSequence`",
-                    "the intrinsic `TokenSequence` is not declared",
+                    "the intrinsic type `Type` is not declared `class Type;` at `Type`",
+                    "the intrinsic `Type` is not declared",
                 ],
             ),
             // Signature mismatches: a parameter type, the return type, the arity.

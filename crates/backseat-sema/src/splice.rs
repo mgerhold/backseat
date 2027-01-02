@@ -343,8 +343,8 @@ mod tests {
             "the type type99 has no name"
         );
         assert_eq!(
-            internal(splice(&db, SpliceLiteral::new(1), &[])),
-            "the splice of literal1 has no literal"
+            internal(splice(&db, SpliceLiteral::new(99), &[])),
+            "the splice of literal99 has no literal"
         );
     }
 }

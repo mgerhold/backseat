@@ -163,8 +163,9 @@ impl Analyzed {
     /// [`Database::bir`], which holds `main` and the functions it reaches at runtime with their
     /// IDs of the analysis (decision 0033-core-library-and-prelude, §14), with the checked BIR
     /// of every other function ([`Database::function_bir`]) inserted at its ID, so that these
-    /// tests see the BIR construction of every function. The functions with BIR are numbered
-    /// from `fn0` without gaps in the analysis.
+    /// tests see the BIR construction of every function of the file. The functions with BIR are
+    /// numbered from `fn0` without gaps in the analysis; `core`'s transformers follow them and
+    /// are left out.
     fn complete(&self, runtime: &Program) -> Program {
         let mut program = runtime.clone();
         let mut index = 0;
@@ -176,7 +177,9 @@ impl Analyzed {
                     else {
                         panic!("{id} should have BIR");
                     };
-                    program.insert_function(id, (*bir).clone()).unwrap();
+                    if !bir.name().starts_with("core::") {
+                        program.insert_function(id, (*bir).clone()).unwrap();
+                    }
                 }
             } else if self.db.extern_function_of(id).unwrap().is_none() {
                 return program;
@@ -428,7 +431,8 @@ fn extern_functions_are_numbered_with_the_functions_in_declaration_order() {
         analyzed.db.declaration_of(FuncId::new(1)).unwrap(),
         Some(DeclId::Function(print))
     );
-    assert_eq!(analyzed.db.declaration_of(FuncId::new(5)).unwrap(), None);
+    // `core`'s five transformers follow the file's five functions.
+    assert_eq!(analyzed.db.declaration_of(FuncId::new(10)).unwrap(), None);
     let program = analyzed.db.program().unwrap();
     let declared: Vec<_> = (0..5)
         .map(|index| {

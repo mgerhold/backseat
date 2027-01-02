@@ -1,0 +1,11 @@
+function make(n: I32) ~> TokenSequence {
+    `{ function f() ~> I32 { $(n) * 2 } }`
+}
+
+comptime {
+    inject(make(0 - 3));
+}
+
+function main() ~> I32 {
+    f()
+}

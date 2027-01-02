@@ -1,0 +1,22 @@
+---
+source: crates/backseat-cli/tests/commands.rs
+expression: "with_core_line(&error, line)"
+---
+[E0012] Error: mismatched types: expected `I32`, found `Unit`
+    ╭─[ unit.bs:2:5 ]
+    │
+  2 │     unit + 1
+    │     ──┬─ ┬  
+    │       ╰───── expected `I32`
+    │          │  
+    │          ╰── expanded from this use of `+`
+    │
+    ├─[ <core>/core.bs:L:23 ]
+    │
+  L │ export infix operator + (Additive, left) = add;
+    │                       ┬  
+    │                       ╰── operator declared here
+    │ 
+    │ Note: the operands of `+` have type `I32`
+────╯
+Error: could not compile `unit.bs` due to 1 error

@@ -203,12 +203,12 @@ mod tests {
     fn other_kinds_and_unknown_functions_are_named_as_they_are() {
         let error = EvaluationError {
             kind: EvaluationErrorKind::Host(Refusal::HasErrors),
-            stack: vec![frame(Some(7)), frame(Some(2))],
+            stack: vec![frame(Some(70)), frame(Some(2))],
         };
         assert_eq!(
             failure_message(&database(), &error),
             "interpreting `main` failed: the function or a function it depends on has errors \
-             (in `fn7`, called from `main`)"
+             (in `fn70`, called from `main`)"
         );
         let error = EvaluationError {
             kind: EvaluationErrorKind::Host(Refusal::Internal("broken".to_owned())),

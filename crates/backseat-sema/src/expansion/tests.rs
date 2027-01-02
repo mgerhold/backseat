@@ -1,8 +1,9 @@
-//! Tests of expansion with a `core` library that declares operators of its
-//! own, whose transformers reach `core`'s private arithmetic intrinsics
-//! through bound names (decision 0035, §3): the negative splice (decision
-//! 0035, §12) and the labels of `core`'s expansions (decision 0034, §11).
-//! The operators of the real `core` come with #496.
+//! Tests of expansion, also with `core`'s operators, whose transformers
+//! reach `core`'s private arithmetic intrinsics through bound names
+//! (decision 0035, §3): the negative splice (decision 0035, §12), the
+//! labels of `core`'s expansions and `E0034` for a syntax error in the
+//! output of a transformer of `core` (decision 0034, §11), with test
+//! declarations added to `core` where the real one cannot fail.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -14,31 +15,6 @@ use backseat_diagnostics::{ColorMode, Renderer};
 use super::*;
 use crate::tracking::Computed;
 use crate::{Capability, Environment, ExecutionPolicy, Project, Value};
-
-/// The declarations that the tests add to `core`: the groups and the
-/// prefix `-`, infix `-` and `*` with transformers that expand to calls of
-/// the intrinsics.
-const CORE_OPERATORS: &str = "
-export precedence Additive;
-export precedence Multiplicative above Additive;
-export precedence Negation above Multiplicative;
-
-export prefix operator - (Negation) = negate;
-export infix operator - (Additive, left) = subtract;
-export infix operator * (Multiplicative, left) = multiply;
-
-function negate(operand: TokenSequence) ~> TokenSequence {
-    `{ #neg_i32($(operand)) }`
-}
-
-function subtract(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
-    `{ #sub_i32($(lhs), $(rhs)) }`
-}
-
-function multiply(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
-    `{ #mul_i32($(lhs), $(rhs)) }`
-}
-";
 
 /// An environment with fixed variables.
 struct Fixed(BTreeMap<String, OsString>);
@@ -61,7 +37,12 @@ struct Analyzed {
 impl Analyzed {
     /// Parses `text` with `core` extended by `extra`.
     fn new(text: &str, extra: &str) -> Self {
-        let core = format!("{}{extra}", backseat_library::core_text()).leak();
+        Self::with_core(text, format!("{}{extra}", backseat_library::core_text()))
+    }
+
+    /// Parses `text` with the text `core` as `core`.
+    fn with_core(text: &str, core: String) -> Self {
+        let core = core.leak();
         let mut sources = SourceMap::new();
         let file = sources.add("test.bs", text).unwrap();
         let core_file = sources
@@ -150,9 +131,9 @@ function main() ~> I32 {
 #[test]
 fn a_negative_value_is_spliced_as_a_grouped_prefix_minus() {
     // `$(n) * 2` with `n = -3` is `(-3) * 2` (decision 0035, §12).
-    let analyzed = Analyzed::new(SPLICE, CORE_OPERATORS).with_n("-3");
+    let analyzed = Analyzed::new(SPLICE, "").with_n("-3");
     assert_eq!(analyzed.interpreted("main"), Value::I32(-6));
-    let analyzed = Analyzed::new(SPLICE, CORE_OPERATORS).with_n("3");
+    let analyzed = Analyzed::new(SPLICE, "").with_n("3");
     assert_eq!(analyzed.interpreted("main"), Value::I32(6));
 }
 
@@ -162,7 +143,7 @@ fn the_group_is_one_operand_also_below_a_tighter_group() {
     // not `-(3 * 2)`; both give -6, so `*` here is a transformer that
     // keeps its right operand when its left one is a negative number in
     // parentheses: `$(n) * 2` is `(-3) * 2` = `sub(0 - 3, …)`.
-    let core = CORE_OPERATORS.replace(
+    let core = backseat_library::core_text().replace(
         "export precedence Negation above Multiplicative;",
         "export precedence Negation above Additive;\nexport precedence Tight above Negation;",
     );
@@ -173,7 +154,7 @@ fn the_group_is_one_operand_also_below_a_tighter_group() {
     // `*` subtracts instead, so the two readings differ:
     // `(-3) - 2` is -5 and `-(3 - 2)` is -1.
     let core = core.replace("#mul_i32", "#sub_i32");
-    let analyzed = Analyzed::new(SPLICE, &core).with_n("-3");
+    let analyzed = Analyzed::with_core(SPLICE, core).with_n("-3");
     assert_eq!(analyzed.interpreted("main"), Value::I32(-5));
 }
 
@@ -182,7 +163,7 @@ fn the_smallest_value_is_spliced_as_nested_groups() {
     // `-2147483648` is `((-2147483647) - 1)`; `* 1` keeps it (decision 0035,
     // §12).
     let text = SPLICE.replace("$(n) * 2", "$(n) * 1");
-    let analyzed = Analyzed::new(&text, CORE_OPERATORS).with_n("-2147483648");
+    let analyzed = Analyzed::new(&text, "").with_n("-2147483648");
     assert_eq!(analyzed.interpreted("main"), Value::I32(i32::MIN));
 }
 
@@ -194,7 +175,7 @@ fn a_negative_value_without_an_active_minus_is_e0024() {
     let text = format!(
         "prelude = false;\nimport core::operator *;\nimport core::I32;\nimport core::TokenSequence;\nimport core::read_env;\nimport core::inject;\n{SPLICE}"
     );
-    let analyzed = Analyzed::new(&text, CORE_OPERATORS).with_n("-3");
+    let analyzed = Analyzed::new(&text, "").with_n("-3");
     let rendered = analyzed.rendered();
     assert!(rendered.contains("[E0024]"), "{rendered}");
     assert!(
@@ -629,4 +610,140 @@ fn the_tokens_of_an_output_are_charged_without_whitespace() {
     };
     assert!(!charge_output(&mut tree, &output));
     assert_eq!(tree.steps, 0);
+}
+
+#[test]
+fn a_syntax_error_in_the_output_of_a_core_transformer_is_an_internal_compiler_error() {
+    // Decision 0034, §11 (owner D23): operands are grouped, so a syntax error in the output of
+    // one of `core`'s transformers can only come from `core`: `E0034` (an internal compiler
+    // error), not the `E0021` (an unexpected token) that another module's transformer gets.
+    let broken = "
+/// Broken.
+export infix operator <+> (Additive, left) = broken;
+
+/// Broken.
+function broken(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ $(lhs) + }`
+}
+";
+    let analyzed = Analyzed::new("function main() ~> I32 {\n    1 <+> 2\n}\n", broken);
+    let diagnostics = analyzed.db.diagnostics().unwrap();
+    let codes: Vec<_> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            diagnostic
+                .code()
+                .map(backseat_diagnostics::DiagnosticCode::as_str)
+        })
+        .collect();
+    assert_eq!(codes, [Some("E0034")], "{}", analyzed.rendered());
+    // Its labels move to the use as written, like every label in `core`'s literal (decision
+    // 0034, §11): the primary label on the use, "expanded from this use" on the operator and
+    // "operator declared here" in `core`; nothing points into `core`'s literal.
+    let [diagnostic] = diagnostics else {
+        panic!("expected one diagnostic:\n{}", analyzed.rendered());
+    };
+    let label = diagnostic.primary_label().unwrap();
+    assert_eq!(analyzed.sources.resolve(label.span()).unwrap(), "1 <+> 2");
+    assert_eq!(
+        label.message(),
+        Some("in the expansion of this use of `<+>`")
+    );
+    let secondary: Vec<(&str, &str)> = diagnostic
+        .secondary_labels()
+        .iter()
+        .map(|label| {
+            (
+                analyzed.sources.resolve(label.span()).unwrap(),
+                label.message(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        secondary,
+        [
+            ("<+>", "expanded from this use of `<+>`"),
+            ("<+>", "operator declared here"),
+        ]
+    );
+    insta::assert_snapshot!(analyzed.rendered());
+}
+
+#[test]
+fn a_label_in_the_literal_of_a_core_transformer_moves_to_the_use() {
+    // Decision 0034, §11 (owner D22): a label that would point into `core`'s literal labels
+    // the use as written instead; "operator declared here" still points into `core`.
+    let wrong = "
+/// Wrong.
+export infix operator <*> (Additive, left) = wrong;
+
+/// Wrong.
+function wrong(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ unit }`
+}
+";
+    let analyzed = Analyzed::new("function main() ~> I32 {\n    1 <*> 2\n}\n", wrong);
+    let diagnostics = analyzed.db.diagnostics().unwrap();
+    let [diagnostic] = diagnostics else {
+        panic!("expected one diagnostic:\n{}", analyzed.rendered());
+    };
+    assert_eq!(
+        diagnostic.message(),
+        "mismatched types: expected `I32`, found `Unit`"
+    );
+    let primary = diagnostic.primary_label().unwrap().span();
+    assert_eq!(analyzed.sources.resolve(primary).unwrap(), "1 <*> 2");
+    insta::assert_snapshot!(analyzed.rendered());
+}
+
+#[test]
+fn the_written_operand_of_a_prefix_minus_gets_the_help_for_the_smallest_value() {
+    // Decision 0032, §16, §21: `-2147483648` is the prefix `-` applied to `2147483648`, `E0009`
+    // (an integer literal out of range) on the literal, with the help; the literal alone, an
+    // operand of an infix `-` and a parenthesized operand get no help.
+    let help = |body: &str| {
+        let analyzed = Analyzed::new(&format!("function main() ~> I32 {{\n    {body}\n}}\n"), "");
+        let diagnostics = analyzed.db.diagnostics().unwrap();
+        let [diagnostic] = diagnostics else {
+            panic!("expected one diagnostic:\n{}", analyzed.rendered());
+        };
+        assert_eq!(
+            diagnostic.message(),
+            "integer literal `2147483648` is out of range for `I32`",
+            "{body}"
+        );
+        let primary = diagnostic.primary_label().unwrap().span();
+        assert_eq!(analyzed.sources.resolve(primary).unwrap(), "2147483648");
+        diagnostic.help().to_vec()
+    };
+    let smallest = ["the smallest `I32` is written `-2147483647 - 1`".to_owned()];
+    assert_eq!(help("-2147483648"), smallest);
+    assert_eq!(help("1 + -2147483648 * 2"), smallest);
+    assert_eq!(help("2147483648"), Vec::<String>::new());
+    assert_eq!(help("1 - 2147483648"), Vec::<String>::new());
+    assert_eq!(help("-(2147483648)"), Vec::<String>::new());
+}
+
+#[test]
+fn a_wrong_operand_of_cores_arithmetic_names_the_operator_not_the_intrinsic() {
+    // Decision 0034, §11: the note of `E0012` (mismatched types) on an argument of an intrinsic
+    // that `core`'s literal calls names the operator of the use, since the user can neither see
+    // nor call the intrinsic; a call of an intrinsic written in the program keeps its name.
+    let notes = |body: &str| {
+        let analyzed = Analyzed::new(&format!("function main() ~> I32 {{\n    {body}\n}}\n"), "");
+        let diagnostics = analyzed.db.diagnostics().unwrap();
+        let [diagnostic] = diagnostics else {
+            panic!("expected one diagnostic:\n{}", analyzed.rendered());
+        };
+        assert_eq!(
+            diagnostic.message(),
+            "mismatched types: expected `I32`, found `Unit`",
+            "{body}"
+        );
+        diagnostic.notes().to_vec()
+    };
+    assert_eq!(notes("unit + 1"), ["the operands of `+` have type `I32`"]);
+    assert_eq!(notes("2 * unit"), ["the operands of `*` have type `I32`"]);
+    assert_eq!(notes("1 - unit"), ["the operands of `-` have type `I32`"]);
+    assert_eq!(notes("-unit"), ["the operand of `-` has type `I32`"]);
 }

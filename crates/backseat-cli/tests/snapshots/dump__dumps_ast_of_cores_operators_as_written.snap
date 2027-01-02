@@ -1,0 +1,27 @@
+---
+source: crates/backseat-cli/tests/dump.rs
+expression: dump
+---
+file @ file #0 0..94
+  function: fn0 @ 0..44
+    name: "double" @ 9..15
+    params: params0 @ 15..23
+      param: param0 @ 16..22
+        name: "x" @ 16..17
+        type: type0 name "I32" @ 19..22
+    return type: type1 name "I32" @ 27..30
+    body: block0 @ 31..44
+      tail: expr2 operator infix "*" @ 37..42
+        operand: expr0 name "x" @ 37..38
+        operand: expr1 int 2 @ 41..42
+  function: fn1 @ 46..93
+    name: "main" @ 55..59
+    params: params1 @ 59..61
+    return type: type2 name "I32" @ 65..68
+    body: block1 @ 69..93
+      tail: expr8 operator infix "|>" @ 75..91
+        operand: expr6 operator infix "+" @ 75..81
+          operand: expr3 int 1 @ 75..76
+          operand: expr5 operator prefix "-" @ 79..81
+            operand: expr4 int 2 @ 80..81
+        operand: expr7 name "double" @ 85..91

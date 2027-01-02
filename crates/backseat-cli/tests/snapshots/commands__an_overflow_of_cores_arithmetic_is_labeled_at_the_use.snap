@@ -1,0 +1,26 @@
+---
+source: crates/backseat-cli/tests/commands.rs
+expression: "with_core_line(&error, line)"
+---
+[E0082] Error: arithmetic overflow: `2147483647 * 2` does not fit in `I32`
+     ╭─[ overflow.bs:2:5 ]
+     │
+   2 │     x * 2
+     │     ──┬──  
+     │       ╰──── expanded from this use of `*`
+     │       │    
+     │       ╰──── overflows here
+     │ 
+   6 │     comptime f(2147483647)
+     │     ───────────┬───┬──────  
+     │                ╰──────────── evaluated at compile time here
+     │                    │        
+     │                    ╰──────── in `f`, called here
+     │
+     ├─[ <core>/core.bs:L:23 ]
+     │
+   L │ export infix operator * (Multiplicative, left) = multiply;
+     │                       ┬  
+     │                       ╰── operator declared here
+─────╯
+Error: could not compile `overflow.bs` due to 1 error

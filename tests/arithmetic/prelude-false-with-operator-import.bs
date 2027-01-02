@@ -1,0 +1,13 @@
+prelude = false;
+
+import core::I32;
+import core::operator +;
+
+/// Not `core`'s intrinsic: `+` expands to `#add_i32`, bound in `core`.
+function add_i32(lhs: I32, rhs: I32) ~> I32 {
+    lhs
+}
+
+function main() ~> I32 {
+    1 + 2
+}

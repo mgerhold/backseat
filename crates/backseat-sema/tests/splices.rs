@@ -218,7 +218,8 @@ fn the_bir_dump_shows_the_splice_terminator() {
     let dump = block.dump();
     assert!(
         dump.contains(
-            "%2 = splice literal0(const type0: Type, copy %3, const type4: Type, const 2: I32) \
+            // `core`'s five literals come first.
+            "%2 = splice literal5(const type0: Type, copy %3, const type4: Type, const 2: I32) \
              on_return bb2"
         ),
         "{dump}"
@@ -692,6 +693,13 @@ function main() ~> I32 {
 
 /// A block that injects a function through a helper whose splice is negative.
 const NEGATIVE: &str = "\
+prelude = false;
+
+import core::I32;
+import core::TokenSequence;
+import core::inject;
+import core::read_env;
+
 function make() ~> TokenSequence {
     `{ function f() ~> I32 { $(read_env(`{ N }`)) } }`
 }
@@ -710,8 +718,9 @@ function main() ~> I32 {
 fn a_negative_value_without_an_active_minus_is_e0024_and_the_block_rolls_back() {
     // A negative value is spliced as the prefix `-` and its digits in an invisible group
     // (decision 0035-hygiene-bound-names, §12); the `-` means what it means at the insertion
-    // site, where no operator `-` is active: `E0024` (an operator that is not active) at the
-    // splice, a syntax error of the injected tokens.
+    // site, where no operator `-` is active under `prelude = false;`: `E0024` (an operator that
+    // is not active) at the splice, a syntax error of the injected tokens, with the help
+    // ``import it: `import core::operator -;` ``.
     let analyzed = with(NEGATIVE, granting(&["N"]), provider(&[("N", "-3")]));
     let diagnostic = analyzed.single();
     assert_eq!(diagnostic.code().unwrap().as_str(), "E0024");
@@ -719,11 +728,12 @@ fn a_negative_value_without_an_active_minus_is_e0024_and_the_block_rolls_back() 
     assert_eq!(
         primary(&analyzed, diagnostic),
         (
-            (2, 30),
+            (9, 30),
             "$(read_env(`{ N }`))".to_owned(),
             "not an active operator here".to_owned()
         )
     );
+    assert_eq!(diagnostic.help(), ["import it: `import core::operator -;`"]);
     insta::assert_snapshot!(analyzed.rendered());
     // The block rolled back its first injection.
     let [outcome] = analyzed.db.block_outcomes().unwrap() else {

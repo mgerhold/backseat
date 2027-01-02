@@ -34,8 +34,8 @@ use backseat_diagnostics::Diagnostic;
 
 use crate::database::{Database, Definition};
 use crate::imports::{
-    RELATIVE, Step, decl_kind, definition, group_not_exported, is_exported, missing_decl,
-    no_module, not_exported, relative_path, segment as segment_step, written_group,
+    RELATIVE, Step, decl_kind, definition, is_exported, missing_decl, no_module, not_exported,
+    private_group, relative_path, segment as segment_step, written_group,
 };
 use crate::project::module_file_name;
 use crate::resolve::{node_span, with_primary};
@@ -216,8 +216,11 @@ pub(crate) fn resolve_segments(
                 return Some(resolved);
             }
             Step::Missing => {
-                // A precedence group is a declaration of its module, named
-                // by a path like a class (decision 0032, §6).
+                // A precedence group is a declaration of its module (decision
+                // 0032, §6), named by a path like a class: `core::Additive`
+                // (decision 0033-core-library-and-prelude, §9). Also in the
+                // middle of a path, where the longer path is then a path on
+                // a group (`E0007`, not a type).
                 if let Some((group, exported)) = tree
                     .module(&at)
                     .and_then(|module| written_group(db.ast(), module, text))
@@ -228,7 +231,7 @@ pub(crate) fn resolve_segments(
                         poison(
                             &mut resolved,
                             index,
-                            group_not_exported(db, &at, group, text, span),
+                            private_group(db, &at, group, text, span),
                         );
                     }
                     return Some(resolved);

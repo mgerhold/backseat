@@ -96,34 +96,6 @@ pub(crate) fn written_group(
         .map(|(id, group)| (id, group.is_exported()))
 }
 
-/// The diagnostic `E0067` for the precedence group `group`, named `name` at
-/// `span`, of the module `module`, which is not exported.
-pub(crate) fn group_not_exported(
-    db: &Database,
-    module: &ModulePath,
-    group: PrecedenceId,
-    name: &str,
-    span: Option<Span>,
-) -> Diagnostic {
-    let diagnostic = with_primary(
-        Diagnostic::error(format!(
-            "precedence group `{name}` of module `{module}` is not exported"
-        ))
-        .with_code(NOT_EXPORTED),
-        span,
-        "not exported",
-    );
-    let declared = db
-        .ast()
-        .precedence(group)
-        .and_then(|group| group.name().provenance().span());
-    let diagnostic = match declared {
-        Some(span) => diagnostic.with_secondary_label(span, "declared here without `export`"),
-        None => diagnostic,
-    };
-    diagnostic.with_help("add `export` to its declaration")
-}
-
 /// Whether the declaration `decl` of `ast` is written with `export`.
 pub(crate) fn is_exported(ast: &Ast, decl: DeclId) -> bool {
     match decl {
@@ -441,7 +413,7 @@ fn outcome_diagnostic(
         Outcome::Erroneous | Outcome::Resolved(_) | Outcome::Group(_) => None,
         Outcome::PrivateGroup(module, group) => {
             let name = segments.last()?;
-            Some(group_not_exported(
+            Some(private_group(
                 db,
                 module,
                 *group,
@@ -525,6 +497,36 @@ pub(crate) fn no_module(path: &ModulePath, span: Option<Span>) -> Diagnostic {
         span,
         "no such module",
     )
+}
+
+/// The diagnostic `E0067` for the precedence group `group` named `name` at
+/// `span`, which the module `module` declares without `export` (decision
+/// 0032, §6; decision 0025-modules-imports-and-the-scheduler, §8), for an
+/// import of it and for a path to it.
+pub(crate) fn private_group(
+    db: &Database,
+    module: &ModulePath,
+    group: PrecedenceId,
+    name: &str,
+    span: Option<Span>,
+) -> Diagnostic {
+    let diagnostic = with_primary(
+        Diagnostic::error(format!(
+            "precedence group `{name}` of module `{module}` is not exported"
+        ))
+        .with_code(NOT_EXPORTED),
+        span,
+        "not exported",
+    );
+    let declared = db
+        .ast()
+        .precedence(group)
+        .and_then(|group| group.name().provenance().span());
+    let diagnostic = match declared {
+        Some(span) => diagnostic.with_secondary_label(span, "declared here without `export`"),
+        None => diagnostic,
+    };
+    diagnostic.with_help("add `export` to its declaration")
 }
 
 /// The diagnostic for `name` at `span`, which names no written declaration
