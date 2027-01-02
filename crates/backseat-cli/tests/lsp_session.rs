@@ -934,8 +934,39 @@ fn hover_and_definition(
     (hover["contents"]["value"].clone(), definition)
 }
 
+/// Checks the document symbols of `digits.bs` of `examples/operators` at `digits`: the group,
+/// the operator and both functions (decision 0032 §18).
+fn assert_outline_of_digits(session: &mut Session, digits: &Path) {
+    let symbols = session.result(
+        "textDocument/documentSymbol",
+        json!({ "textDocument": { "uri": uri(digits) } }),
+    );
+    let outline: Vec<(Value, Value, Value)> = symbols
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|symbol| {
+            (
+                symbol["name"].clone(),
+                symbol["kind"].clone(),
+                symbol["selectionRange"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        outline,
+        [
+            (json!("Joining"), json!(25), range((0, 18), (0, 25))),
+            (json!("infix <>"), json!(25), range((2, 22), (2, 24))),
+            (json!("join"), json!(12), range((4, 9), (4, 13))),
+            (json!("combine"), json!(12), range((8, 9), (8, 16))),
+        ]
+    );
+    assert_eq!(symbols[0]["detail"], "precedence group");
+}
+
 #[test]
-fn the_operators_example_answers_on_operators_bound_names_and_attributes() {
+fn the_operators_example_answers_on_operators_and_injected_functions() {
     // Validation of Milestone 4 (#502): the checks of hover, go-to-definition, document symbols
     // and formatting on `examples/operators` as a project (decision 0034 §12, decision 0035 §9,
     // decision 0036 §17, decision 0032 §18, decision 0033 §13, §15).
@@ -1013,6 +1044,28 @@ fn the_operators_example_answers_on_operators_bound_names_and_attributes() {
         )
     );
 
+    session.shutdown_and_exit();
+}
+
+#[test]
+fn the_operators_example_answers_on_bound_names_transformers_and_attributes() {
+    // Validation of Milestone 4 (#502), continued: bound names (decision 0035 §9), the
+    // operator's declaration and transformer reference (decision 0034 §12), document symbols
+    // (decision 0032 §18), attribute paths (decision 0036 §17) and formatting.
+    let (_root, directory) = operators_example();
+    let main = directory.join("src/main.bs");
+    let digits = directory.join("src/digits.bs");
+    let shapes = directory.join("src/shapes.bs");
+    let derive = directory.join("src/derive.bs");
+    let mut session = Session::start(&[], &json!({}));
+    open_clean_operators_example(&mut session, &directory);
+    let joining = format!(
+        "```backseat\nexport infix operator <> (Joining, left) = join\n```\nin module `digits`, \
+         [src/digits.bs:3:23]({}#L3,23)\n",
+        uri(&digits)
+    );
+    let declaration = json!({ "uri": uri(&digits), "range": range((2, 22), (2, 24)) });
+
     // In `digits.bs`: the bound name `#combine`, the operator's own symbol and its transformer.
     session.open(&digits, 1);
     assert_eq!(
@@ -1042,32 +1095,7 @@ fn the_operators_example_answers_on_operators_bound_names_and_attributes() {
         )
     );
     // Its outline: the group, the operator and both functions.
-    let symbols = session.result(
-        "textDocument/documentSymbol",
-        json!({ "textDocument": { "uri": uri(&digits) } }),
-    );
-    let outline: Vec<(Value, Value, Value)> = symbols
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|symbol| {
-            (
-                symbol["name"].clone(),
-                symbol["kind"].clone(),
-                symbol["selectionRange"].clone(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        outline,
-        [
-            (json!("Joining"), json!(25), range((0, 18), (0, 25))),
-            (json!("infix <>"), json!(25), range((2, 22), (2, 24))),
-            (json!("join"), json!(12), range((4, 9), (4, 13))),
-            (json!("combine"), json!(12), range((8, 9), (8, 16))),
-        ]
-    );
-    assert_eq!(symbols[0]["detail"], "precedence group");
+    assert_outline_of_digits(&mut session, &digits);
 
     // In `shapes.bs`: the segments of the attribute's path; an operator inside a literal has
     // nothing.
