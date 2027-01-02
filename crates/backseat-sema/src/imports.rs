@@ -526,7 +526,19 @@ pub(crate) fn private_group(
         Some(span) => diagnostic.with_secondary_label(span, "declared here without `export`"),
         None => diagnostic,
     };
-    diagnostic.with_help("add `export` to its declaration")
+    export_help(module, diagnostic)
+}
+
+/// `diagnostic` with the help ``add `export` to its declaration`` for a
+/// declaration of `module`, unless `module` is `core`, whose embedded
+/// source a program cannot change (decision
+/// 0033-core-library-and-prelude, §2).
+fn export_help(module: &ModulePath, diagnostic: Diagnostic) -> Diagnostic {
+    if *module == crate::library::core_path() {
+        diagnostic
+    } else {
+        diagnostic.with_help("add `export` to its declaration")
+    }
 }
 
 /// The diagnostic for `name` at `span`, which names no written declaration
@@ -599,7 +611,7 @@ pub(crate) fn not_exported(
         Some(span) => diagnostic.with_secondary_label(span, "declared here without `export`"),
         None => diagnostic,
     };
-    diagnostic.with_help("add `export` to its declaration")
+    export_help(module, diagnostic)
 }
 
 /// The diagnostic `E0004` for the import of `name`, which the earlier
