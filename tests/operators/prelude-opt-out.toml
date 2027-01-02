@@ -1,0 +1,9 @@
+# The example "Opting out of the prelude" of decision 0033: under `prelude = false;`, `I32` and `+`
+# are imported from `core` and `<>` from `digits`, and `digits`' relation `Joining above Additive`
+# groups `1 + 2 <> 3` as `1 + (2 <> 3)` = 1 + 23 = 24 (grouped the other way, `(1 + 2) <> 3`,
+# it would be 33). Built, run and interpreted.
+[compile]
+outcome = "success"
+
+[run]
+exit-status = 24

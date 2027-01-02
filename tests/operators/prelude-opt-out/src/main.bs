@@ -1,0 +1,9 @@
+prelude = false;
+
+import core::I32;
+import core::operator +;
+import digits::operator <>;
+
+function main() ~> I32 {
+    1 + 2 <> 3
+}
