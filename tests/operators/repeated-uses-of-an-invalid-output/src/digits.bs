@@ -1,0 +1,7 @@
+export precedence Joining;
+
+export infix operator <-> (Joining, left) = wrong;
+
+function wrong(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ unit }`
+}

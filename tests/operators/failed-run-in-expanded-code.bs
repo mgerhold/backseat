@@ -1,0 +1,21 @@
+precedence Joining;
+
+infix operator <+> (Joining, left) = plus;
+
+function helper() ~> I32 {
+    1 + 1
+}
+
+function plus(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    comptime 3 + 3;
+    comptime 2147483647 + 1;
+    lhs
+}
+
+function get() ~> I32 {
+    0 <+> 1
+}
+
+function main() ~> I32 {
+    4 + 4
+}

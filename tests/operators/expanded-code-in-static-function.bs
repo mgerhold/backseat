@@ -1,0 +1,23 @@
+precedence Joining;
+
+infix operator <+> (Joining, left) = plus;
+
+function plus(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ 2147483647 + $(rhs) }`
+}
+
+function Make() ~> Type {
+    class {
+        function get() ~> I32 {
+            comptime 0 <+> 1
+        }
+    }
+}
+
+function user() ~> I32 {
+    Make()::get()
+}
+
+function main() ~> I32 {
+    0
+}

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::rc::Rc;
 
-use backseat_base::{ModulePath, SourceMap};
+use backseat_base::{ModulePath, SourceMap, TextRange};
 use backseat_diagnostics::{ColorMode, Renderer};
 
 use super::*;
@@ -746,4 +746,58 @@ fn a_wrong_operand_of_cores_arithmetic_names_the_operator_not_the_intrinsic() {
     assert_eq!(notes("2 * unit"), ["the operands of `*` have type `I32`"]);
     assert_eq!(notes("1 - unit"), ["the operands of `-` have type `I32`"]);
     assert_eq!(notes("-unit"), ["the operand of `-` has type `I32`"]);
+}
+
+#[test]
+fn a_label_is_traced_by_its_tag_and_a_span_without_one_to_the_first_written_use() {
+    // Regression test for #534: both uses of `<->` expand to `unit` at the same span of the
+    // literal. The tag of each label's span names its own use; a span without a tag (or with a
+    // tag that names no use of the span) is traced to the use written first, whatever the order
+    // of the expansions.
+    let text = "precedence Joining;
+
+infix operator <-> (Joining, left) = wrong;
+
+function wrong(lhs: TokenSequence, rhs: TokenSequence) ~> TokenSequence {
+    `{ unit }`
+}
+
+function main() ~> I32 {
+    1 <-> 2
+}
+
+function other() ~> I32 {
+    3 <-> 4
+}
+";
+    let analyzed = Analyzed::new(text, "");
+    let db = &analyzed.db;
+    let diagnostics = db.diagnostics().unwrap();
+    let spans = ExpandedSpans::new(db);
+    let written = |use_: ExprId| {
+        let span = db.program_now().provenance(use_).unwrap().span().unwrap();
+        analyzed.sources.resolve(span).unwrap().to_owned()
+    };
+    let labels: Vec<Span> = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.primary_label().unwrap().span())
+        .collect();
+    let mut traced: Vec<String> = labels
+        .iter()
+        .map(|&span| {
+            assert!(span.tag().is_some(), "{span:?}");
+            written(spans.use_at(db, span).unwrap())
+        })
+        .collect();
+    traced.sort();
+    assert_eq!(traced, ["1 <-> 2", "3 <-> 4"]);
+    let untagged = Span::new(labels[1].file(), labels[1].range());
+    assert_eq!(untagged, labels[1]);
+    assert_eq!(written(spans.use_at(db, untagged).unwrap()), "1 <-> 2");
+    assert_eq!(
+        written(spans.use_at(db, untagged.with_tag(u32::MAX)).unwrap()),
+        "1 <-> 2"
+    );
+    let main_body = Span::new(labels[1].file(), TextRange::empty(0.into()));
+    assert_eq!(spans.use_at(db, main_body), None);
 }

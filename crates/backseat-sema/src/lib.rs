@@ -1225,7 +1225,9 @@
 //!   requested, in a separate analysis per type in which `Self` is that type;
 //!   the units of its sites are named `class@L:C#n::comptime@L:C`. A body
 //!   that is never requested is not checked. A diagnostic of such a body has
-//!   the note ``in `get` of `class@2:5#1` ``; identical diagnostics of
+//!   the note ``in `get` of `class@2:5#1` ``, also in the expansion of an
+//!   operator use in the body, whose code lies in the transformer's
+//!   literal; identical diagnostics of
 //!   several types are reported once, for the first type. The functions that
 //!   the program calls at runtime are lowered after the declared functions,
 //!   with internal linkage and the symbol `class@L:C#n::get`. Unresolved

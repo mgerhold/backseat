@@ -1,0 +1,9 @@
+import digits::operator <->;
+
+function main() ~> I32 {
+    1 <-> 2
+}
+
+function other() ~> I32 {
+    3 <-> 4
+}

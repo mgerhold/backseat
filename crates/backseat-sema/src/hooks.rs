@@ -624,11 +624,15 @@ fn has_handler_signature(db: &Database, handler: FunctionId) -> bool {
 /// hook `add_tag` runs for it``, the label "registered here" on the
 /// registration's argument, and the labels that the failure has in a
 /// block's run, its primary label among them, as secondary labels; the
-/// site label "evaluated at compile time here" is dropped. An attribute run
-/// has the attribute labels instead (decision 0036-attributes, §11): ``this
-/// class is complete here; the attribute `derive::add_fields` runs for
-/// it`` and "written here" on the attribute.
+/// site label "evaluated at compile time here" is dropped; a failure in
+/// expanded code keeps its expansion labels (decision 0034, §11). An
+/// attribute run has the attribute labels instead (decision
+/// 0036-attributes, §11): ``this class is complete here; the attribute
+/// `derive::add_fields` runs for it`` and "written here" on the attribute.
 fn run_labels(db: &Database, diagnostic: &Diagnostic, outcome: &HookOutcome) -> Diagnostic {
+    // A failure in expanded code gets its expansion labels before it
+    // becomes secondary (decision 0034, §11).
+    let diagnostic = &crate::expansion::label_by_tag(db, diagnostic.clone());
     let class = outcome.class;
     let site = class_name_span(db, class);
     let mut rebuilt = Diagnostic::new(diagnostic.severity(), diagnostic.message());

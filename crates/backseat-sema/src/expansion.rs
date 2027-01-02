@@ -83,13 +83,20 @@
 //! the failure (§11). A diagnostic whose primary label lies in expanded code
 //! gets "expanded from this use of `<>`" on the operator token of each
 //! level, innermost first, and "operator declared here" on the symbol of
-//! each distinct declaration ([`label_expanded`]). A label that would point
+//! each distinct declaration ([`label_expanded`]). Every use of one
+//! operator expands to nodes with the same spans, so the span of an
+//! expanded node carries its use as a tag ([`Span::tag`]), by which a
+//! diagnostic is traced to the expansion that its label comes from, in
+//! whichever run or check it was made; the failure of a transformer, hook
+//! or attribute run that lies in expanded code gets its labels before it
+//! becomes a secondary label ([`label_by_tag`]). A label that would point
 //! into the literal of one of `core`'s transformers moves to the use as
 //! written, and a syntax error in `core`'s output is `E0034` (an internal
 //! compiler error) labeled the same way: on the use, ``in the expansion of
 //! this use of `<>` ``, with the expansion labels.
 
 use std::cell::RefCell;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -1472,6 +1479,7 @@ fn failed_run(
     chain: &[ExprId],
 ) -> Diagnostic {
     let symbol = found.symbol.text();
+    let diagnostic = &label_by_tag(db, diagnostic.clone());
     let mut rebuilt = Diagnostic::new(diagnostic.severity(), diagnostic.message());
     if let Some(code) = diagnostic.code() {
         rebuilt = rebuilt.with_code(code.clone());
@@ -1646,38 +1654,92 @@ fn move_core_labels(db: &Database, diagnostic: Diagnostic, uses: &[ExprId]) -> D
     })
 }
 
+/// The uses of the spans of the expanded nodes of the program as it stands:
+/// the key by which a diagnostic in expanded code is traced to its use
+/// (decision 0034, §11). Every use of one operator expands to nodes with
+/// the same spans, so the span alone is ambiguous; the span of an expanded
+/// node carries its use as its tag ([`Span::tag`]), which decides.
+pub(crate) struct ExpandedSpans {
+    /// The uses whose expansions have an expression at each span, with the
+    /// length of their chains of uses, in allocation order.
+    uses: HashMap<Span, Vec<(usize, ExprId)>>,
+}
+
+impl ExpandedSpans {
+    /// The uses of the spans of the expanded nodes of the program of `db`.
+    pub(crate) fn new(db: &Database) -> Self {
+        let ast = db.program_now();
+        let mut uses: HashMap<Span, Vec<(usize, ExprId)>> = HashMap::new();
+        for id in ast.all_exprs() {
+            let Some(Provenance::Expanded {
+                use_,
+                span: Some(span),
+                ..
+            }) = ast.provenance(id)
+            else {
+                continue;
+            };
+            let found = uses.entry(*span).or_default();
+            if !found.iter().any(|&(_, known)| known == *use_) {
+                found.push((chain_of(ast, *use_).len(), *use_));
+            }
+        }
+        Self { uses }
+    }
+
+    /// The innermost use to which a diagnostic whose primary label is
+    /// `span` is traced, if `span` is the span of an expanded node: the use
+    /// of its tag, the expansion the labeled node belongs to. A span
+    /// without such a tag, such as one made from the tokens of a literal,
+    /// is traced to the innermost of its uses, and among those to the one
+    /// whose outermost use is written first, so that the trace never
+    /// depends on the order in which the uses were expanded.
+    fn use_at(&self, db: &Database, span: Span) -> Option<ExprId> {
+        let uses = self.uses.get(&span)?;
+        let ast = db.program_now();
+        let tagged = span.tag().and_then(|tag| ast.expr_at(tag));
+        if let Some(use_) = tagged.filter(|&use_| uses.iter().any(|&(_, known)| known == use_)) {
+            return Some(use_);
+        }
+        uses.iter()
+            .map(|&(level, use_)| {
+                let written = chain_of(ast, use_)
+                    .first()
+                    .and_then(|&outermost| ast.provenance(outermost))
+                    .and_then(Provenance::span)
+                    .map(|span| (span.file(), span.range().start()));
+                (Reverse(level), written, use_)
+            })
+            .min()
+            .map(|(_, _, use_)| use_)
+    }
+
+    /// The outermost use, as written, of the expansion to which a
+    /// diagnostic whose primary label is `span` is traced (see
+    /// [`label_expanded`]), if `span` is the span of an expanded node: the
+    /// use in whose body the expanded code runs.
+    pub(crate) fn outermost_use_at(&self, db: &Database, span: Span) -> Option<ExprId> {
+        let use_ = self.use_at(db, span)?;
+        chain_of(db.program_now(), use_).first().copied()
+    }
+}
+
 /// The expansion labels of every diagnostic of `diagnostics` whose primary
 /// label lies in expanded code of the program (see [`with_labels`]),
 /// after construction.
 pub(crate) fn label_expanded(db: &Database, diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
-    let ast = db.program_now();
-    // The innermost use of each span of an expanded node.
-    let mut innermost: HashMap<Span, (usize, ExprId)> = HashMap::new();
-    for id in ast.all_exprs() {
-        let Some(Provenance::Expanded {
-            use_,
-            span: Some(span),
-            ..
-        }) = ast.provenance(id)
-        else {
-            continue;
-        };
-        let level = chain_of(ast, *use_).len();
-        let entry = innermost.entry(*span).or_insert((level, *use_));
-        if level > entry.0 {
-            *entry = (level, *use_);
-        }
-    }
-    if innermost.is_empty() {
+    let spans = ExpandedSpans::new(db);
+    if spans.uses.is_empty() {
         return diagnostics;
     }
+    let ast = db.program_now();
     diagnostics
         .into_iter()
         .map(|diagnostic| {
             let Some(label) = diagnostic.primary_label().map(PrimaryLabel::span) else {
                 return diagnostic;
             };
-            let Some(&(_, use_)) = innermost.get(&label) else {
+            let Some(use_) = spans.use_at(db, label) else {
                 return diagnostic;
             };
             let chain = chain_of(ast, use_);
@@ -1685,6 +1747,34 @@ pub(crate) fn label_expanded(db: &Database, diagnostics: Vec<Diagnostic>) -> Vec
             with_labels(db, diagnostic, use_, None, outer)
         })
         .collect()
+}
+
+/// `diagnostic`, the failure of a run that another diagnostic wraps (a
+/// transformer run, [`failed_run`], or a hook or attribute run), with the
+/// expansion labels if its primary label lies in expanded code, traced by
+/// the tag of the label's span (decision 0034, §11; #537): a label in the
+/// literal of one of `core`'s transformers moves to the use as written. The
+/// wrapping diagnostic's primary label lies elsewhere, so
+/// [`label_expanded`] does not trace it.
+pub(crate) fn label_by_tag(db: &Database, diagnostic: Diagnostic) -> Diagnostic {
+    let Some(tag) = diagnostic
+        .primary_label()
+        .and_then(|label| label.span().tag())
+    else {
+        return diagnostic;
+    };
+    let chain = db
+        .construction()
+        .with_program_store(|ast| ast.expr_at(tag).map(|use_| chain_of(ast, use_)))
+        .flatten()
+        .or_else(|| {
+            let ast = db.program_now();
+            ast.expr_at(tag).map(|use_| chain_of(ast, use_))
+        });
+    let Some((&use_, outer)) = chain.as_deref().and_then(<[ExprId]>::split_last) else {
+        return diagnostic;
+    };
+    with_labels(db, diagnostic, use_, None, outer)
 }
 
 /// The uses from the outermost use to `use_`, outermost first.

@@ -1,0 +1,28 @@
+# Regression test for #534: each arithmetic overflow (`E0082`) in the expansion of `core`'s `+`
+# is labeled at the use that overflowed, "overflows here" with "expanded from this use of `+`"
+# (decision 0034, §11), not at another use of `+` such as `1 + 1` in `a`; also next to a second
+# use in one expression and in an operand of `*`. The labels are checked by
+# `crates/backseat-driver/tests/expansion_labels.rs`.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0082"
+message = "arithmetic overflow: `2147483647 + 1` does not fit in `I32`"
+line = 6
+column = 14
+
+[[diagnostics]]
+severity = "error"
+code = "E0082"
+message = "arithmetic overflow: `2147483647 + 2` does not fit in `I32`"
+line = 14
+column = 26
+
+[[diagnostics]]
+severity = "error"
+code = "E0082"
+message = "arithmetic overflow: `2147483647 + 3` does not fit in `I32`"
+line = 18
+column = 25
