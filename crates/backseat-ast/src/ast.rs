@@ -1565,6 +1565,16 @@ impl Ast {
         self.exprs.get(id.index())
     }
 
+    /// The ID of the expression at position `index` of its arena
+    /// ([`ExprId::index`]), if one is allocated there: for example the use
+    /// whose index an expanded node's span carries as its tag
+    /// ([`Provenance::Expanded`]).
+    #[must_use]
+    pub fn expr_at(&self, index: u32) -> Option<ExprId> {
+        let id = ExprId::new(index);
+        self.expr(id).is_some().then_some(id)
+    }
+
     /// The IDs of all expressions, attached or detached, in allocation
     /// order.
     pub fn all_exprs(&self) -> impl Iterator<Item = ExprId> + use<> {

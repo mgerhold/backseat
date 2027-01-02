@@ -1,0 +1,14 @@
+# Regression test for #537 in an attribute run: the run fails with an arithmetic overflow
+# (`E0082`) in the expansion of `core`'s `+`; the diagnostic is labeled "this class is complete
+# here" on `Point`, and "overflows here" moves from `core`'s literal to `2147483647 + 4` on line
+# 3, with "expanded from this use of `+`" (decision 0034, §11), which
+# `crates/backseat-driver/tests/expansion_labels.rs` checks.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0082"
+message = "arithmetic overflow: `2147483647 + 4` does not fit in `I32`"
+line = 7
+column = 7

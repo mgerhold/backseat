@@ -1,0 +1,11 @@
+# Regression test for #534: a block's run fails with an arithmetic overflow (`E0082`) in the
+# expansion of its second use of `+`, labeled there, not at `1 + 1` (decision 0034, §11).
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0082"
+message = "arithmetic overflow: `2147483647 + 2` does not fit in `I32`"
+line = 3
+column = 5

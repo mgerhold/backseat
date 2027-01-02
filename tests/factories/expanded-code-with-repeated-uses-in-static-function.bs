@@ -1,0 +1,19 @@
+function Make() ~> Type {
+    class {
+        function other() ~> I32 {
+            1 + 1
+        }
+
+        function get() ~> I32 {
+            comptime 2147483647 + 1
+        }
+    }
+}
+
+function user() ~> I32 {
+    Make()::get()
+}
+
+function main() ~> I32 {
+    0
+}

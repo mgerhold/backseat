@@ -261,7 +261,8 @@ pub fn lower_members(
 ///
 /// Every node gets [`Provenance::Expanded`] with the use `use_`, the
 /// operator declaration `operator` and the transformer `transformer`, and
-/// the span of its tokens by their origins. The bound names of the output
+/// the span of its tokens by their origins, tagged with the index of
+/// `use_` ([`Span::with_tag`], [`Ast::expr_at`]). The bound names of the output
 /// take the `referents` in order, as for [`lower_injected`]. An output
 /// without an expression (the parser reported it) is an error expression.
 /// The caller links the root to the use ([`Ast::link_expansion`]).
@@ -458,7 +459,13 @@ impl Lowerer<'_> {
                 use_,
                 operator,
                 transformer,
-                span: self.spans.span(range),
+                // The span carries the use as its tag, so a diagnostic
+                // labeled at it is traced to this expansion, not to another
+                // one of the same tokens (decision 0034, §11).
+                span: self
+                    .spans
+                    .span(range)
+                    .map(|span| span.with_tag(use_.index())),
                 splice: self.spans.splice(range),
             },
         }
