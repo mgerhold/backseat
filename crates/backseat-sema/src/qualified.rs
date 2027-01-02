@@ -14,7 +14,8 @@
 //!   here applies;
 //! - only a module: the path is **module-qualified**; each further segment
 //!   is looked up among the module's child modules and its written
-//!   exported declarations, or, in the path's own module, among all of its
+//!   exported declarations (precedence groups included, decision 0032,
+//!   §6), or, in the path's own module, among all of its
 //!   declarations (owner R9.11). A child module continues the module part;
 //!   a declaration ends it, and the path up to it denotes the declaration
 //!   exactly as a plain name of it would. What follows is a path on the
@@ -34,7 +35,7 @@ use backseat_diagnostics::Diagnostic;
 use crate::database::{Database, Definition};
 use crate::imports::{
     RELATIVE, Step, decl_kind, definition, is_exported, missing_decl, no_module, not_exported,
-    private_group, relative_path, segment as segment_step,
+    private_group, relative_path, segment as segment_step, written_group,
 };
 use crate::project::module_file_name;
 use crate::resolve::{node_span, with_primary};
@@ -214,28 +215,27 @@ pub(crate) fn resolve_segments(
                 resolved.push(Qualified::Decl(definition));
                 return Some(resolved);
             }
-            Step::Missing if index == outermost => {
-                // A precedence group is a declaration of its module (decision
-                // 0032, §6), named by a path like the others: `core::Additive`
-                // (decision 0033-core-library-and-prelude, §9).
-                let group = tree.module(&at).and_then(|module| {
-                    db.ast()
-                        .precedence_decls(module)
-                        .find(|(_, group)| group.name().text() == text)
-                        .map(|(id, group)| (id, group.is_exported()))
-                });
-                match group {
-                    Some((id, exported)) if exported || Some(&at) == own_path.as_ref() => {
-                        resolved.push(Qualified::Decl(Definition::Group(id)));
-                    }
-                    Some((id, _)) => {
-                        poison(&mut resolved, index, private_group(db, &at, id, text, span));
-                    }
-                    None => poison(&mut resolved, index, missing_decl(db, &at, text, span)),
-                }
-                return Some(resolved);
-            }
             Step::Missing => {
+                // A precedence group is a declaration of its module (decision
+                // 0032, §6), named by a path like a class: `core::Additive`
+                // (decision 0033-core-library-and-prelude, §9). Also in the
+                // middle of a path, where the longer path is then a path on
+                // a group (`E0007`, not a type).
+                if let Some((group, exported)) = tree
+                    .module(&at)
+                    .and_then(|module| written_group(db.ast(), module, text))
+                {
+                    if exported || Some(&at) == own_path.as_ref() {
+                        resolved.push(Qualified::Decl(Definition::Group(group)));
+                    } else {
+                        poison(
+                            &mut resolved,
+                            index,
+                            private_group(db, &at, group, text, span),
+                        );
+                    }
+                    return Some(resolved);
+                }
                 // A segment after which the path goes on may be a module or
                 // a class; a name that starts with an uppercase letter can
                 // only be a declaration (modules are lowercase, decision

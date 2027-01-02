@@ -82,6 +82,20 @@ pub(crate) fn written_decl(input: &Ast, module: ModuleId, name: &str) -> Option<
     })
 }
 
+/// The precedence group named `name` of the module `module` of the input
+/// `input`, with whether it is written with `export`: a group is a
+/// declaration of its module (decision 0032, §6), but no [`DeclId`].
+pub(crate) fn written_group(
+    input: &Ast,
+    module: ModuleId,
+    name: &str,
+) -> Option<(PrecedenceId, bool)> {
+    input
+        .precedence_decls(module)
+        .find(|(_, group)| group.name().text() == name)
+        .map(|(id, group)| (id, group.is_exported()))
+}
+
 /// Whether the declaration `decl` of `ast` is written with `export`.
 pub(crate) fn is_exported(ast: &Ast, decl: DeclId) -> bool {
     match decl {
@@ -319,15 +333,11 @@ fn resolve(
             Step::Missing if index == last && !at.is_empty() => {
                 // A precedence group is a declaration of its module
                 // (decision 0032, §6), imported by name.
-                let group = tree.module(&at).and_then(|module| {
-                    input
-                        .precedence_decls(module)
-                        .find(|(_, group)| group.name().text() == name.text())
-                });
+                let group = tree
+                    .module(&at)
+                    .and_then(|module| written_group(input, module, name.text()));
                 return match group {
-                    Some((id, group)) if group.is_exported() || at == *importing => {
-                        Outcome::Group(id)
-                    }
+                    Some((id, exported)) if exported || at == *importing => Outcome::Group(id),
                     Some((id, _)) => Outcome::PrivateGroup(at, id),
                     None => Outcome::NoDecl(at),
                 };

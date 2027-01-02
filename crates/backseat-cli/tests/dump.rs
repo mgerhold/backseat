@@ -657,6 +657,32 @@ fn syntax_stages_of_invalid_file_print_dump_and_their_diagnostics() {
 }
 
 #[test]
+fn an_intrinsic_named_by_a_path_as_a_value_is_reported_by_every_semantic_stage() {
+    // Regression test for #526: `check` reported nothing, and `dump bir` an internal compiler
+    // error (`E0034`).
+    let workspace = Workspace::with_file(
+        "path.bs",
+        "function main() ~> I32 {\n    comptime core::same_type;\n    0\n}\n",
+    );
+    let check = workspace.backseat(&["check", "path.bs"]);
+    assert_eq!(check.status.code(), Some(EXIT_FAILURE));
+    let error = stderr(&check);
+    assert!(
+        error.contains("[E0008] Error: intrinsic `same_type` is not a value"),
+        "{error}"
+    );
+    for stage in ["bir", "llvm-ir"] {
+        let output = workspace.backseat(&["dump", stage, "path.bs"]);
+        assert_eq!(output.status.code(), Some(EXIT_FAILURE), "{stage}");
+        assert_eq!(stdout(&output), "", "{stage}");
+        assert_eq!(stderr(&output), error, "{stage}");
+    }
+    let build = workspace.backseat(&["build", "path.bs"]);
+    assert_eq!(build.status.code(), Some(EXIT_FAILURE));
+    assert_eq!(stderr(&build), error);
+}
+
+#[test]
 fn semantic_errors_do_not_affect_syntax_stages() {
     let workspace = Workspace::with_file("unresolved.bs", SEMANTIC_ERROR_PROGRAM);
     for stage in ["tokens", "cst", "ast"] {

@@ -1,0 +1,40 @@
+# An intrinsic named by a path is no value, like its plain name (#526): `E0008` (not a value) in
+# compile-time and runtime statements, a binding and the arguments of a function and of an
+# intrinsic, and no internal compiler error when the program is built.
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0008"
+message = "intrinsic `same_type` is not a value"
+line = 6
+column = 14
+
+[[diagnostics]]
+severity = "error"
+code = "E0008"
+message = "intrinsic `read_env` is not a value"
+line = 7
+column = 5
+
+[[diagnostics]]
+severity = "error"
+code = "E0008"
+message = "intrinsic `read_env` is not a value"
+line = 8
+column = 22
+
+[[diagnostics]]
+severity = "error"
+code = "E0008"
+message = "intrinsic `read_env` is not a value"
+line = 9
+column = 8
+
+[[diagnostics]]
+severity = "error"
+code = "E0008"
+message = "intrinsic `field_count` is not a value"
+line = 10
+column = 35

@@ -657,15 +657,11 @@ pub(crate) fn check_name_use(
         // §21).
         None if db.is_unresolved_import(db.module_of_node(id), name) => None,
         None => Some(unresolved_name(db, id, name, span)),
-        Some(Definition::Intrinsic(intrinsic)) if !callee => Some(
-            with_primary(
-                Diagnostic::error(format!("intrinsic `{intrinsic}` is not a value"))
-                    .with_code(INTRINSIC_AS_VALUE),
-                span,
-                "intrinsics can only be called",
-            )
-            .with_help(format!("call it: `{intrinsic}(…)`")),
-        ),
+        Some(Definition::Intrinsic(intrinsic)) if !callee => Some(intrinsic_as_value(
+            &intrinsic.to_string(),
+            &intrinsic.to_string(),
+            span,
+        )),
         // A precedence group is only named by operator and precedence
         // declarations (decision 0032, §6).
         Some(Definition::Group(_)) => Some(group_as_value(name, span)),
@@ -708,6 +704,55 @@ pub(crate) fn check_name_use(
         }
         Some(_) => None,
     }
+}
+
+/// The diagnostic for the module-qualified path `path` that names a
+/// declaration (`core::same_type`, `digits::Joining`), if that declaration
+/// is no value where the path stands: the same `E0008` as for a plain name
+/// of it ([`check_name_use`]), for an intrinsic that is not the callee of a
+/// call (`callee` is false) and for a precedence group (#526).
+///
+/// A path that is a type position of its own (the left side of a longer
+/// path, or a written type) is no value; the type checks report it.
+pub(crate) fn check_path_use(db: &Database, path: ExprId, callee: bool) -> Option<Diagnostic> {
+    if let Some(NodeId::TypeExpr(_)) = db.program_now().parent(path) {
+        return None;
+    }
+    let span = node_span(db, path.into());
+    match db.body_scopes().qualified_definition(path)? {
+        Definition::Intrinsic(intrinsic) if !callee => {
+            let written =
+                crate::qualified::path_text(db, path).unwrap_or_else(|| intrinsic.to_string());
+            Some(intrinsic_as_value(&intrinsic.to_string(), &written, span))
+        }
+        // The message names the group as written, with its path:
+        // ``precedence group `core::Additive` is not a value``.
+        Definition::Group(_) => Some(group_as_value(
+            &crate::qualified::path_text(db, path).unwrap_or_default(),
+            span,
+        )),
+        Definition::Intrinsic(_)
+        | Definition::Function(_)
+        | Definition::ExternFunction(_)
+        | Definition::BuiltinType(_)
+        | Definition::Class(_)
+        | Definition::AnonymousSelf(_)
+        | Definition::Binding(_)
+        | Definition::Param(_) => None,
+    }
+}
+
+/// The diagnostic `E0008` for the intrinsic `intrinsic`, written as
+/// `written` (its name or a path to it) at `span`, which is not called
+/// (decision 0015-capability-gate, §5).
+fn intrinsic_as_value(intrinsic: &str, written: &str, span: Option<Span>) -> Diagnostic {
+    with_primary(
+        Diagnostic::error(format!("intrinsic `{intrinsic}` is not a value"))
+            .with_code(INTRINSIC_AS_VALUE),
+        span,
+        "intrinsics can only be called",
+    )
+    .with_help(format!("call it: `{written}(…)`"))
 }
 
 /// The diagnostic `E0005` for the name expression `id` with the text

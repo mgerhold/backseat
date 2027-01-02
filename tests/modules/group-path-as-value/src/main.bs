@@ -1,0 +1,10 @@
+function f(x: digits::Joining) ~> I32 {
+    0
+}
+
+function main() ~> I32 {
+    digits::Joining;
+    comptime digits::Joining;
+    digits::Hidden;
+    0
+}

@@ -157,6 +157,37 @@ fn a_group_is_imported_by_name() {
 }
 
 #[test]
+fn a_group_is_named_by_a_path_like_a_class() {
+    // A group is a declaration of its module (decision 0032, §6), so a path names it in every
+    // position (#526): as a value it is `E0008` like the plain name, also at compile time and in
+    // its own module; in a type position, and as the left side of a longer path, `E0007`;
+    // without `export`, `E0067`, except in its own module.
+    let digits = "export precedence Joining;\nprecedence Hidden;\nfunction own() ~> I32 {\n    \
+                  digits::Hidden;\n    0\n}\n";
+    assert_eq!(
+        project(&[
+            ("digits", digits),
+            (
+                "main",
+                "function f(x: digits::Joining) ~> I32 {\n    0\n}\nfunction main() ~> I32 {\n    \
+                 digits::Joining;\n    comptime digits::Joining;\n    digits::Hidden;\n    \
+                 digits::Joining::x();\n    0\n}\n",
+            ),
+        ]),
+        [
+            "E0008 src/digits.bs:4:5 precedence group `digits::Hidden` is not a value",
+            "E0007 src/main.bs:1:15 expected a type, found precedence group `digits::Joining`",
+            "E0008 src/main.bs:5:5 precedence group `digits::Joining` is not a value",
+            "E0008 src/main.bs:6:14 precedence group `digits::Joining` is not a value",
+            "E0067 src/main.bs:7:13 precedence group `Hidden` of module `digits` is not exported \
+             [src/digits.bs:2:12 declared here without `export`] (help: add `export` to its \
+             declaration)",
+            "E0007 src/main.bs:8:5 expected a type, found precedence group `digits::Joining`",
+        ]
+    );
+}
+
+#[test]
 fn a_group_is_no_attribute_handler() {
     // Decision 0036, §9: a class attribute names a function; a precedence group is none (E0074).
     let diagnostics = single(&with_main("precedence Joining;\n[[Joining]]\nclass P { }"));

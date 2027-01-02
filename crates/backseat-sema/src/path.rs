@@ -359,18 +359,6 @@ fn check_qualified(
                 diagnostics.push(crate::qualified::module_as_value(db, path));
             }
         }
-        // A path that names a group is no value either (decision 0032, §6);
-        // as a type or the left side of a longer path, its parent is a type
-        // position, which reports it as a type.
-        Qualified::Decl(Definition::Group(_))
-            if !matches!(ast.parent(path), Some(NodeId::TypeExpr(_))) =>
-        {
-            let span = node_span(db, path.into());
-            let text = span
-                .and_then(|span| db.source_text_of(span))
-                .unwrap_or_default();
-            diagnostics.push(crate::resolve::group_as_value(text, span));
-        }
         Qualified::Decl(_) | Qualified::Poisoned => {}
     }
 }
