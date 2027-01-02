@@ -1,0 +1,14 @@
+# Regression test for #533: an arithmetic overflow (`E0082`) in the expansion of a user-defined
+# operator in the body of a static function of a created type is reported in the transformer's
+# literal, where `core`'s `+` is used; the note names the function, "in `get` of `class@10:5`",
+# which `crates/backseat-sema/tests/factories.rs` checks.
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0082"
+message = "arithmetic overflow: `2147483647 + 1` does not fit in `I32`"
+line = 6
+column = 8

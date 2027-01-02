@@ -1,0 +1,20 @@
+function Make() ~> Type {
+    class {
+        function get() ~> I32 {
+            comptime 2147483647 + 1
+        }
+    }
+}
+
+function mark(T: Type) ~> Unit {
+    Make()::get();
+}
+
+[[mark]]
+class Point {
+    x: I32;
+}
+
+function main() ~> I32 {
+    0
+}

@@ -1,0 +1,13 @@
+# Regression test for #533: an arithmetic overflow (`E0082`) in the expansion of `core`'s `+` in the
+# body of a static function of a created type that only a hook run calls is reported, labeled
+# "needed when this hook runs for `Point`", with the note "in `get` of `class@2:5`".
+
+[compile]
+outcome = "failure"
+
+[[diagnostics]]
+severity = "error"
+code = "E0082"
+message = "arithmetic overflow: `2147483647 + 1` does not fit in `I32`"
+line = 4
+column = 22
