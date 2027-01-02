@@ -1140,14 +1140,12 @@ fn the_operators_example_answers_on_bound_names_transformers_and_attributes() {
 }
 
 #[test]
-fn diagnostics_in_the_operators_example_have_their_related_information() {
-    // Validation of Milestone 4 (#502): diagnostics of expanded code, of operator sets and of
-    // marked names, with their labels as related information, into `backseat-core:/core.bs`
-    // for `core`'s operators (decision 0034 §11, §12; decision 0033 §13; decision 0032 §21;
-    // decision 0035 §16).
+fn diagnostics_in_expanded_code_have_their_related_information_into_core() {
+    // Validation of Milestone 4 (#502): diagnostics of expanded code with their labels as
+    // related information, into `backseat-core:/core.bs` for `core`'s operators (decision 0034
+    // §11, §12; decision 0033 §13).
     let (_root, directory) = operators_example();
     let main = directory.join("src/main.bs");
-    let digits = directory.join("src/digits.bs");
     let mut session = Session::start(&[], &json!({}));
     open_clean_operators_example(&mut session, &directory);
 
@@ -1188,25 +1186,41 @@ fn diagnostics_in_the_operators_example_have_their_related_information() {
             .starts_with("arithmetic overflow: `2147483647 + 1` does not fit in `I32`"),
         "{overflow}"
     );
-    let related = overflow["relatedInformation"].as_array().unwrap();
-    assert!(
-        related.iter().any(|info| info["message"] == "operator declared here"
-            && info["location"]
-                == json!({ "uri": "backseat-core:/core.bs", "range": range((91, 22), (91, 23)) })),
-        "{overflow}"
+    // The overflow is traced to its own use, `2147483647 + 1` of `over`, not to another use of
+    // `+` in the file (#534, fixed by #543).
+    assert_eq!(overflow["range"], range((8, 13), (8, 27)));
+    assert_eq!(
+        overflow["relatedInformation"],
+        json!([
+            {
+                "location": { "uri": uri(&main), "range": range((8, 4), (8, 27)) },
+                "message": "evaluated at compile time here",
+            },
+            {
+                "location": { "uri": uri(&main), "range": range((8, 24), (8, 25)) },
+                "message": "expanded from this use of `+`",
+            },
+            {
+                "location": { "uri": "backseat-core:/core.bs", "range": range((91, 22), (91, 23)) },
+                "message": "operator declared here",
+            },
+        ])
     );
-    assert!(
-        related
-            .iter()
-            .any(|info| info["message"] == "evaluated at compile time here"
-                && info["location"]["range"]["start"]["line"] == 8),
-        "{overflow}"
-    );
+
+    session.shutdown_and_exit();
+}
+
+#[test]
+fn diagnostics_of_operator_sets_and_marked_names_have_their_related_information() {
+    // Validation of Milestone 4 (#502), continued (decision 0032 §21, decision 0035 §16).
+    let (_root, directory) = operators_example();
+    let digits = directory.join("src/digits.bs");
+    let mut session = Session::start(&[], &json!({}));
+    open_clean_operators_example(&mut session, &directory);
 
     // In `digits.bs`: an operator import from a missing module (`E0066`, no such module), a
     // cycle of groups (`E0078`) with "part of the cycle" on the other edge, and a marked
     // parameter (`E0086`, a marker on something that cannot be bound) with "declared here".
-    session.change(&main, &std::fs::read_to_string(&main).unwrap(), 3);
     session.open(&digits, 1);
     let text = format!(
         "import missing::operator <+>;\n\n{}\nprecedence A above B;\n\nprecedence B above A;\n\n\
